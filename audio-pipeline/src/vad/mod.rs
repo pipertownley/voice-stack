@@ -26,4 +26,9 @@ pub trait Vad: Send + Sync {
     fn flush(&mut self) -> Option<VadSegment> {
         None
     }
+
+    /// Whether the VAD is currently inside a speech region (started but not yet completed).
+    fn speech_ongoing(&self) -> bool {
+        false
+    }
 }

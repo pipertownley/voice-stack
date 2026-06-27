@@ -199,6 +199,10 @@ impl Vad for SileroVad {
         })
     }
 
+    fn speech_ongoing(&self) -> bool {
+        self.current_speech_start.is_some()
+    }
+
     fn process(&mut self, samples: &[i16], sample_rate: u32) -> anyhow::Result<Vec<VadSegment>> {
         if sample_rate != self.sample_rate[0] as u32 {
             anyhow::bail!(

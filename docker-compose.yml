@@ -52,19 +52,17 @@ services:
       timeout: 5s
       retries: 10
 
-  whisper:
-    image: hwdsl2/whisper-server
-    environment:
-      ASR_MODEL: base
-      ASR_ENGINE: openai_whisper
-      WHISPER_API_KEY: whisper-local
-    ports:
-      - "9000:9000"
 
   agent:
     build:
       context: ./agent
       dockerfile: Dockerfile
+    environment:
+      LLM_URL: http://192.168.1.118:11434/v1
+      LLM_API_KEY: "none"
+      LLM_MODEL: llama3.2
+      AI_MEMORY_URL: http://ai-memory:3000
+      AGENT_SESSION_TIMEOUT_SECS: "60"
     ports:
       - "3003:3003"
     depends_on:
@@ -85,7 +83,7 @@ services:
     environment:
       SERVER_HOST: 0.0.0.0
       SERVER_PORT: "3002"
-      WHISPER_URL: http://whisper:9000/v1
+      WHISPER_URL: http://192.168.1.118:9000/v1
       WHISPER_API_KEY: whisper-local
       SPEAKER_ID_URL: http://speaker-id:3001/embed
       AI_MEMORY_URL: http://ai-memory:3000
@@ -94,7 +92,7 @@ services:
       UPSTREAM_URL: http://agent:3003
       TTS_URL: http://192.168.1.118:8000
       DEV_USE_MOCKS: "false"
-      LOG_LEVEL: info
+      LOG_LEVEL: debug
     ports:
       - "3002:3002"
     depends_on:
@@ -102,12 +100,23 @@ services:
         condition: service_healthy
       speaker-id:
         condition: service_healthy
-      whisper:
-        condition: service_started
       agent:
         condition: service_healthy
     extra_hosts:
       - "host.docker.internal:host-gateway"
+
+  web-ui:
+    build:
+      context: ./web-ui
+      dockerfile: Dockerfile
+    environment:
+      PIPELINE_WS_URL: ws://localhost:3002/ws
+      BUILD_ID: "20260627-7"
+    ports:
+      - "8080:8080"
+    depends_on:
+      audio-pipeline:
+        condition: service_started
 
 volumes:
   postgres_data:

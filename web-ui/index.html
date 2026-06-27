@@ -1,0 +1,289 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Voice Agent</title>
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #111; color: #e0e0e0; height: 100vh; display: flex; flex-direction: column; }
+.header { display: flex; align-items: center; gap: 12px; padding: 12px 20px; background: #1a1a1a; border-bottom: 1px solid #333; flex-shrink: 0; }
+.header h1 { font-size: 18px; font-weight: 600; color: #fff; flex: 1; }
+.controls { display: flex; gap: 8px; align-items: center; }
+.vu { width: 120px; height: 24px; background: #222; border-radius: 4px; overflow: hidden; border: 1px solid #333; }
+.vu-fill { height: 100%; width: 0%; background: linear-gradient(90deg, #4caf50, #ffeb3b, #f44336); transition: width 0.05s; }
+.btn { padding: 6px 16px; border: none; border-radius: 4px; font-size: 13px; cursor: pointer; font-weight: 500; }
+.btn-start { background: #4caf50; color: #fff; }
+.btn-pause { background: #ff9800; color: #fff; }
+.btn-resume { background: #2196f3; color: #fff; }
+.btn-stop { background: #f44336; color: #fff; }
+.btn:disabled { opacity: 0.4; cursor: not-allowed; }
+.chat { flex: 1; overflow-y: auto; padding: 16px 20px; display: flex; flex-direction: column; gap: 12px; }
+.turn { padding: 10px 14px; border-radius: 8px; max-width: 80%; line-height: 1.5; }
+.user { background: #1a3a2a; align-self: flex-end; }
+.agent { background: #2a1a3a; align-self: flex-start; }
+.speaker { font-size: 12px; font-weight: 600; margin-bottom: 4px; }
+.speaker.user-s { color: #81c784; }
+.speaker.agent-s { color: #ce93d8; }
+.text { font-size: 15px; color: #f0f0f0; }
+.thinking { font-size: 12px; color: #888; margin-top: 6px; padding: 6px 8px; background: #222; border-radius: 4px; display: none; white-space: pre-wrap; }
+.thinking.visible { display: block; }
+.footer { padding: 8px 20px; background: #1a1a1a; border-top: 1px solid #333; font-size: 12px; color: #666; text-align: center; flex-shrink: 0; }
+.status { font-size: 12px; color: #888; }
+.status.connected { color: #4caf50; }
+.toggle-btn { background: none; border: 1px solid #555; color: #aaa; font-size: 11px; padding: 2px 8px; border-radius: 3px; cursor: pointer; margin-left: 8px; }
+.toggle-btn.active { background: #333; color: #e0e0e0; border-color: #888; }
+</style>
+</head>
+<body>
+
+<div class="header">
+  <h1>Voice Agent</h1>
+  <div class="vu"><div class="vu-fill" id="vu-fill"></div></div>
+  <div class="controls">
+    <button class="btn btn-start" id="btn-start" onclick="startSession()">Start</button>
+    <button class="btn btn-pause" id="btn-pause" onclick="pauseSession()" disabled>Pause</button>
+    <button class="btn btn-stop" id="btn-stop" onclick="stopSession()" disabled>Stop</button>
+  </div>
+  <span class="status" id="status">disconnected</span>
+</div>
+
+<div class="chat" id="chat"></div>
+
+<div class="footer">
+  <button class="toggle-btn" id="toggle-thinking" onclick="toggleThinking()">Show thinking</button>
+  <span id="session-info" style="margin-left:12px;"></span>
+  <span style="float:right;color:#444;font-size:11px;">v{{ BUILD }}</span>
+</div>
+
+<script>
+const CONFIG = {};
+let ws = null;
+let mediaRecorder = null;
+let audioContext = null;
+let analyser = null;
+let vuFrame = null;
+let sessionActive = false;
+let showThinking = false;
+let micPaused = false;
+let currentAudioCtx = null;
+let currentAudioSrc = null;
+
+async function loadConfig() {
+  const r = await fetch('/config');
+  Object.assign(CONFIG, await r.json());
+}
+
+function addTurn(speaker, text, isAgent, thinking) {
+  const chat = document.getElementById('chat');
+  const div = document.createElement('div');
+  div.className = 'turn ' + (isAgent ? 'agent' : 'user');
+
+  const spk = document.createElement('div');
+  spk.className = 'speaker ' + (isAgent ? 'agent-s' : 'user-s');
+  spk.textContent = speaker || (isAgent ? 'Agent' : 'User');
+  div.appendChild(spk);
+
+  const txt = document.createElement('div');
+  txt.className = 'text';
+  txt.textContent = text;
+  div.appendChild(txt);
+
+  if (isAgent && thinking) {
+    const th = document.createElement('div');
+    th.className = 'thinking' + (showThinking ? ' visible' : '');
+    th.textContent = 'Thinking: ' + thinking;
+    div.appendChild(th);
+  }
+
+  chat.appendChild(div);
+  chat.scrollTop = chat.scrollHeight;
+}
+
+function setStatus(text, cls) {
+  const el = document.getElementById('status');
+  el.textContent = text;
+  el.className = 'status' + (cls ? ' ' + cls : '');
+}
+
+function updateVU(value) {
+  document.getElementById('vu-fill').style.width = Math.min(value * 100, 100) + '%';
+}
+
+function toggleThinking() {
+  showThinking = !showThinking;
+  const btn = document.getElementById('toggle-thinking');
+  btn.textContent = showThinking ? 'Hide thinking' : 'Show thinking';
+  btn.classList.toggle('active');
+  document.querySelectorAll('.thinking').forEach(el => el.classList.toggle('visible', showThinking));
+}
+
+async function startSession() {
+  if (sessionActive) return;
+
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    audioContext = new AudioContext({ sampleRate: 16000 });
+    const source = audioContext.createMediaStreamSource(stream);
+
+    // VU meter
+    analyser = audioContext.createAnalyser();
+    analyser.fftSize = 256;
+    source.connect(analyser);
+
+    function updateVuMeter() {
+      if (!analyser) return;
+      const data = new Uint8Array(analyser.frequencyBinCount);
+      analyser.getByteFrequencyData(data);
+      const avg = data.reduce((a, b) => a + b, 0) / data.length / 255;
+      updateVU(avg);
+      vuFrame = requestAnimationFrame(updateVuMeter);
+    }
+    updateVuMeter();
+
+    // WebSocket
+    ws = new WebSocket(CONFIG.ws_url);
+    ws.binaryType = 'arraybuffer';
+
+    ws.onopen = () => {
+      setStatus('connected', 'connected');
+      document.getElementById('btn-start').disabled = true;
+      document.getElementById('btn-pause').disabled = false;
+      document.getElementById('btn-stop').disabled = false;
+
+      // Start recording
+      const scriptNode = audioContext.createScriptProcessor(4096, 1, 1);
+      source.connect(scriptNode);
+      scriptNode.connect(audioContext.destination);
+
+      scriptNode.onaudioprocess = (e) => {
+        if (!micPaused && ws && ws.readyState === WebSocket.OPEN) {
+          const input = e.inputBuffer.getChannelData(0);
+          const pcm = new Int16Array(input.length);
+          for (let i = 0; i < input.length; i++) {
+            pcm[i] = Math.max(-32768, Math.min(32767, input[i] * 32768));
+          }
+          ws.send(pcm.buffer);
+        }
+      };
+
+      mediaRecorder = { stream, scriptNode, source };
+      sessionActive = true;
+    };
+
+    ws.onmessage = (e) => {
+      if (typeof e.data === 'string') {
+        try {
+          const msg = JSON.parse(e.data);
+          if (msg.type === 'interrupt') {
+            stopCurrentAudio();
+            return;
+          }
+          if (msg.speaker_label !== undefined && msg.text !== undefined) {
+            addTurn(msg.speaker_label, msg.text, false);
+          } else if (msg.text !== undefined) {
+            addTurn('Agent', msg.text, true, msg.thinking);
+          }
+        } catch (err) {
+          console.warn('WS text parse error:', err);
+        }
+      } else if (e.data instanceof ArrayBuffer) {
+        playPCM(e.data);
+      }
+    };
+
+    ws.onclose = () => {
+      setStatus('disconnected');
+      cleanup();
+    };
+
+    ws.onerror = (err) => {
+      console.error('WS error:', err);
+      setStatus('error');
+      cleanup();
+    };
+
+  } catch (err) {
+    console.error('Failed to start session:', err);
+    setStatus('mic error');
+  }
+}
+
+function playPCM(buffer) {
+  stopCurrentAudio();
+  const ctx = new AudioContext({ sampleRate: 24000 });
+  const pcm = new Float32Array(buffer.byteLength / 2);
+  const view = new DataView(buffer);
+  for (let i = 0; i < pcm.length; i++) {
+    pcm[i] = view.getInt16(i * 2, true) / 32768;
+  }
+  const audioBuf = ctx.createBuffer(1, pcm.length, 24000);
+  audioBuf.getChannelData(0).set(pcm);
+  const source = ctx.createBufferSource();
+  source.buffer = audioBuf;
+  source.connect(ctx.destination);
+  source.start();
+  currentAudioCtx = ctx;
+  currentAudioSrc = source;
+}
+
+function stopCurrentAudio() {
+  try { if (currentAudioSrc) currentAudioSrc.stop(); } catch (_) {}
+  try { if (currentAudioCtx) currentAudioCtx.close(); } catch (_) {}
+  currentAudioSrc = null;
+  currentAudioCtx = null;
+}
+
+function pauseSession() {
+  if (!sessionActive) return;
+  const btn = document.getElementById('btn-pause');
+  micPaused = !micPaused;
+  if (micPaused) {
+    btn.className = 'btn btn-resume';
+    btn.textContent = 'Resume';
+    setStatus('paused');
+  } else {
+    btn.className = 'btn btn-pause';
+    btn.textContent = 'Pause';
+    setStatus('connected', 'connected');
+  }
+}
+
+function stopSession() {
+  if (ws) {
+    ws.close();
+    ws = null;
+  }
+  stopCurrentAudio();
+  cleanup();
+  setStatus('disconnected');
+  updateVU(0);
+  document.getElementById('btn-start').disabled = false;
+  document.getElementById('btn-pause').disabled = true;
+  const pauseBtn = document.getElementById('btn-pause');
+  pauseBtn.className = 'btn btn-pause';
+  pauseBtn.textContent = 'Pause';
+  document.getElementById('btn-stop').disabled = true;
+  sessionActive = false;
+  micPaused = false;
+}
+
+function cleanup() {
+  if (vuFrame) cancelAnimationFrame(vuFrame);
+  vuFrame = null;
+  if (mediaRecorder) {
+    if (mediaRecorder.scriptNode) mediaRecorder.scriptNode.disconnect();
+    mediaRecorder.stream.getTracks().forEach(t => t.stop());
+    mediaRecorder = null;
+  }
+  if (audioContext) {
+    audioContext.close();
+    audioContext = null;
+  }
+  analyser = null;
+}
+
+window.addEventListener('load', loadConfig);
+</script>
+</body>
+</html>

@@ -49,6 +49,10 @@ impl Vad for MockVad {
         })
     }
 
+    fn speech_ongoing(&self) -> bool {
+        self.current_speech_start.is_some()
+    }
+
     fn process(&mut self, samples: &[i16], _sample_rate: u32) -> anyhow::Result<Vec<VadSegment>> {
         let frame_size = 160usize; // 10 ms at 16 kHz
         let mut completed = Vec::new();

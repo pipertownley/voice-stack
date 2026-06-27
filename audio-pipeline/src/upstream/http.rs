@@ -1,4 +1,4 @@
-use super::{SegmentResult, UpstreamSender};
+use super::{AgentResponse, SegmentResult, UpstreamSender};
 use crate::config::UpstreamConfig;
 
 pub struct HttpUpstreamSender {
@@ -14,7 +14,7 @@ impl HttpUpstreamSender {
 
 #[async_trait::async_trait]
 impl UpstreamSender for HttpUpstreamSender {
-    async fn send(&self, result: SegmentResult) -> anyhow::Result<()> {
+    async fn send(&self, result: SegmentResult) -> anyhow::Result<Option<AgentResponse>> {
         let mut request = self
             .client
             .post(&self.config.url)
@@ -32,6 +32,17 @@ impl UpstreamSender for HttpUpstreamSender {
             anyhow::bail!("upstream returned {status}: {body}");
         }
 
-        Ok(())
+        let body = response.text().await.unwrap_or_default();
+        if body.is_empty() {
+            return Ok(None);
+        }
+
+        match serde_json::from_str::<AgentResponse>(&body) {
+            Ok(agent_resp) => Ok(Some(agent_resp)),
+            Err(_) => Ok(Some(AgentResponse {
+                text: body,
+                thinking: None,
+            })),
+        }
     }
 }

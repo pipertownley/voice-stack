@@ -7,10 +7,11 @@ use uuid::Uuid;
 use crate::ai_memory::{AiMemoryClient, SpeakerRole};
 use crate::config::SpeakerMatcherConfig;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SpeakerMatch {
     pub id: Uuid,
     pub role: SpeakerRole,
+    pub label: Option<String>,
 }
 
 #[async_trait]
@@ -63,12 +64,14 @@ impl SpeakerMatcher for AiMemorySpeakerMatcher {
             .await?;
 
         if let Some(best) = search.into_iter().next() {
-            debug!(speaker_id = %best.id, distance = best.distance, "speaker matched");
+            let label = best.data.label.clone();
+            debug!(speaker_id = %best.id, ?label, distance = best.distance, "speaker matched");
             let matched = SpeakerMatch {
                 id: best.id,
                 role: best.data.role,
+                label,
             };
-            self.cache(matched).await;
+            self.cache(matched.clone()).await;
             return Ok(matched);
         }
 
@@ -82,8 +85,9 @@ impl SpeakerMatcher for AiMemorySpeakerMatcher {
         let matched = SpeakerMatch {
             id,
             role: SpeakerRole::User,
+            label: None,
         };
-        self.cache(matched).await;
+        self.cache(matched.clone()).await;
         Ok(matched)
     }
 
@@ -144,6 +148,7 @@ impl SpeakerMatcher for MockSpeakerMatcher {
         Ok(SpeakerMatch {
             id: self.next_id().await,
             role: SpeakerRole::User,
+            label: None,
         })
     }
 

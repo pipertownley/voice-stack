@@ -1,7 +1,7 @@
 use tokio::sync::mpsc;
 use tracing::info;
 
-use super::{SegmentResult, UpstreamSender};
+use super::{AgentResponse, SegmentResult, UpstreamSender};
 
 /// An upstream sender that logs payloads and optionally forwards them to a channel.
 /// Useful for development and testing.
@@ -27,7 +27,7 @@ impl Default for MockUpstreamSender {
 
 #[async_trait::async_trait]
 impl UpstreamSender for MockUpstreamSender {
-    async fn send(&self, result: SegmentResult) -> anyhow::Result<()> {
+    async fn send(&self, result: SegmentResult) -> anyhow::Result<Option<AgentResponse>> {
         info!(
             session_id = %result.session_id,
             start_ms = result.segment.start_ms,
@@ -39,6 +39,6 @@ impl UpstreamSender for MockUpstreamSender {
         if let Some(tx) = &self.tx {
             let _ = tx.send(result);
         }
-        Ok(())
+        Ok(None)
     }
 }

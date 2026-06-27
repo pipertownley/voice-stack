@@ -12,6 +12,7 @@ pub struct SegmentResult {
     pub segment: SegmentInterval,
     pub transcript: whisper::Transcript,
     pub speaker_id: uuid::Uuid,
+    pub speaker_label: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -26,17 +27,26 @@ impl SegmentResult {
         segment: SegmentInterval,
         transcript: whisper::Transcript,
         speaker_id: uuid::Uuid,
+        speaker_label: Option<String>,
     ) -> Self {
         Self {
             session_id,
             segment,
             transcript,
             speaker_id,
+            speaker_label,
         }
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentResponse {
+    pub text: String,
+    #[serde(default)]
+    pub thinking: Option<String>,
+}
+
 #[async_trait::async_trait]
 pub trait UpstreamSender: Send + Sync {
-    async fn send(&self, result: SegmentResult) -> anyhow::Result<()>;
+    async fn send(&self, result: SegmentResult) -> anyhow::Result<Option<AgentResponse>>;
 }
