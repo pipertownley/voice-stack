@@ -90,8 +90,9 @@ services:
       SPEAKER_ID_URL: http://speaker-id:3001/embed
       AI_MEMORY_URL: http://ai-memory:3000
       AI_MEMORY_AGENT_ID: audio-pipeline
+      SPEAKER_EMBEDDING_DIMENSIONS: "256"
       UPSTREAM_URL: http://agent:3003
-      TTS_URL: http://host.docker.internal:8000
+      TTS_URL: http://192.168.1.118:8000
       DEV_USE_MOCKS: "false"
       LOG_LEVEL: info
     ports:

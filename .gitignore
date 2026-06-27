@@ -27,3 +27,6 @@ speaker-id-py/model/speechbrain_ecapa/
 
 # User test voice recordings
 speaker-id-py/test*.wav
+
+# Generated TTS agent samples
+speaker-id-py/agent_samples/

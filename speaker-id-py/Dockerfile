@@ -13,6 +13,6 @@ COPY model/ ./model/
 COPY main.py .
 
 EXPOSE 3001
-ENV MODEL_PATH=model/speakerCNN.plt
+ENV MODEL_PATH=model/speakerCNN_scratch.plt
 ENV DEVICE=cpu
 CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "3001"]

@@ -20,6 +20,9 @@ pub trait SpeakerMatcher: Send + Sync {
 
     /// Enroll an agent voice and return the new profile id.
     async fn enroll_agent(&self, embedding: &[f32], label: &str) -> anyhow::Result<Uuid>;
+
+    /// Enroll a user voice and return the new profile id.
+    async fn enroll_user(&self, embedding: &[f32], label: &str) -> anyhow::Result<Uuid>;
 }
 
 pub struct AiMemorySpeakerMatcher {
@@ -96,6 +99,19 @@ impl SpeakerMatcher for AiMemorySpeakerMatcher {
         info!(speaker_id = %id, label, "enrolled agent speaker");
         Ok(id)
     }
+
+    async fn enroll_user(&self, embedding: &[f32], label: &str) -> anyhow::Result<Uuid> {
+        let id = self
+            .ai_memory
+            .insert_profile(
+                embedding.to_vec(),
+                SpeakerRole::User,
+                Some(label.into()),
+            )
+            .await?;
+        info!(speaker_id = %id, label, "enrolled user speaker");
+        Ok(id)
+    }
 }
 
 pub struct MockSpeakerMatcher {
@@ -132,6 +148,10 @@ impl SpeakerMatcher for MockSpeakerMatcher {
     }
 
     async fn enroll_agent(&self, _embedding: &[f32], _label: &str) -> anyhow::Result<Uuid> {
+        Ok(self.next_id().await)
+    }
+
+    async fn enroll_user(&self, _embedding: &[f32], _label: &str) -> anyhow::Result<Uuid> {
         Ok(self.next_id().await)
     }
 }

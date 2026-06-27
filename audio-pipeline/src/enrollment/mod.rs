@@ -1,3 +1,5 @@
+pub mod user;
+
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
