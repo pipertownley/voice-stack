@@ -1,0 +1,19 @@
+use super::SpeakerIdClient;
+
+/// A mock speaker-id client that returns a fixed embedding.
+pub struct MockSpeakerIdClient {
+    embedding: Vec<f32>,
+}
+
+impl MockSpeakerIdClient {
+    pub fn new(embedding: Vec<f32>) -> Self {
+        Self { embedding }
+    }
+}
+
+#[async_trait::async_trait]
+impl SpeakerIdClient for MockSpeakerIdClient {
+    async fn embed(&self, _samples: &[i16]) -> anyhow::Result<Vec<f32>> {
+        Ok(self.embedding.clone())
+    }
+}

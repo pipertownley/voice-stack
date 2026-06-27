@@ -1,0 +1,38 @@
+[package]
+name = "audio-pipeline"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+description = "Real-time audio pipeline with VAD, Whisper ASR, and speaker-id"
+
+[lints.clippy]
+# Pedantic lints are intentionally disabled while the project is a scaffold.
+# Re-enable once the codebase stabilizes.
+# pedantic = "warn"
+
+[dependencies]
+anyhow = "1.0"
+async-trait = "0.1"
+axum = { version = "0.8", features = ["ws"] }
+bytes = "1.10"
+dotenvy = "0.15"
+futures = "0.3"
+hound = "3.5"
+reqwest = { version = "0.12", features = ["json", "multipart", "stream"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+tokio = { version = "1.44", features = ["full"] }
+tokio-util = "0.7"
+toml = "0.8"
+ort = { version = "=2.0.0-rc.10", features = ["ndarray"] }
+ndarray = "0.16"
+tower = "0.5"
+tower-http = { version = "0.6", features = ["trace"] }
+tracing = "0.1"
+tracing-appender = "0.2"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+uuid = { version = "1.16", features = ["v4", "serde"] }
+
+[dev-dependencies]
+tokio-tungstenite = "0.26"

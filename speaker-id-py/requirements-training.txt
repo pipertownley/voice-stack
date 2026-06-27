@@ -1,0 +1,5 @@
+torch
+torchaudio
+numpy
+soundfile>=0.14
+tqdm

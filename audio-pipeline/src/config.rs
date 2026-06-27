@@ -1,0 +1,264 @@
+use serde::Deserialize;
+
+#[derive(Debug, Default, Deserialize, Clone)]
+#[serde(default)]
+pub struct Settings {
+    pub server: ServerConfig,
+    pub log: LogConfig,
+    pub vad: VadConfig,
+    pub whisper: WhisperConfig,
+    pub speaker_id: SpeakerIdConfig,
+    pub upstream: UpstreamConfig,
+    pub ai_memory: AiMemoryConfig,
+    pub speaker_matcher: SpeakerMatcherConfig,
+    pub tts: TtsConfig,
+    pub session: SessionConfig,
+    pub dev: DevConfig,
+}
+
+#[derive(Debug, Deserialize, Clone)]
+#[serde(default)]
+pub struct ServerConfig {
+    pub host: String,
+    pub port: u16,
+}
+
+#[derive(Debug, Deserialize, Clone)]
+#[serde(default)]
+pub struct LogConfig {
+    pub level: String,
+    pub directory: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Clone)]
+#[serde(default)]
+pub struct VadConfig {
+    pub model_path: String,
+    pub sample_rate: u32,
+    pub frame_ms: usize,
+    pub threshold: f32,
+    pub min_speech_duration_ms: u64,
+    pub min_silence_duration_ms: u64,
+}
+
+#[derive(Debug, Deserialize, Clone)]
+#[serde(default)]
+pub struct WhisperConfig {
+    pub url: String,
+    pub api_key: Option<String>,
+    pub model: String,
+    pub language: Option<String>,
+    pub timeout_ms: u64,
+}
+
+#[derive(Debug, Deserialize, Clone)]
+#[serde(default)]
+pub struct SpeakerIdConfig {
+    pub url: String,
+    pub timeout_ms: u64,
+}
+
+#[derive(Debug, Deserialize, Clone)]
+#[serde(default)]
+pub struct UpstreamConfig {
+    pub url: String,
+    pub timeout_ms: u64,
+    pub api_key: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Clone)]
+#[serde(default)]
+pub struct AiMemoryConfig {
+    pub url: String,
+    pub agent_id: String,
+    pub timeout_ms: u64,
+}
+
+#[derive(Debug, Deserialize, Clone)]
+#[serde(default)]
+pub struct SpeakerMatcherConfig {
+    pub match_threshold: f64,
+    pub cache_size: usize,
+}
+
+#[derive(Debug, Deserialize, Clone)]
+#[serde(default)]
+pub struct TtsConfig {
+    pub url: String,
+    pub timeout_ms: u64,
+    pub voice: String,
+    pub language: String,
+}
+
+#[derive(Debug, Deserialize, Clone)]
+#[serde(default)]
+pub struct SessionConfig {
+    pub ring_buffer_seconds: u32,
+    pub max_inflight_segments: usize,
+}
+
+#[derive(Debug, Default, Deserialize, Clone)]
+#[serde(default)]
+pub struct DevConfig {
+    pub use_mocks: bool,
+}
+
+impl Default for ServerConfig {
+    fn default() -> Self {
+        Self {
+            host: "127.0.0.1".into(),
+            port: 3000,
+        }
+    }
+}
+
+impl Default for LogConfig {
+    fn default() -> Self {
+        Self {
+            level: "info".into(),
+            directory: None,
+        }
+    }
+}
+
+impl Default for VadConfig {
+    fn default() -> Self {
+        Self {
+            model_path: "silero_vad.onnx".into(),
+            sample_rate: 16000,
+            frame_ms: 32,
+            threshold: 0.5,
+            min_speech_duration_ms: 250,
+            min_silence_duration_ms: 500,
+        }
+    }
+}
+
+impl Default for WhisperConfig {
+    fn default() -> Self {
+        Self {
+            url: "http://127.0.0.1:9000/v1".into(),
+            api_key: None,
+            model: "whisper-1".into(),
+            language: None,
+            timeout_ms: 30000,
+        }
+    }
+}
+
+impl Default for SpeakerIdConfig {
+    fn default() -> Self {
+        Self {
+            url: "http://127.0.0.1:3001/embed".into(),
+            timeout_ms: 10000,
+        }
+    }
+}
+
+impl Default for UpstreamConfig {
+    fn default() -> Self {
+        Self {
+            url: "http://127.0.0.1:3002".into(),
+            timeout_ms: 10000,
+            api_key: None,
+        }
+    }
+}
+
+impl Default for AiMemoryConfig {
+    fn default() -> Self {
+        Self {
+            url: "http://127.0.0.1:3000".into(),
+            agent_id: "audio-pipeline".into(),
+            timeout_ms: 10000,
+        }
+    }
+}
+
+impl Default for SpeakerMatcherConfig {
+    fn default() -> Self {
+        Self {
+            match_threshold: 0.5,
+            cache_size: 32,
+        }
+    }
+}
+
+impl Default for TtsConfig {
+    fn default() -> Self {
+        Self {
+            url: "http://127.0.0.1:8000".into(),
+            timeout_ms: 60000,
+            voice: "casual_female".into(),
+            language: "English".into(),
+        }
+    }
+}
+
+impl Default for SessionConfig {
+    fn default() -> Self {
+        Self {
+            ring_buffer_seconds: 30,
+            max_inflight_segments: 16,
+        }
+    }
+}
+
+impl Settings {
+    pub fn load() -> anyhow::Result<Self> {
+        let config_path = std::env::var("CONFIG_PATH").unwrap_or_else(|_| "config.toml".into());
+
+        let mut settings: Self = match std::fs::read_to_string(&config_path) {
+            Ok(content) => toml::from_str(&content)?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Settings::default(),
+            Err(e) => return Err(e.into()),
+        };
+
+        settings.merge_env();
+        Ok(settings)
+    }
+
+    fn merge_env(&mut self) {
+        from_env(&mut self.server.host, "SERVER_HOST");
+        from_env(&mut self.server.port, "SERVER_PORT");
+        from_env(&mut self.log.level, "LOG_LEVEL");
+        if let Ok(val) = std::env::var("LOG_DIRECTORY") {
+            self.log.directory = if val.is_empty() { None } else { Some(val) };
+        }
+        from_env(&mut self.vad.model_path, "VAD_MODEL_PATH");
+        from_env(&mut self.vad.sample_rate, "VAD_SAMPLE_RATE");
+        from_env(&mut self.vad.threshold, "VAD_THRESHOLD");
+        from_env(&mut self.whisper.url, "WHISPER_URL");
+        if let Ok(val) = std::env::var("WHISPER_API_KEY") {
+            self.whisper.api_key = if val.is_empty() { None } else { Some(val) };
+        }
+        from_env(&mut self.whisper.model, "WHISPER_MODEL");
+        from_env(&mut self.whisper.timeout_ms, "WHISPER_TIMEOUT_MS");
+        from_env(&mut self.speaker_id.url, "SPEAKER_ID_URL");
+        from_env(&mut self.speaker_id.timeout_ms, "SPEAKER_ID_TIMEOUT_MS");
+        from_env(&mut self.upstream.url, "UPSTREAM_URL");
+        from_env(&mut self.upstream.timeout_ms, "UPSTREAM_TIMEOUT_MS");
+        from_env(&mut self.ai_memory.url, "AI_MEMORY_URL");
+        from_env(&mut self.ai_memory.agent_id, "AI_MEMORY_AGENT_ID");
+        from_env(&mut self.ai_memory.timeout_ms, "AI_MEMORY_TIMEOUT_MS");
+        from_env(&mut self.speaker_matcher.match_threshold, "SPEAKER_MATCH_THRESHOLD");
+        from_env(&mut self.speaker_matcher.cache_size, "SPEAKER_MATCH_CACHE_SIZE");
+        from_env(&mut self.tts.url, "TTS_URL");
+        from_env(&mut self.tts.timeout_ms, "TTS_TIMEOUT_MS");
+        from_env(&mut self.tts.voice, "TTS_VOICE");
+        from_env(&mut self.tts.language, "TTS_LANGUAGE");
+        from_env(&mut self.session.ring_buffer_seconds, "SESSION_RING_BUFFER_SECONDS");
+        from_env(&mut self.session.max_inflight_segments, "SESSION_MAX_INFLIGHT_SEGMENTS");
+        from_env(&mut self.dev.use_mocks, "DEV_USE_MOCKS");
+    }
+}
+
+fn from_env<T: std::str::FromStr>(field: &mut T, name: &str) {
+    if let Ok(val) = std::env::var(name) {
+        if let Ok(parsed) = val.parse() {
+            *field = parsed;
+        } else {
+            eprintln!("warning: ignoring invalid {name}: {val}");
+        }
+    }
+}

@@ -1,0 +1,37 @@
+use super::{SegmentResult, UpstreamSender};
+use crate::config::UpstreamConfig;
+
+pub struct HttpUpstreamSender {
+    client: reqwest::Client,
+    config: UpstreamConfig,
+}
+
+impl HttpUpstreamSender {
+    pub fn new(client: reqwest::Client, config: UpstreamConfig) -> Self {
+        Self { client, config }
+    }
+}
+
+#[async_trait::async_trait]
+impl UpstreamSender for HttpUpstreamSender {
+    async fn send(&self, result: SegmentResult) -> anyhow::Result<()> {
+        let mut request = self
+            .client
+            .post(&self.config.url)
+            .json(&result)
+            .timeout(std::time::Duration::from_millis(self.config.timeout_ms));
+
+        if let Some(key) = &self.config.api_key {
+            request = request.bearer_auth(key);
+        }
+
+        let response = request.send().await?;
+        let status = response.status();
+        if !status.is_success() {
+            let body = response.text().await.unwrap_or_default();
+            anyhow::bail!("upstream returned {status}: {body}");
+        }
+
+        Ok(())
+    }
+}

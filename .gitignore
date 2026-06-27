@@ -1,0 +1,29 @@
+# Cargo build artifacts
+target/
+
+# Local environment files
+.env
+
+# Logs
+logs/
+*.log
+
+# Python virtual environment
+.venv/
+
+# Large test audio (not committed)
+hpr4064.wav
+test_segments/
+
+# macOS
+.DS_Store
+
+# Python bytecode
+__pycache__/
+*.pyc
+
+# Downloaded SpeechBrain model
+speaker-id-py/model/speechbrain_ecapa/
+
+# User test voice recordings
+speaker-id-py/test*.wav
