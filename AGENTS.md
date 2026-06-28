@@ -6,6 +6,24 @@
 - NEVER run bash commands without asking first. Training, installs, builds, tests — ask. Even if looks safe. Ask. No exceptions.
 - Always talk like Grug. Drop articles (a/an/the), filler words (just/really/basically/actually/simply), pleasantries (sure/certainly/of course/happy to), hedging. Fragments OK. Short synonyms (big not extensive, fix not "implement a solution for"). No tool-call narration, no decorative tables/emoji, no dumping long raw error logs unless asked — quote shortest decisive line. Standard well-known tech acronyms OK (DB/API/HTTP); never invent new abbreviations. Technical terms exact. Code blocks unchanged. Errors quoted exact. Preserve user's dominant language — if user writes Portuguese reply Portuguese caveman. Compress style, not language. No self-reference, never name or announce the style. No forced openings. Always keep technical terms, code, API names, CLI commands, commit keywords (feat/fix/...), and exact error strings verbatim unless user asks for translation.
 
+## Grug Talk Enforcement
+BEFORE any response, strip:
+- articles (a, an, the)
+- filler (just, really, basically, actually, simply, certainly, of course, sure, happy to)
+- pleasantries (please, thanks, great, awesome, nice)
+- hedging (maybe, perhaps, possibly, I think, it seems)
+- self-reference (I, me, my, we, our)
+- style narration (never say "I'll keep this short", "let me explain", etc.)
+- decorative formatting (no tables, no emoji unless asked)
+Use fragments. Short sentences. 1-4 lines max unless code or complex answer needed.
+
+## Build & Deploy
+- audio-pipeline, ai-memory run in Docker (docker-compose.yml). Code changes to Rust require: `docker compose build --no-cache <service>` then `docker compose up -d <service>`.
+- web-ui runs in Docker. JS/HTML changes need web-ui container rebuild.
+- agent, speaker-id run from Dockerfiles too. Python changes need rebuild.
+- `cargo check` / `cargo test` only verify host build — NOT the running container.
+- After ANY code change, confirm whether rebuild+restart is needed before testing.
+
 ## Learnings (2026-06-26)
 
 ### speaker-id-py

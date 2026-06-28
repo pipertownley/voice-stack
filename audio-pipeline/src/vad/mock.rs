@@ -53,6 +53,11 @@ impl Vad for MockVad {
         self.current_speech_start.is_some()
     }
 
+    fn reset_speech(&mut self) {
+        self.current_speech_start = None;
+        self.silence_samples = 0;
+    }
+
     fn process(&mut self, samples: &[i16], _sample_rate: u32) -> anyhow::Result<Vec<VadSegment>> {
         let frame_size = 160usize; // 10 ms at 16 kHz
         let mut completed = Vec::new();

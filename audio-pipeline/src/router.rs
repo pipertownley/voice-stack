@@ -1,5 +1,9 @@
+use axum::extract::State;
+use axum::http::StatusCode;
+use axum::response::IntoResponse;
 use axum::routing::{get, post};
-use axum::Router;
+use axum::{Json, Router};
+use serde::Deserialize;
 use tower_http::trace::TraceLayer;
 
 use crate::enrollment::{enroll_agent, user::enroll_user};
@@ -12,10 +16,27 @@ pub fn new(state: AppState) -> Router {
         .route("/ws", get(websocket_handler))
         .route("/enroll/agent", post(enroll_agent))
         .route("/enroll/user", post(enroll_user))
+        .route("/speakers/set-label", post(set_speaker_label))
         .layer(TraceLayer::new_for_http())
         .with_state(state)
 }
 
 async fn health() -> &'static str {
     "ok"
+}
+
+#[derive(Debug, Deserialize)]
+struct SetLabelRequest {
+    speaker_id: uuid::Uuid,
+    label: String,
+}
+
+async fn set_speaker_label(
+    State(state): State<AppState>,
+    Json(req): Json<SetLabelRequest>,
+) -> impl IntoResponse {
+    match state.speaker_matcher.set_label(req.speaker_id, &req.label).await {
+        Ok(()) => (StatusCode::OK, Json(serde_json::json!({"ok": true}))),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({"error": e.to_string()}))),
+    }
 }

@@ -103,6 +103,27 @@ impl AiMemoryClient {
         Ok(id.parse()?)
     }
 
+    pub async fn update_item_data(
+        &self,
+        id: Uuid,
+        data: serde_json::Value,
+    ) -> anyhow::Result<()> {
+        let response = self
+            .client
+            .put(format!("{}/stores/{STORE_NAME}/items/{id}", self.config.url))
+            .header("X-Agent-Id", &self.config.agent_id)
+            .json(&json!({"data": data}))
+            .timeout(std::time::Duration::from_millis(self.config.timeout_ms))
+            .send()
+            .await?;
+        let status = response.status();
+        if !status.is_success() {
+            let body = response.text().await.unwrap_or_default();
+            anyhow::bail!("update item failed: {status} {body}");
+        }
+        Ok(())
+    }
+
     pub async fn search(
         &self,
         embedding: &[f32],

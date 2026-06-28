@@ -2,15 +2,13 @@ services:
   postgres:
     image: pgvector/pgvector:pg17
     environment:
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgres
-      POSTGRES_DB: ai_memory
+      DATABASE_URL: ${DATABASE_URL}
     volumes:
       - postgres_data:/var/lib/postgresql/data
     ports:
       - "5432:5432"
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d ai_memory"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-ai_memory}"]
       interval: 5s
       timeout: 5s
       retries: 5
@@ -22,7 +20,7 @@ services:
     environment:
       SERVER_HOST: 0.0.0.0
       SERVER_PORT: "3000"
-      DATABASE_URL: postgres://postgres:postgres@postgres:5432/ai_memory
+      DATABASE_URL: ${DATABASE_URL}
       LOG_LEVEL: info
     ports:
       - "3000:3000"
@@ -58,11 +56,15 @@ services:
       context: ./agent
       dockerfile: Dockerfile
     environment:
-      LLM_URL: http://192.168.1.118:11434/v1
-      LLM_API_KEY: "none"
-      LLM_MODEL: llama3.2
+      LLM_URL: https://api.deepseek.com
+      LLM_API_KEY: ${LLM_API_KEY}
+      LLM_MODEL: deepseek-v4-flash
       AI_MEMORY_URL: http://ai-memory:3000
+      PIPELINE_URL: http://audio-pipeline:3002
       AGENT_SESSION_TIMEOUT_SECS: "60"
+      AGENT_PROMPT_FILE: /app/prompt.txt
+    volumes:
+      - ./agent/prompt.txt:/app/prompt.txt:ro
     ports:
       - "3003:3003"
     depends_on:
@@ -85,12 +87,15 @@ services:
       SERVER_PORT: "3002"
       WHISPER_URL: http://192.168.1.118:9000/v1
       WHISPER_API_KEY: whisper-local
+      WHISPER_MODEL: "large-v3-turbo"
       SPEAKER_ID_URL: http://speaker-id:3001/embed
       AI_MEMORY_URL: http://ai-memory:3000
       AI_MEMORY_AGENT_ID: audio-pipeline
       SPEAKER_EMBEDDING_DIMENSIONS: "256"
+      SPEAKER_MATCH_THRESHOLD: "0.4"
       UPSTREAM_URL: http://agent:3003
       TTS_URL: http://192.168.1.118:8000
+      TTS_VOICE: "es_female"
       DEV_USE_MOCKS: "false"
       LOG_LEVEL: debug
     ports:
@@ -111,7 +116,7 @@ services:
       dockerfile: Dockerfile
     environment:
       PIPELINE_WS_URL: ws://localhost:3002/ws
-      BUILD_ID: "20260627-7"
+      BUILD_ID: "20260627-16"
     ports:
       - "8080:8080"
     depends_on:

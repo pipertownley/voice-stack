@@ -68,6 +68,8 @@ let showThinking = false;
 let micPaused = false;
 let currentAudioCtx = null;
 let currentAudioSrc = null;
+let ttsCtx = null;
+let ttsNextTime = null;
 
 async function loadConfig() {
   const r = await fetch('/config');
@@ -122,7 +124,13 @@ async function startSession() {
   if (sessionActive) return;
 
   try {
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+      }
+    });
     audioContext = new AudioContext({ sampleRate: 16000 });
     const source = audioContext.createMediaStreamSource(stream);
 
@@ -173,22 +181,17 @@ async function startSession() {
 
     ws.onmessage = (e) => {
       if (typeof e.data === 'string') {
-        try {
-          const msg = JSON.parse(e.data);
-          if (msg.type === 'interrupt') {
-            stopCurrentAudio();
-            return;
-          }
-          if (msg.speaker_label !== undefined && msg.text !== undefined) {
-            addTurn(msg.speaker_label, msg.text, false);
-          } else if (msg.text !== undefined) {
-            addTurn('Agent', msg.text, true, msg.thinking);
-          }
-        } catch (err) {
-          console.warn('WS text parse error:', err);
+        const msg = JSON.parse(e.data);
+        if (msg.type === 'interrupt') { stopCurrentAudio(); return; }
+        if (msg.type === 'tts_start') { handleTtsStart(msg.sample_rate || 24000); return; }
+        if (msg.type === 'tts_end') { handleTtsEnd(); return; }
+        if (msg.speaker_label !== undefined && msg.text !== undefined) {
+          addTurn(msg.speaker_label, msg.text, false);
+        } else if (msg.text !== undefined) {
+          addTurn('Agent', msg.text, true, msg.thinking);
         }
       } else if (e.data instanceof ArrayBuffer) {
-        playPCM(e.data);
+        handleTtsChunk(e.data);
       }
     };
 
@@ -209,25 +212,41 @@ async function startSession() {
   }
 }
 
-function playPCM(buffer) {
+function handleTtsStart(sampleRate) {
   stopCurrentAudio();
-  const ctx = new AudioContext({ sampleRate: 24000 });
+  ttsCtx = new AudioContext({ sampleRate: sampleRate });
+  ttsNextTime = null;
+}
+
+function handleTtsChunk(buffer) {
+  if (!ttsCtx) return;
+  if (ttsNextTime === null) {
+    ttsNextTime = ttsCtx.currentTime + 0.05;
+  }
   const pcm = new Float32Array(buffer.byteLength / 2);
   const view = new DataView(buffer);
   for (let i = 0; i < pcm.length; i++) {
     pcm[i] = view.getInt16(i * 2, true) / 32768;
   }
-  const audioBuf = ctx.createBuffer(1, pcm.length, 24000);
+  const audioBuf = ttsCtx.createBuffer(1, pcm.length, ttsCtx.sampleRate);
   audioBuf.getChannelData(0).set(pcm);
-  const source = ctx.createBufferSource();
+  const source = ttsCtx.createBufferSource();
   source.buffer = audioBuf;
-  source.connect(ctx.destination);
-  source.start();
-  currentAudioCtx = ctx;
-  currentAudioSrc = source;
+  source.connect(ttsCtx.destination);
+  source.start(ttsNextTime);
+  ttsNextTime += audioBuf.duration;
+}
+
+function handleTtsEnd() {
+  ttsNextTime = null;
+  // ttsCtx stays alive — needed for stopCurrentAudio() on interrupt
 }
 
 function stopCurrentAudio() {
+  if (ttsCtx) {
+    try { ttsCtx.close(); } catch (_) {}
+    ttsCtx = null;
+  }
   try { if (currentAudioSrc) currentAudioSrc.stop(); } catch (_) {}
   try { if (currentAudioCtx) currentAudioCtx.close(); } catch (_) {}
   currentAudioSrc = null;

@@ -203,6 +203,11 @@ impl Vad for SileroVad {
         self.current_speech_start.is_some()
     }
 
+    fn reset_speech(&mut self) {
+        self.current_speech_start = None;
+        self.silence_samples = 0;
+    }
+
     fn process(&mut self, samples: &[i16], sample_rate: u32) -> anyhow::Result<Vec<VadSegment>> {
         if sample_rate != self.sample_rate[0] as u32 {
             anyhow::bail!(

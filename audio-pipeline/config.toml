@@ -12,12 +12,12 @@ sample_rate = 16000
 frame_ms = 32
 threshold = 0.5
 min_speech_duration_ms = 250
-min_silence_duration_ms = 500
+min_silence_duration_ms = 800
 
 [whisper]
 url = "http://127.0.0.1:9000/v1"
 # api_key = ""
-model = "whisper-1"
+model = "large-v3-turbo"
 # language = "en"
 timeout_ms = 30000
 
@@ -40,13 +40,13 @@ agent_id = "audio-pipeline"
 timeout_ms = 10000
 
 [speaker_matcher]
-match_threshold = 0.5
+match_threshold = 0.65
 cache_size = 32
 
 [tts]
 url = "http://127.0.0.1:8000"
 timeout_ms = 60000
-voice = "casual_female"
+voice = "es_female"
 language = "English"
 
 [dev]

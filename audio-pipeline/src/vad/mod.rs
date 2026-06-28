@@ -31,4 +31,8 @@ pub trait Vad: Send + Sync {
     fn speech_ongoing(&self) -> bool {
         false
     }
+
+    /// Discard current in-progress speech tracking without changing sample clock.
+    /// Used after interrupt to avoid capturing TTS echo in the next segment.
+    fn reset_speech(&mut self) {}
 }

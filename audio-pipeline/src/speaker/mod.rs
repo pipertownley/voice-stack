@@ -24,6 +24,9 @@ pub trait SpeakerMatcher: Send + Sync {
 
     /// Enroll a user voice and return the new profile id.
     async fn enroll_user(&self, embedding: &[f32], label: &str) -> anyhow::Result<Uuid>;
+
+    /// Set the display label on an existing profile.
+    async fn set_label(&self, id: Uuid, label: &str) -> anyhow::Result<()>;
 }
 
 pub struct AiMemorySpeakerMatcher {
@@ -116,6 +119,18 @@ impl SpeakerMatcher for AiMemorySpeakerMatcher {
         info!(speaker_id = %id, label, "enrolled user speaker");
         Ok(id)
     }
+
+    async fn set_label(&self, id: Uuid, label: &str) -> anyhow::Result<()> {
+        use crate::ai_memory::ProfileData;
+        let data = serde_json::to_value(ProfileData {
+            label: Some(label.into()),
+            role: SpeakerRole::User,
+        })?;
+        self.ai_memory.update_item_data(id, data).await?;
+        info!(speaker_id = %id, label, "updated speaker label");
+        self.cache.lock().await.remove(&id);
+        Ok(())
+    }
 }
 
 pub struct MockSpeakerMatcher {
@@ -158,5 +173,9 @@ impl SpeakerMatcher for MockSpeakerMatcher {
 
     async fn enroll_user(&self, _embedding: &[f32], _label: &str) -> anyhow::Result<Uuid> {
         Ok(self.next_id().await)
+    }
+
+    async fn set_label(&self, _id: Uuid, _label: &str) -> anyhow::Result<()> {
+        Ok(())
     }
 }
