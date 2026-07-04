@@ -111,11 +111,7 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
     let (segment_tx, segment_rx) = mpsc::unbounded_channel();
     let (event_tx, _) = broadcast::channel(64);
     let (agent_tx, agent_rx) = mpsc::unbounded_channel();
-    let mut tts_rx = {
-        let (tx, rx) = mpsc::unbounded_channel::<Vec<u8>>();
-        drop(tx);
-        rx
-    };
+    let (mut _tts_tx, mut tts_rx) = mpsc::unbounded_channel::<Vec<u8>>();
 
     tokio::spawn(vad_task(
         audio_rx,
@@ -193,6 +189,7 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                             .await;
 
                         let (new_tts_tx, new_tts_rx) = mpsc::unbounded_channel();
+                        _tts_tx = new_tts_tx.clone();
                         tts_rx = new_tts_rx;
                         let ev_tx = event_tx.clone();
                         let url = tts_url.clone();
