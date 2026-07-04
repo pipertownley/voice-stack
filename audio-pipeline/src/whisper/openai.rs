@@ -79,3 +79,32 @@ impl WhisperClient for OpenAiWhisperClient {
 struct VerboseTranscriptionResponse {
     text: String,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_encode_wav_produces_valid_header() {
+        let samples: Vec<i16> = (0..16000).map(|i| i as i16 % 256 - 128).collect();
+        let wav = OpenAiWhisperClient::encode_wav(&samples, 16000).unwrap();
+        assert!(&wav[0..4] == b"RIFF");
+        assert!(&wav[8..12] == b"WAVE");
+        assert!(wav.len() > 44);
+    }
+
+    #[test]
+    fn test_encode_wav_empty() {
+        let samples: Vec<i16> = vec![];
+        let wav = OpenAiWhisperClient::encode_wav(&samples, 24000).unwrap();
+        assert!(&wav[0..4] == b"RIFF");
+    }
+
+    #[test]
+    fn test_encode_wav_sample_rate_preserved() {
+        let samples: Vec<i16> = vec![0i16; 16000];
+        let wav = OpenAiWhisperClient::encode_wav(&samples, 44100).unwrap();
+        let sample_rate = u32::from_le_bytes([wav[24], wav[25], wav[26], wav[27]]);
+        assert_eq!(sample_rate, 44100);
+    }
+}

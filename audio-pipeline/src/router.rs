@@ -21,8 +21,12 @@ pub fn new(state: AppState) -> Router {
         .with_state(state)
 }
 
-async fn health() -> &'static str {
-    "ok"
+async fn health(State(state): State<AppState>) -> impl IntoResponse {
+    Json(serde_json::json!({
+        "status": "ok",
+        "whisper_url": state.settings.whisper.url,
+        "speaker_id_url": state.settings.speaker_id.url,
+    }))
 }
 
 #[derive(Debug, Deserialize)]

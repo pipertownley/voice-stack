@@ -217,6 +217,11 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
             msg = ws_receiver.next() => {
                 match msg {
                     Some(Ok(Message::Binary(bytes))) => {
+                        const MAX_FRAME_BYTES: usize = 2_097_152; // ~65s of 16kHz PCM
+                        if bytes.len() > MAX_FRAME_BYTES {
+                            error!(%session_id, len = bytes.len(), "frame too large, dropping");
+                            break;
+                        }
                         let samples = bytes_to_samples(bytes.to_vec());
                         if audio_tx.send(AudioEvent::Chunk(samples)).is_err() {
                             break;

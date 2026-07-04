@@ -48,11 +48,11 @@ impl AiMemoryClient {
 
     pub async fn ensure_store(&self) -> anyhow::Result<()> {
         // Must match the output dimension of the speaker-id model.
-        // The local SpeakerEmbeddingCNN produces 128-dim embeddings.
+        // The scratch SpeakerEmbeddingCNN produces 256-dim embeddings.
         let embedding_dimensions: usize = std::env::var("SPEAKER_EMBEDDING_DIMENSIONS")
             .ok()
             .and_then(|v| v.parse().ok())
-            .unwrap_or(128);
+            .unwrap_or(256);
         let response = self
             .client
             .post(format!("{}/stores", self.config.url))

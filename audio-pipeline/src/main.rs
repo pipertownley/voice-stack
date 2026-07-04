@@ -1,5 +1,7 @@
 use std::sync::Arc;
 
+use futures::FutureExt;
+
 use audio_pipeline::ai_memory::AiMemoryClient;
 use audio_pipeline::config::Settings;
 use audio_pipeline::router;
@@ -19,7 +21,7 @@ async fn main() -> anyhow::Result<()> {
     dotenvy::dotenv().ok();
     let settings = Settings::load()?;
 
-    telemetry::init(&settings.log.level, settings.log.directory.as_deref())?;
+    let _telemetry_guard = telemetry::init(&settings.log.level, settings.log.directory.as_deref())?;
 
     let whisper: Arc<dyn audio_pipeline::whisper::WhisperClient> = if settings.dev.use_mocks {
         Arc::new(MockWhisperClient::new("hello from mock whisper"))
@@ -69,14 +71,20 @@ async fn main() -> anyhow::Result<()> {
     tokio::spawn(async move {
         loop {
             tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
-            if let Err(e) = purge_matcher
-                .purge_embeddings(
-                    embedding_config.pool_min_size,
-                    embedding_config.pool_window_days,
-                )
-                .await
-            {
-                tracing::warn!(error = %e, "embedding purge failed");
+            let result = std::panic::AssertUnwindSafe(async {
+                purge_matcher
+                    .purge_embeddings(
+                        embedding_config.pool_min_size,
+                        embedding_config.pool_window_days,
+                    )
+                    .await
+            })
+            .catch_unwind()
+            .await;
+            match result {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => tracing::warn!(error = %e, "embedding purge failed"),
+                Err(_) => tracing::error!("embedding purge task panicked, will retry"),
             }
         }
     });
