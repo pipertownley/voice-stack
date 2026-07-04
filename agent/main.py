@@ -139,6 +139,96 @@ async def set_speaker_name(name: str, speaker_id: str | None = None) -> str:
         return f"failed to set name: {e}"
 
 
+async def save_conversation_turns(turns: list[dict]):
+    """Persist conversation history for each speaker that appeared."""
+    if not turns:
+        return
+
+    speakers: dict[str, list[dict]] = defaultdict(list)
+    for turn in turns:
+        sid = turn.get("speaker_id") or "__agent__"
+        speakers[sid].append(turn)
+
+    for sid, speaker_turns in speakers.items():
+        if sid == "__agent__":
+            continue
+        try:
+            blob = json.dumps(speaker_turns)
+            await remember_fact("_last_conversation", blob, sid)
+            logger.info("saved conversation for speaker %s (%d turns)", sid, len(speaker_turns))
+        except Exception as e:
+            logger.warning("failed to save conversation for speaker %s: %s", sid, e)
+
+
+async def load_conversation(speaker_id: str) -> str:
+    """Load previous conversation for a speaker."""
+    try:
+        result = await recall_fact("_last_conversation", speaker_id)
+        if result and result != "no fact found":
+            return result
+    except Exception:
+        pass
+    return ""
+
+
+async def summarize_and_close(session_id: str):
+    """Save conversation, extract facts per speaker, then free RAM."""
+    turns = conversations.pop(session_id, [])
+    if not turns or len(turns) < 2:
+        return
+
+    await save_conversation_turns(turns)
+
+    speakers_in_session: dict[str, str] = {}
+    for turn in turns:
+        sid = turn.get("speaker_id")
+        label = turn.get("speaker", "Unknown User")
+        if sid and sid not in speakers_in_session:
+            speakers_in_session[sid] = label
+
+    for sid, label in speakers_in_session.items():
+        speaker_turns = [t for t in turns if t.get("speaker_id") == sid]
+        msgs: list[dict] = [
+            {
+                "role": "system",
+                "content": (
+                    f"Extract important facts about {label}. "
+                    "Only call remember_fact for things you'd need in future conversations "
+                    "(names, preferences, important context). Skip trivia."
+                ),
+            },
+        ]
+        for turn in speaker_turns:
+            if turn.get("role") == "user":
+                msgs.append({"role": "user", "content": turn["text"]})
+            else:
+                msgs.append({
+                    "role": "assistant",
+                    "content": turn["text"],
+                })
+
+        try:
+            await run_llm(msgs, speaker_id=sid)
+            logger.info("session %s summarized for speaker %s", session_id, label)
+        except Exception as e:
+            logger.error("session %s summarization failed for speaker %s: %s", session_id, label, e)
+
+
+def schedule_idle_cleanup(session_id: str):
+    """Reset idle timer. Fires after SESSION_TIMEOUT seconds of no activity."""
+    existing = session_timers.pop(session_id, None)
+    if existing:
+        existing.cancel()
+
+    async def delayed():
+        await asyncio.sleep(SESSION_TIMEOUT)
+        await summarize_and_close(session_id)
+        session_timers.pop(session_id, None)
+
+    session_timers[session_id] = asyncio.create_task(delayed())
+    logger.debug("session %s idle timer reset: %ds", session_id, SESSION_TIMEOUT)
+
+
 FACT_TOOL = {
     "type": "function",
     "function": {
@@ -202,7 +292,6 @@ class HealthResponse(BaseModel):
 
 class SegmentPayload(BaseModel):
     session_id: str
-    segment: dict
     transcript: dict
     speaker_id: str
     speaker_label: str | None = None
@@ -217,13 +306,15 @@ def today_str() -> str:
     return datetime.now().strftime("%Y-%m-%d")
 
 
-def build_prompt(payload: SegmentPayload, speaker_context: str) -> list[dict]:
+def build_prompt(payload: SegmentPayload, speaker_context: str, previous: str = "") -> list[dict]:
     history = conversations.get(payload.session_id, [])
 
     system_content = SYSTEM_PROMPT.format(
         context=speaker_context,
         date=today_str(),
     )
+    if previous:
+        system_content += f"\n\n## Previous conversation\n{previous}"
 
     messages: list[dict] = [
         {"role": "system", "content": system_content},
@@ -304,42 +395,6 @@ async def run_llm(messages: list[dict], speaker_id: str | None = None) -> tuple[
         return ("Sorry, trouble processing.", None)
 
 
-async def summarize_session(session_id: str):
-    turns = conversations.pop(session_id, [])
-    if not turns or len(turns) < 2:
-        return
-
-    msgs: list[dict] = [
-        {"role": "system", "content": "Extract important facts from this conversation. Only call remember_fact for things you'd need in future conversations (names, preferences, important context). Skip trivia."},
-    ]
-    for turn in turns:
-        role = "assistant" if turn.get("role") == "agent" else "user"
-        content = turn["text"]
-        if turn.get("role") == "user" and turn.get("speaker"):
-            content = f"[{turn['speaker']}]: {content}"
-        msgs.append({"role": role, "content": content})
-
-    try:
-        await run_llm(msgs, speaker_id=None)
-        logger.info("session %s summarized", session_id)
-    except Exception as e:
-        logger.error("session %s summarization failed: %s", session_id, e)
-
-
-def schedule_summarization(session_id: str):
-    existing = session_timers.pop(session_id, None)
-    if existing:
-        existing.cancel()
-
-    async def delayed():
-        await asyncio.sleep(SESSION_TIMEOUT)
-        await summarize_session(session_id)
-        session_timers.pop(session_id, None)
-
-    session_timers[session_id] = asyncio.create_task(delayed())
-    logger.debug("session %s timer reset: %ds", session_id, SESSION_TIMEOUT)
-
-
 @app.get("/health", response_model=HealthResponse)
 async def health_check():
     return HealthResponse(text="ok")
@@ -348,7 +403,7 @@ async def health_check():
 @app.post("/close")
 async def close_session(payload: SegmentPayload):
     logger.info("closing session %s", payload.session_id)
-    await summarize_session(payload.session_id)
+    await summarize_and_close(payload.session_id)
     session_timers.pop(payload.session_id, None)
     return {"status": "ok"}
 
@@ -359,21 +414,21 @@ async def receive_segment(payload: SegmentPayload):
                 payload.speaker_label or payload.speaker_id,
                 payload.transcript.get("text", ""))
 
-    schedule_summarization(payload.session_id)
+    schedule_idle_cleanup(payload.session_id)
 
     is_first = len(conversations[payload.session_id]) == 0
+    speaker_id = payload.speaker_id or None
 
     conversations[payload.session_id].append({
         "role": "user",
         "text": payload.transcript.get("text", ""),
         "speaker": payload.speaker_label or "Unknown User",
+        "speaker_id": payload.speaker_id,
     })
-
-    speaker_id = payload.speaker_id or None
-    is_first = not conversations.get(payload.session_id, [])[:-1]
 
     if is_first:
         label = payload.speaker_label or "Unknown User"
+        previous = await load_conversation(payload.speaker_id)
         context = f"Current speaker: {label}\n"
         facts = await recall_my_facts(payload.speaker_id)
         if facts:
@@ -382,17 +437,20 @@ async def receive_segment(payload: SegmentPayload):
         context += f"Speaker ID: {payload.speaker_id}"
     else:
         context = f"Current speaker: {payload.speaker_label or payload.speaker_id}"
+        previous = ""
 
     if not client:
         response_text = payload.transcript.get("text", "")
         thinking = None
     else:
-        messages = build_prompt(payload, context)
+        messages = build_prompt(payload, context, previous)
         response_text, thinking = await run_llm(messages, speaker_id=speaker_id)
 
     conversations[payload.session_id].append({
         "role": "agent",
         "text": response_text,
     })
+
+    schedule_idle_cleanup(payload.session_id)
 
     return AgentResponse(text=response_text, thinking=thinking)

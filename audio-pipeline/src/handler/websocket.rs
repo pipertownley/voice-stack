@@ -26,7 +26,6 @@ async fn stream_tts(
     event_tx: broadcast::Sender<PipelineEvent>,
 ) {
     let body = json!({
-        "model": "mistralai/Voxtral-4B-TTS-2603",
         "input": text,
         "voice": voice,
         "response_format": "pcm",
@@ -54,11 +53,10 @@ async fn stream_tts(
                         if aligned.len() % 2 != 0 {
                             leftover = Some(aligned.pop().unwrap());
                         }
-                        if !aligned.is_empty() {
-                            if tts_tx.send(aligned).is_err() {
+                        if !aligned.is_empty()
+                            && tts_tx.send(aligned).is_err() {
                                 break;
                             }
-                        }
                     }
                     Ok(None) => break,
                     Err(e) => {
@@ -113,7 +111,11 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
     let (segment_tx, segment_rx) = mpsc::unbounded_channel();
     let (event_tx, _) = broadcast::channel(64);
     let (agent_tx, agent_rx) = mpsc::unbounded_channel();
-    let (tts_tx, mut tts_rx) = mpsc::unbounded_channel();
+    let mut tts_rx = {
+        let (tx, rx) = mpsc::unbounded_channel::<Vec<u8>>();
+        drop(tx);
+        rx
+    };
 
     tokio::spawn(vad_task(
         audio_rx,
@@ -190,13 +192,14 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                             ))
                             .await;
 
-                        let tx = tts_tx.clone();
+                        let (new_tts_tx, new_tts_rx) = mpsc::unbounded_channel();
+                        tts_rx = new_tts_rx;
                         let ev_tx = event_tx.clone();
                         let url = tts_url.clone();
                         let voice = tts_voice.clone();
                         let http = tts_http.clone();
                         tts_handle = Some(tokio::spawn(async move {
-                            stream_tts(text, url, voice, tts_timeout_ms, http, tx, ev_tx)
+                            stream_tts(text, url, voice, tts_timeout_ms, http, new_tts_tx, ev_tx)
                                 .await;
                         }));
                     }

@@ -61,7 +61,7 @@ services:
       LLM_MODEL: deepseek-v4-flash
       AI_MEMORY_URL: http://ai-memory:3000
       PIPELINE_URL: http://audio-pipeline:3002
-      AGENT_SESSION_TIMEOUT_SECS: "60"
+      AGENT_SESSION_TIMEOUT_SECS: "1800"
       AGENT_PROMPT_FILE: /app/prompt.txt
     volumes:
       - ./agent/prompt.txt:/app/prompt.txt:ro
@@ -98,7 +98,7 @@ services:
       EMBEDDING_POOL_WINDOW_DAYS: "30"
       UPSTREAM_URL: http://agent:3003
       TTS_URL: http://192.168.1.118:8000
-      TTS_VOICE: "casual_female"
+      TTS_VOICE: "aiden"
       DEV_USE_MOCKS: "false"
       LOG_LEVEL: debug
     ports:

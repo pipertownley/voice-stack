@@ -4,7 +4,7 @@ use hound::{WavSpec, WavWriter};
 use reqwest::multipart::{Form, Part};
 use serde::Deserialize;
 
-use super::{Transcript, WhisperClient, Word};
+use super::{Transcript, WhisperClient};
 use crate::config::WhisperConfig;
 
 pub struct OpenAiWhisperClient {
@@ -45,7 +45,6 @@ impl WhisperClient for OpenAiWhisperClient {
         let mut form = Form::new()
             .text("model", self.config.model.clone())
             .text("response_format", "verbose_json")
-            .text("timestamp_granularities[]", "word")
             .part("file", part);
 
         if let Some(lang) = &self.config.language {
@@ -70,41 +69,13 @@ impl WhisperClient for OpenAiWhisperClient {
         }
 
         let verbose: VerboseTranscriptionResponse = response.json().await?;
-        Ok(verbose.into_transcript())
+        Ok(Transcript {
+            text: verbose.text,
+        })
     }
 }
 
 #[derive(Debug, Deserialize)]
 struct VerboseTranscriptionResponse {
     text: String,
-    language: Option<String>,
-    words: Option<Vec<OpenAiWord>>,
-}
-
-#[derive(Debug, Deserialize)]
-struct OpenAiWord {
-    word: String,
-    start: f64,
-    end: f64,
-}
-
-impl VerboseTranscriptionResponse {
-    fn into_transcript(self) -> Transcript {
-        let words = self
-            .words
-            .unwrap_or_default()
-            .into_iter()
-            .map(|w| Word {
-                text: w.word,
-                start_ms: (w.start * 1000.0) as u64,
-                end_ms: (w.end * 1000.0) as u64,
-            })
-            .collect();
-
-        Transcript {
-            text: self.text,
-            words,
-            language: self.language,
-        }
-    }
 }

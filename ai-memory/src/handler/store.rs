@@ -21,7 +21,7 @@ pub async fn list_stores(
     State(state): State<AppState>,
 ) -> AppResult<Json<StoreListResponse>> {
     let stores = state.storage.list_stores(&agent.0).await
-        .map_err(|e| crate::error::AppError::internal(e))?;
+        .map_err(crate::error::AppError::internal)?;
     Ok(Json(StoreListResponse { stores }))
 }
 
@@ -65,7 +65,7 @@ pub async fn drop_store(
     Path(name): Path<String>,
 ) -> AppResult<Json<()>> {
     state.storage.drop_store(&agent.0, &name).await
-        .map_err(|e| crate::error::AppError::internal(e))?;
+        .map_err(crate::error::AppError::internal)?;
     Ok(Json(()))
 }
 

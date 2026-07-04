@@ -1,4 +1,4 @@
-use super::{Transcript, WhisperClient, Word};
+use super::{Transcript, WhisperClient};
 
 /// A mock Whisper client that returns a fixed transcript.
 pub struct MockWhisperClient {
@@ -10,15 +10,8 @@ impl MockWhisperClient {
         Self {
             transcript: Transcript {
                 text: text.into(),
-                words: Vec::new(),
-                language: Some("en".into()),
             },
         }
-    }
-
-    pub fn with_words(mut self, words: Vec<Word>) -> Self {
-        self.transcript.words = words;
-        self
     }
 }
 

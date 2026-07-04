@@ -84,7 +84,7 @@ impl StorageBackend for PostgresStorage {
             .await?;
 
         sqlx::query(
-            r#"
+            r"
             CREATE TABLE IF NOT EXISTS ai_memory_stores (
                 agent_id TEXT NOT NULL,
                 name TEXT NOT NULL,
@@ -93,13 +93,13 @@ impl StorageBackend for PostgresStorage {
                 created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
                 PRIMARY KEY (agent_id, name)
             )
-            "#,
+            ",
         )
         .execute(&self.pool)
         .await?;
 
         sqlx::query(
-            r#"ALTER TABLE ai_memory_stores ADD COLUMN IF NOT EXISTS indexed_fields JSONB NOT NULL DEFAULT '[]'::jsonb"#,
+            r"ALTER TABLE ai_memory_stores ADD COLUMN IF NOT EXISTS indexed_fields JSONB NOT NULL DEFAULT '[]'::jsonb",
         )
         .execute(&self.pool)
         .await?;
@@ -122,13 +122,13 @@ impl StorageBackend for PostgresStorage {
 
         let table_name = table_name(agent_id, name);
         let mut create_sql = format!(
-            r#"
+            r"
             CREATE TABLE {table_name} (
                 id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
                 created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
                 updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
                 data JSONB NOT NULL DEFAULT '{{}}'::jsonb
-            "#,
+            ",
         );
 
         if let Some(dims) = config.embedding_dimensions {
@@ -144,7 +144,7 @@ impl StorageBackend for PostgresStorage {
             validate_field_name(field)?;
             let idx_name = format!("idx_{table_name}_{field}");
             let idx_sql = format!(
-                r#"CREATE INDEX {idx_name} ON {table_name} ((data->>'{field}'))"#,
+                r"CREATE INDEX {idx_name} ON {table_name} ((data->>'{field}'))",
             );
             if let Err(e) = sqlx::query(&idx_sql).execute(&self.pool).await {
                 tracing::warn!("failed to create index for field '{field}': {e}");
@@ -158,7 +158,7 @@ impl StorageBackend for PostgresStorage {
         )
         .bind(agent_id)
         .bind(name)
-        .bind(config.embedding_dimensions.map(|d| d as i32))
+        .bind(config.embedding_dimensions.map(|d| i32::try_from(d).expect("embedding dimension too large")))
         .bind(&indexed_json)
         .execute(&self.pool)
         .await?;
@@ -191,7 +191,7 @@ impl StorageBackend for PostgresStorage {
             Some(row) => {
                 let fields: Vec<String> = serde_json::from_value(row.indexed_fields).unwrap();
                 Ok(StoreConfig {
-                    embedding_dimensions: row.embedding_dimensions.map(|d| d as u32),
+                    embedding_dimensions: row.embedding_dimensions.map(|d| u32::try_from(d).expect("embedding dimension overflow")),
                     indexed_fields: fields,
                 })
             }
@@ -231,11 +231,11 @@ impl StorageBackend for PostgresStorage {
 
         if !has_embeddings {
             let insert_sql = format!(
-                r#"
+                r"
                 INSERT INTO {table_name} (data)
                 VALUES ($1)
                 RETURNING id, created_at, updated_at, data, NULL::vector AS embedding
-                "#,
+                ",
             );
 
             let record = sqlx::query_as::<_, StoreRecordRow>(&insert_sql)
@@ -247,11 +247,11 @@ impl StorageBackend for PostgresStorage {
         }
 
         let insert_sql = format!(
-            r#"
+            r"
             INSERT INTO {table_name} (data, embedding)
             VALUES ($1, $2)
             RETURNING id, created_at, updated_at, data, embedding
-            "#,
+            ",
         );
 
         let record = sqlx::query_as::<_, StoreRecordRow>(&insert_sql)
@@ -292,12 +292,12 @@ impl StorageBackend for PostgresStorage {
         };
 
         let query_sql = format!(
-            r#"
+            r"
             SELECT {select_columns}
             FROM {table_name}
             {where_clause}
             ORDER BY created_at DESC
-            "#,
+            ",
         );
 
         let mut query = sqlx::query_as::<_, StoreRecordRow>(&query_sql);
@@ -318,19 +318,19 @@ impl StorageBackend for PostgresStorage {
 
         let query_sql = if has_embeddings {
             format!(
-                r#"
+                r"
                 SELECT id, created_at, updated_at, data, embedding
                 FROM {table_name}
                 WHERE id = $1
-                "#,
+                ",
             )
         } else {
             format!(
-                r#"
+                r"
                 SELECT id, created_at, updated_at, data, NULL::vector AS embedding
                 FROM {table_name}
                 WHERE id = $1
-                "#,
+                ",
             )
         };
 
@@ -354,12 +354,12 @@ impl StorageBackend for PostgresStorage {
 
         let row = if let Some(emb) = embedding {
             sqlx::query_as::<_, StoreRecordRow>(&format!(
-                r#"
+                r"
                 UPDATE {table_name}
                 SET data = $1, embedding = $2, updated_at = now()
                 WHERE id = $3
                 RETURNING id, created_at, updated_at, data, embedding
-                "#,
+                ",
             ))
             .bind(&data)
             .bind(emb)
@@ -368,12 +368,12 @@ impl StorageBackend for PostgresStorage {
             .await?
         } else if has_embeddings {
             sqlx::query_as::<_, StoreRecordRow>(&format!(
-                r#"
+                r"
                 UPDATE {table_name}
                 SET data = $1, updated_at = now()
                 WHERE id = $2
                 RETURNING id, created_at, updated_at, data, embedding
-                "#,
+                ",
             ))
             .bind(&data)
             .bind(id)
@@ -381,12 +381,12 @@ impl StorageBackend for PostgresStorage {
             .await?
         } else {
             sqlx::query_as::<_, StoreRecordRow>(&format!(
-                r#"
+                r"
                 UPDATE {table_name}
                 SET data = $1, updated_at = now()
                 WHERE id = $2
                 RETURNING id, created_at, updated_at, data, NULL::vector AS embedding
-                "#,
+                ",
             ))
             .bind(&data)
             .bind(id)
@@ -428,7 +428,7 @@ impl StorageBackend for PostgresStorage {
         }
 
         let search_sql = format!(
-            r#"
+            r"
             SELECT id, created_at, updated_at, data, embedding,
                    embedding <=> $1::vector AS distance
             FROM {table_name}
@@ -436,7 +436,7 @@ impl StorageBackend for PostgresStorage {
               AND ($3 IS NULL OR embedding <=> $1::vector < $3)
             ORDER BY distance
             LIMIT $2
-            "#,
+            ",
         );
 
         let rows = sqlx::query_as::<_, SearchResultRow>(&search_sql)
@@ -510,6 +510,7 @@ fn table_name(agent_id: &str, name: &str) -> String {
 }
 
 fn sanitize(s: &str) -> String {
+    use std::fmt::Write;
     let mut result = String::with_capacity(s.len() * 2);
     for c in s.chars() {
         if c.is_ascii_alphanumeric() {
@@ -519,7 +520,7 @@ fn sanitize(s: &str) -> String {
         } else {
             result.push('_');
             for b in (c as u32).to_be_bytes() {
-                result.push_str(&format!("{b:02x}"));
+                let _ = write!(result, "{b:02x}");
             }
             result.push('_');
         }

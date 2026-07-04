@@ -24,7 +24,6 @@ impl TtsClient {
         text: &str,
     ) -> anyhow::Result<Pin<Box<dyn Stream<Item = anyhow::Result<Bytes>> + Send>>> {
         let request_body = json!({
-            "model": "mistralai/Voxtral-4B-TTS-2603",
             "input": text,
             "voice": self.config.voice,
             "stream": true,

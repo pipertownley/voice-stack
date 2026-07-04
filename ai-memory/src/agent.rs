@@ -43,7 +43,7 @@ where
             .headers
             .get("x-agent-id")
             .and_then(|v| v.to_str().ok())
-            .map(|s| s.to_string())
+            .map(std::string::ToString::to_string)
             .ok_or(AgentIdRejection::Missing)?;
 
         if agent_id.is_empty() {

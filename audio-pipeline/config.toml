@@ -9,7 +9,6 @@ level = "info"
 [vad]
 model_path = "silero_vad.onnx"
 sample_rate = 16000
-frame_ms = 32
 threshold = 0.5
 min_speech_duration_ms = 250
 min_silence_duration_ms = 800
@@ -32,7 +31,6 @@ timeout_ms = 10000
 
 [session]
 ring_buffer_seconds = 30
-max_inflight_segments = 16
 
 [ai_memory]
 url = "http://127.0.0.1:3000"
@@ -47,7 +45,6 @@ cache_size = 32
 url = "http://127.0.0.1:8000"
 timeout_ms = 60000
 voice = "es_female"
-language = "English"
 
 [dev]
 use_mocks = false

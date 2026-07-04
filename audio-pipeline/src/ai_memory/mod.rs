@@ -157,7 +157,7 @@ impl AiMemoryClient {
                     .as_str()
                     .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
                     .map(|dt| dt.with_timezone(&chrono::Utc))
-                    .unwrap_or_else(|| chrono::Utc::now()),
+                    .unwrap_or_else(chrono::Utc::now),
                 embedding: v["embedding"]
                     .as_array()
                     .map(|a| a.iter().filter_map(|x| x.as_f64()).map(|x| x as f32).collect()),
@@ -198,7 +198,7 @@ impl AiMemoryClient {
                 .as_str()
                 .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
                 .map(|dt| dt.with_timezone(&chrono::Utc))
-                .unwrap_or_else(|| chrono::Utc::now()),
+                .unwrap_or_else(chrono::Utc::now),
             embedding: v["embedding"]
                 .as_array()
                 .map(|a| a.iter().filter_map(|x| x.as_f64()).map(|x| x as f32).collect()),

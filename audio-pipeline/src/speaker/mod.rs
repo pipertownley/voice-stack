@@ -26,6 +26,7 @@ pub trait SpeakerMatcher: Send + Sync {
         role: SpeakerRole,
         label: Option<String>,
         embedding: &[f32],
+        old_embedding: Option<&[f32]>,
     ) -> anyhow::Result<()>;
 
     async fn enroll_agent(&self, embedding: &[f32], label: &str) -> anyhow::Result<Uuid>;
@@ -115,39 +116,47 @@ impl SpeakerMatcher for AiMemorySpeakerMatcher {
         role: SpeakerRole,
         label: Option<String>,
         embedding: &[f32],
+        old_embedding: Option<&[f32]>,
     ) -> anyhow::Result<()> {
-        let label_for_data = label.clone();
-        let data = serde_json::to_value(crate::ai_memory::ProfileData { label: label_for_data, role })?;
+        let data = serde_json::to_value(crate::ai_memory::ProfileData { label, role })?;
 
-        // Get old embedding from identify result (threaded through segment_processor).
-        // We search by this speaker ID to get the stored embedding.
-        // Fall back: just update with new embedding if we can't find old one.
-        match self.ai_memory.get_item(Self::STORE, speaker_id).await {
-            Ok(Some(item)) => {
-                if let Some(old_emb) = item.embedding {
-                    let averaged: Vec<f32> = old_emb
-                        .iter()
-                        .zip(embedding.iter())
-                        .map(|(a, b)| (a + b) / 2.0)
-                        .collect();
-                    self.ai_memory
-                        .update_embedding(speaker_id, data, averaged)
-                        .await?;
-                    debug!(speaker_id = %speaker_id, "updated embedding (averaged)");
-                } else {
-                    self.ai_memory
-                        .update_embedding(speaker_id, data, embedding.to_vec())
-                        .await?;
-                    debug!(speaker_id = %speaker_id, "updated embedding (replaced)");
+        let result = if let Some(old) = old_embedding {
+            let averaged: Vec<f32> = old
+                .iter()
+                .zip(embedding.iter())
+                .map(|(a, b)| (a + b) / 2.0)
+                .collect();
+            self.ai_memory
+                .update_embedding(speaker_id, data, averaged)
+                .await
+        } else {
+            match self.ai_memory.get_item(Self::STORE, speaker_id).await {
+                Ok(Some(item)) => {
+                    if let Some(old_emb) = item.embedding {
+                        let averaged: Vec<f32> = old_emb
+                            .iter()
+                            .zip(embedding.iter())
+                            .map(|(a, b)| (a + b) / 2.0)
+                            .collect();
+                        self.ai_memory
+                            .update_embedding(speaker_id, data, averaged)
+                            .await
+                    } else {
+                        self.ai_memory
+                            .update_embedding(speaker_id, data, embedding.to_vec())
+                            .await
+                    }
+                }
+                _ => {
+                    warn!(speaker_id = %speaker_id, "accumulate: profile not found, skipping");
+                    return Ok(());
                 }
             }
-            _ => {
-                // No existing profile — insert new
-                self.ai_memory
-                    .insert_profile(embedding.to_vec(), role, label)
-                    .await?;
-                debug!(speaker_id = %speaker_id, "inserted new embedding");
-            }
+        };
+
+        match result {
+            Ok(()) => debug!(speaker_id = %speaker_id, "accumulated embedding"),
+            Err(e) => warn!(speaker_id = %speaker_id, error = %e, "accumulate failed"),
         }
         Ok(())
     }
@@ -222,7 +231,7 @@ impl SpeakerMatcher for AiMemorySpeakerMatcher {
 
         let mut deleted = 0usize;
         for ((_role, label), mut entries) in groups {
-            entries.sort_by(|a, b| b.1.cmp(&a.1));
+            entries.sort_by_key(|b| std::cmp::Reverse(b.1));
 
             let in_window = entries.iter().filter(|(_, ts)| *ts >= cutoff).count();
             let keep_count = in_window.max(pool_min_size);
@@ -292,6 +301,7 @@ impl SpeakerMatcher for MockSpeakerMatcher {
         _role: SpeakerRole,
         _label: Option<String>,
         _embedding: &[f32],
+        _old_embedding: Option<&[f32]>,
     ) -> anyhow::Result<()> {
         Ok(())
     }

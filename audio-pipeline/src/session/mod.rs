@@ -8,7 +8,7 @@ use uuid::Uuid;
 use crate::ai_memory::SpeakerRole;
 use crate::speaker::SpeakerMatcher;
 use crate::speaker_id::SpeakerIdClient;
-use crate::upstream::{SegmentInterval, SegmentResult, UpstreamSender};
+    use crate::upstream::{SegmentResult, UpstreamSender};
 use crate::vad::{Vad, VadSegment};
 use crate::whisper::WhisperClient;
 
@@ -69,7 +69,6 @@ pub async fn vad_task(
 
                 let segments = {
                     let vad = vad.clone();
-                    let sample_rate = sample_rate;
                     tokio::task::spawn_blocking(move || {
                         let mut vad = vad.blocking_lock();
                         vad.process(&samples, sample_rate)
@@ -132,6 +131,7 @@ pub async fn vad_task(
     info!("vad task ended");
 }
 
+#[allow(clippy::too_many_arguments)]
 #[instrument(skip_all, fields(session_id = %session_id))]
 pub async fn segment_processor(
     mut segment_rx: mpsc::UnboundedReceiver<SegmentWithAudio>,
@@ -211,6 +211,7 @@ pub async fn segment_processor(
                     speaker.role,
                     speaker.label.clone(),
                     &embedding,
+                    speaker.embedding.as_deref(),
                 )
                 .await;
         }
@@ -223,12 +224,8 @@ pub async fn segment_processor(
         }));
         info!("transcript event sent");
 
-        let start_ms = seg.segment.start_sample as u64 * 1000 / sample_rate as u64;
-        let end_ms = seg.segment.end_sample as u64 * 1000 / sample_rate as u64;
-
         let result = SegmentResult::new(
             session_id,
-            SegmentInterval { start_ms, end_ms },
             transcript,
             speaker.id,
             speaker.label,

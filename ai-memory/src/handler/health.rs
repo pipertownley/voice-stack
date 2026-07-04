@@ -14,6 +14,6 @@ pub async fn health_check(
     State(state): State<AppState>,
 ) -> AppResult<Json<HealthResponse>> {
     let db_status = state.storage.health_check().await
-        .map_err(|e| crate::error::AppError::internal(e))?;
+        .map_err(crate::error::AppError::internal)?;
     Ok(Json(HealthResponse { status: db_status }))
 }

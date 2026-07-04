@@ -36,7 +36,6 @@ pub struct LogConfig {
 pub struct VadConfig {
     pub model_path: String,
     pub sample_rate: u32,
-    pub frame_ms: usize,
     pub threshold: f32,
     pub min_speech_duration_ms: u64,
     pub min_silence_duration_ms: u64,
@@ -102,7 +101,6 @@ pub struct EmbeddingConfig {
 #[serde(default)]
 pub struct SessionConfig {
     pub ring_buffer_seconds: u32,
-    pub max_inflight_segments: usize,
 }
 
 #[derive(Debug, Default, Deserialize, Clone)]
@@ -134,7 +132,6 @@ impl Default for VadConfig {
         Self {
             model_path: "silero_vad.onnx".into(),
             sample_rate: 16000,
-            frame_ms: 32,
             threshold: 0.5,
             min_speech_duration_ms: 250,
             min_silence_duration_ms: 500,
@@ -216,7 +213,6 @@ impl Default for SessionConfig {
     fn default() -> Self {
         Self {
             ring_buffer_seconds: 30,
-            max_inflight_segments: 16,
         }
     }
 }
@@ -267,7 +263,6 @@ impl Settings {
         from_env(&mut self.embedding.pool_min_size, "EMBEDDING_POOL_MIN_SIZE");
         from_env(&mut self.embedding.pool_window_days, "EMBEDDING_POOL_WINDOW_DAYS");
         from_env(&mut self.session.ring_buffer_seconds, "SESSION_RING_BUFFER_SECONDS");
-        from_env(&mut self.session.max_inflight_segments, "SESSION_MAX_INFLIGHT_SEGMENTS");
         from_env(&mut self.dev.use_mocks, "DEV_USE_MOCKS");
     }
 }
