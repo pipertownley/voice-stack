@@ -83,7 +83,7 @@ function addTurn(speaker, text, isAgent, thinking) {
 
   const spk = document.createElement('div');
   spk.className = 'speaker ' + (isAgent ? 'agent-s' : 'user-s');
-  spk.textContent = speaker || (isAgent ? 'Agent' : 'User');
+  spk.textContent = speaker || (isAgent ? 'Agent' : 'Unknown User');
   div.appendChild(spk);
 
   const txt = document.createElement('div');

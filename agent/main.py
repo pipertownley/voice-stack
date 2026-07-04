@@ -218,7 +218,6 @@ def today_str() -> str:
 
 
 def build_prompt(payload: SegmentPayload, speaker_context: str) -> list[dict]:
-    speaker_name = payload.speaker_label or "unknown"
     history = conversations.get(payload.session_id, [])
 
     system_content = SYSTEM_PROMPT.format(
@@ -232,12 +231,9 @@ def build_prompt(payload: SegmentPayload, speaker_context: str) -> list[dict]:
 
     for turn in history:
         role = "assistant" if turn.get("role") == "agent" else "user"
-        content = turn["text"]
-        if turn.get("role") == "user" and turn.get("speaker"):
-            content = f"[{turn['speaker']}]: {content}"
-        messages.append({"role": role, "content": content})
+        messages.append({"role": role, "content": turn["text"]})
 
-    messages.append({"role": "user", "content": f"[{speaker_name}]: {payload.transcript.get('text', '')}"})
+    messages.append({"role": "user", "content": payload.transcript.get("text", "")})
     return messages
 
 
@@ -370,14 +366,14 @@ async def receive_segment(payload: SegmentPayload):
     conversations[payload.session_id].append({
         "role": "user",
         "text": payload.transcript.get("text", ""),
-        "speaker": payload.speaker_label or "User",
+        "speaker": payload.speaker_label or "Unknown User",
     })
 
     speaker_id = payload.speaker_id or None
     is_first = not conversations.get(payload.session_id, [])[:-1]
 
     if is_first:
-        label = payload.speaker_label or "unknown"
+        label = payload.speaker_label or "Unknown User"
         context = f"Current speaker: {label}\n"
         facts = await recall_my_facts(payload.speaker_id)
         if facts:

@@ -142,6 +142,7 @@ pub async fn segment_processor(
     speaker_matcher: Arc<dyn SpeakerMatcher>,
     sample_rate: u32,
     session_id: Uuid,
+    min_duration_ms: u64,
 ) {
     while let Some(seg) = segment_rx.recv().await {
         let duration_ms = seg.audio.len() as u64 * 1000 / sample_rate as u64;
@@ -201,6 +202,18 @@ pub async fn segment_processor(
 
         // Single interrupt point: confirmed user speech
         let _ = event_tx.send(PipelineEvent::Interrupt);
+
+        // Accumulate embedding if utterance is quality
+        if duration_ms >= min_duration_ms {
+            let _ = speaker_matcher
+                .accumulate(
+                    speaker.id,
+                    speaker.role,
+                    speaker.label.clone(),
+                    &embedding,
+                )
+                .await;
+        }
 
         let transcript_text = transcript.text.clone();
 
@@ -333,6 +346,7 @@ mod tests {
             speaker_matcher,
             sample_rate,
             session_id,
+            0, // min_duration_ms: accumulate all utterances in test
         ));
 
         // Feed audio

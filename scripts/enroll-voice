@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+HOST="${PIPELINE_HOST:-localhost:3002}"
+LABEL="${1:?usage: $0 <label> [text...]}"
+
+if [ $# -gt 1 ]; then
+  TEXT="${*:2}"
+else
+  TEXT="Hello, this is a test of the agent voice enrollment system. The quick brown fox jumps over the lazy dog."
+fi
+
+echo "enrolling voice: $LABEL"
+echo "text: $TEXT"
+
+RESP=$(curl -sS -X POST "http://${HOST}/enroll/agent" \
+  -H "Content-Type: application/json" \
+  -d "$(jq -n --arg text "$TEXT" --arg label "$LABEL" '{text: $text, label: $label}')")
+
+echo "$RESP" | jq .

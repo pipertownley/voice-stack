@@ -155,6 +155,8 @@ pub async fn get_item(
 #[derive(Deserialize)]
 pub struct UpdateItemRequest {
     pub data: serde_json::Value,
+    #[serde(default)]
+    pub embedding: Option<Vector>,
 }
 
 pub async fn update_item(
@@ -163,7 +165,7 @@ pub async fn update_item(
     Path((store_name, item_id)): Path<(String, Uuid)>,
     Json(req): Json<UpdateItemRequest>,
 ) -> AppResult<Json<StoreRecord>> {
-    let record = state.storage.update_item(&agent.0, &store_name, item_id, req.data).await
+    let record = state.storage.update_item(&agent.0, &store_name, item_id, req.data, req.embedding).await
         .map_err(|e| match e {
             StoreError::NotFound(name) => crate::error::AppError::NotFound(name),
             other => crate::error::AppError::internal(other),

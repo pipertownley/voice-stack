@@ -20,7 +20,6 @@ async fn stream_tts(
     text: String,
     url: String,
     voice: String,
-    lang: String,
     timeout_ms: u64,
     http: reqwest::Client,
     tts_tx: mpsc::UnboundedSender<Vec<u8>>,
@@ -30,7 +29,6 @@ async fn stream_tts(
         "model": "mistralai/Voxtral-4B-TTS-2603",
         "input": text,
         "voice": voice,
-        "language": lang,
         "response_format": "pcm",
         "stream": true,
     });
@@ -134,6 +132,7 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
         state.speaker_matcher.clone(),
         sample_rate,
         session_id,
+        state.settings.embedding.min_duration_ms,
     ));
 
     tokio::spawn(agent_task(
@@ -147,7 +146,6 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
 
     let tts_url = state.settings.tts.url.clone();
     let tts_voice = state.settings.tts.voice.clone();
-    let tts_lang = state.settings.tts.language.clone();
     let tts_timeout_ms = state.settings.tts.timeout_ms;
     let tts_http = state.http_client.clone();
 
@@ -196,10 +194,9 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                         let ev_tx = event_tx.clone();
                         let url = tts_url.clone();
                         let voice = tts_voice.clone();
-                        let lang = tts_lang.clone();
                         let http = tts_http.clone();
                         tts_handle = Some(tokio::spawn(async move {
-                            stream_tts(text, url, voice, lang, tts_timeout_ms, http, tx, ev_tx)
+                            stream_tts(text, url, voice, tts_timeout_ms, http, tx, ev_tx)
                                 .await;
                         }));
                     }

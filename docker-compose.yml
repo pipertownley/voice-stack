@@ -93,9 +93,12 @@ services:
       AI_MEMORY_AGENT_ID: audio-pipeline
       SPEAKER_EMBEDDING_DIMENSIONS: "256"
       SPEAKER_MATCH_THRESHOLD: "0.4"
+      EMBEDDING_MIN_DURATION_MS: "1000"
+      EMBEDDING_POOL_MIN_SIZE: "3"
+      EMBEDDING_POOL_WINDOW_DAYS: "30"
       UPSTREAM_URL: http://agent:3003
       TTS_URL: http://192.168.1.118:8000
-      TTS_VOICE: "es_female"
+      TTS_VOICE: "casual_female"
       DEV_USE_MOCKS: "false"
       LOG_LEVEL: debug
     ports:

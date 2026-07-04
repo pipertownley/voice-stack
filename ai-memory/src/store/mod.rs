@@ -59,7 +59,7 @@ pub trait StorageBackend: Send + Sync {
     async fn insert_item(&self, agent_id: &str, store: &str, data: Value, embedding: Option<Vector>) -> Result<StoreRecord>;
     async fn query_items(&self, agent_id: &str, store: &str, filters: &[(&str, &str)]) -> Result<Vec<StoreRecord>>;
     async fn get_item(&self, agent_id: &str, store: &str, id: Uuid) -> Result<Option<StoreRecord>>;
-    async fn update_item(&self, agent_id: &str, store: &str, id: Uuid, data: Value) -> Result<Option<StoreRecord>>;
+    async fn update_item(&self, agent_id: &str, store: &str, id: Uuid, data: Value, embedding: Option<Vector>) -> Result<Option<StoreRecord>>;
     async fn delete_item(&self, agent_id: &str, store: &str, id: Uuid) -> Result<bool>;
     async fn search_items(&self, agent_id: &str, store: &str, embedding: &Vector, limit: i64, max_distance: Option<f64>) -> Result<Vec<SearchResult>>;
     async fn batch_insert_items(&self, agent_id: &str, store: &str, items: Vec<(Value, Option<Vector>)>) -> Result<Vec<StoreRecord>>;
@@ -342,37 +342,57 @@ impl StorageBackend for PostgresStorage {
         Ok(row.map(Into::into))
     }
 
-    async fn update_item(&self, agent_id: &str, store: &str, id: Uuid, data: Value) -> Result<Option<StoreRecord>> {
+    async fn update_item(&self, agent_id: &str, store: &str, id: Uuid, data: Value, embedding: Option<Vector>) -> Result<Option<StoreRecord>> {
         let table_name = table_name(agent_id, store);
 
         let config = self.get_store_config(agent_id, store).await?;
         let has_embeddings = config.embedding_dimensions.is_some();
 
-        let update_sql = if has_embeddings {
-            format!(
+        if embedding.is_some() && !has_embeddings {
+            return Err(StoreError::EmbeddingsNotEnabled(store.to_string()));
+        }
+
+        let row = if let Some(emb) = embedding {
+            sqlx::query_as::<_, StoreRecordRow>(&format!(
+                r#"
+                UPDATE {table_name}
+                SET data = $1, embedding = $2, updated_at = now()
+                WHERE id = $3
+                RETURNING id, created_at, updated_at, data, embedding
+                "#,
+            ))
+            .bind(&data)
+            .bind(emb)
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await?
+        } else if has_embeddings {
+            sqlx::query_as::<_, StoreRecordRow>(&format!(
                 r#"
                 UPDATE {table_name}
                 SET data = $1, updated_at = now()
                 WHERE id = $2
                 RETURNING id, created_at, updated_at, data, embedding
                 "#,
-            )
+            ))
+            .bind(&data)
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await?
         } else {
-            format!(
+            sqlx::query_as::<_, StoreRecordRow>(&format!(
                 r#"
                 UPDATE {table_name}
                 SET data = $1, updated_at = now()
                 WHERE id = $2
                 RETURNING id, created_at, updated_at, data, NULL::vector AS embedding
                 "#,
-            )
-        };
-
-        let row = sqlx::query_as::<_, StoreRecordRow>(&update_sql)
+            ))
             .bind(&data)
             .bind(id)
             .fetch_optional(&self.pool)
-            .await?;
+            .await?
+        };
 
         Ok(row.map(Into::into))
     }
@@ -701,7 +721,7 @@ mod tests {
 
         let updated_data = json!({"status": "done"});
         let updated = storage
-            .update_item(TEST_AGENT, "tasks", inserted.id, updated_data.clone())
+            .update_item(TEST_AGENT, "tasks", inserted.id, updated_data.clone(), None)
             .await
             .unwrap();
 

@@ -27,7 +27,6 @@ impl TtsClient {
             "model": "mistralai/Voxtral-4B-TTS-2603",
             "input": text,
             "voice": self.config.voice,
-            "language": self.config.language,
             "stream": true,
             "response_format": "pcm",
         });

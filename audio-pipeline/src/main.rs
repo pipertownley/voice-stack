@@ -64,6 +64,23 @@ async fn main() -> anyhow::Result<()> {
         ))
     };
 
+    let embedding_config = settings.embedding.clone();
+    let purge_matcher = speaker_matcher.clone();
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
+            if let Err(e) = purge_matcher
+                .purge_embeddings(
+                    embedding_config.pool_min_size,
+                    embedding_config.pool_window_days,
+                )
+                .await
+            {
+                tracing::warn!(error = %e, "embedding purge failed");
+            }
+        }
+    });
+
     let state = AppState::new(
         settings.clone(),
         whisper,
