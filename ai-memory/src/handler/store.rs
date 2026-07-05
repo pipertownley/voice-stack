@@ -320,6 +320,40 @@ pub async fn list_speaker_facts(
     Ok(Json(facts))
 }
 
+#[derive(Deserialize)]
+pub struct SaveConversationRequest {
+    pub session_id: String,
+    pub turns: Vec<crate::store::ConversationTurn>,
+}
+
+pub async fn save_conversation_turns(
+    State(state): State<AppState>,
+    Path(speaker_id): Path<Uuid>,
+    Json(req): Json<SaveConversationRequest>,
+) -> AppResult<Json<()>> {
+    state.storage.save_conversation_turns(speaker_id, &req.session_id, &req.turns).await
+        .map_err(crate::error::AppError::internal)?;
+    Ok(Json(()))
+}
+
+#[derive(Deserialize)]
+pub struct LoadConversationQuery {
+    #[serde(default = "default_conversation_limit")]
+    pub limit: i64,
+}
+
+fn default_conversation_limit() -> i64 { 100 }
+
+pub async fn load_conversation_turns(
+    State(state): State<AppState>,
+    Path(speaker_id): Path<Uuid>,
+    Query(params): Query<LoadConversationQuery>,
+) -> AppResult<Json<Vec<crate::store::ConversationTurn>>> {
+    let turns = state.storage.load_conversation_turns(speaker_id, params.limit).await
+        .map_err(crate::error::AppError::internal)?;
+    Ok(Json(turns))
+}
+
 #[cfg(test)]
 mod tests {
     use axum::Router;

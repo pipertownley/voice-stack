@@ -27,6 +27,8 @@ pub fn new(state: AppState) -> Router {
         .route("/speakers/{speaker_id}/facts", post(handler::store::upsert_speaker_fact))
         .route("/speakers/{speaker_id}/facts/{key}", get(handler::store::get_speaker_fact))
         .route("/speakers/{speaker_id}/facts", get(handler::store::list_speaker_facts))
+        .route("/speakers/{speaker_id}/turns", post(handler::store::save_conversation_turns))
+        .route("/speakers/{speaker_id}/turns", get(handler::store::load_conversation_turns))
         .layer(
             TraceLayer::new_for_http()
                 .on_response(DefaultOnResponse::new()

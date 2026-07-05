@@ -71,6 +71,19 @@ pub struct VoiceEmbeddingSearch {
     pub distance: f64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConversationTurn {
+    pub speaker_id: Uuid,
+    pub session_id: String,
+    pub role: String,
+    #[serde(default)]
+    pub speaker_label: Option<String>,
+    pub text: String,
+    #[serde(default)]
+    pub reasoning: Option<String>,
+    pub created_at: chrono::DateTime<chrono::Utc>,
+}
+
 #[async_trait]
 pub trait StorageBackend: Send + Sync {
     async fn initialize(&self) -> Result<()>;
@@ -98,6 +111,9 @@ pub trait StorageBackend: Send + Sync {
     async fn upsert_fact(&self, speaker_id: Uuid, key: &str, value: &str) -> Result<()>;
     async fn get_fact(&self, speaker_id: Uuid, key: &str) -> Result<Option<String>>;
     async fn list_facts(&self, speaker_id: Uuid) -> Result<Vec<SpeakerFact>>;
+    // -- conversation turns
+    async fn save_conversation_turns(&self, speaker_id: Uuid, session_id: &str, turns: &[ConversationTurn]) -> Result<()>;
+    async fn load_conversation_turns(&self, speaker_id: Uuid, limit: i64) -> Result<Vec<ConversationTurn>>;
 }
 
 #[derive(Clone)]
@@ -154,6 +170,96 @@ impl PostgresStorage {
         }
 
         Ok(())
+    }
+
+    async fn migrate_conversation_facts(&self) -> Result<()> {
+        let table_exists = sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM information_schema.tables WHERE table_name = 'speaker_facts')",
+        )
+        .fetch_one(&self.pool)
+        .await?;
+
+        if !table_exists {
+            return Ok(());
+        }
+
+        let already_done = sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM conversation_turns LIMIT 1)",
+        )
+        .fetch_one(&self.pool)
+        .await?;
+
+        if already_done {
+            return Ok(());
+        }
+
+        let fact_rows = sqlx::query_scalar::<_, String>(
+            "SELECT value FROM speaker_facts WHERE key = '_last_conversation'",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+
+        for blob in fact_rows {
+            let turns: Vec<serde_json::Value> = match serde_json::from_str(&blob) {
+                Ok(v) => v,
+                Err(_) => continue,
+            };
+
+            for turn in turns {
+                let speaker_id_str = turn["speaker_id"].as_str().unwrap_or("");
+                let speaker_id: Uuid = match speaker_id_str.parse() {
+                    Ok(id) => id,
+                    Err(_) => continue,
+                };
+                let role = if turn["role"].as_str() == Some("agent") { "agent" } else { "user" };
+                let label = turn["speaker"].as_str().map(|s| s.to_string());
+                let text = turn["text"].as_str().unwrap_or("").to_string();
+
+                let _ = sqlx::query(
+                    "INSERT INTO conversation_turns (speaker_id, session_id, role, speaker_label, text)
+                     VALUES ($1, $2, $3, $4, $5)",
+                )
+                .bind(speaker_id)
+                .bind("_migrated_")
+                .bind(role)
+                .bind(&label)
+                .bind(&text)
+                .execute(&self.pool)
+                .await;
+            }
+        }
+
+        let _ = sqlx::query("DELETE FROM speaker_facts WHERE key = '_last_conversation'")
+            .execute(&self.pool)
+            .await;
+
+        tracing::info!("migrated conversation facts to conversation_turns");
+        Ok(())
+    }
+}
+
+#[derive(sqlx::FromRow)]
+struct TurnRow {
+    speaker_id: Uuid,
+    session_id: String,
+    role: String,
+    speaker_label: Option<String>,
+    text: String,
+    reasoning: Option<String>,
+    created_at: chrono::DateTime<chrono::Utc>,
+}
+
+impl From<TurnRow> for ConversationTurn {
+    fn from(r: TurnRow) -> Self {
+        Self {
+            speaker_id: r.speaker_id,
+            session_id: r.session_id,
+            role: r.role,
+            speaker_label: r.speaker_label,
+            text: r.text,
+            reasoning: r.reasoning,
+            created_at: r.created_at,
+        }
     }
 }
 
@@ -290,7 +396,31 @@ impl StorageBackend for PostgresStorage {
         .execute(&self.pool)
         .await?;
 
+        sqlx::query(
+            r"
+            CREATE TABLE IF NOT EXISTS conversation_turns (
+                id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                speaker_id UUID NOT NULL REFERENCES speakers(id) ON DELETE CASCADE,
+                session_id TEXT NOT NULL,
+                role TEXT NOT NULL,
+                speaker_label TEXT,
+                text TEXT NOT NULL,
+                reasoning TEXT,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+            )
+            ",
+        )
+        .execute(&self.pool)
+        .await?;
+
+        sqlx::query(
+            r"CREATE INDEX IF NOT EXISTS idx_conversation_turns_speaker ON conversation_turns (speaker_id, created_at DESC)",
+        )
+        .execute(&self.pool)
+        .await?;
+
         self.migrate_agent_voices().await?;
+        self.migrate_conversation_facts().await?;
 
         Ok(())
     }
@@ -827,6 +957,39 @@ impl StorageBackend for PostgresStorage {
         .fetch_all(&self.pool)
         .await?;
         Ok(rows.into_iter().map(Into::into).collect())
+    }
+
+    async fn save_conversation_turns(&self, speaker_id: Uuid, session_id: &str, turns: &[ConversationTurn]) -> Result<()> {
+        for turn in turns {
+            sqlx::query(
+                "INSERT INTO conversation_turns (speaker_id, session_id, role, speaker_label, text, reasoning)
+                 VALUES ($1, $2, $3, $4, $5, $6)",
+            )
+            .bind(speaker_id)
+            .bind(session_id)
+            .bind(&turn.role)
+            .bind(&turn.speaker_label)
+            .bind(&turn.text)
+            .bind(&turn.reasoning)
+            .execute(&self.pool)
+            .await?;
+        }
+        Ok(())
+    }
+
+    async fn load_conversation_turns(&self, speaker_id: Uuid, limit: i64) -> Result<Vec<ConversationTurn>> {
+        let rows = sqlx::query_as::<_, TurnRow>(
+            "SELECT speaker_id, session_id, role, speaker_label, text, reasoning, created_at
+             FROM conversation_turns
+             WHERE speaker_id = $1
+             ORDER BY created_at DESC
+             LIMIT $2",
+        )
+        .bind(speaker_id)
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.into_iter().rev().map(Into::into).collect())
     }
 }
 

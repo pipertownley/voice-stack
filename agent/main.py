@@ -122,12 +122,31 @@ async def save_conversation_turns(turns: list[dict]):
         sid = turn.get("speaker_id") or "__agent__"
         speakers[sid].append(turn)
 
+    http = get_http()
     for sid, speaker_turns in speakers.items():
         if sid == "__agent__":
             continue
         try:
-            blob = json.dumps(speaker_turns)
-            await remember_fact("_last_conversation", blob, sid)
+            payload = {
+                "session_id": "_last_",
+                "turns": [
+                    {
+                        "speaker_id": sid,
+                        "session_id": "_last_",
+                        "role": "agent" if t.get("role") == "agent" else "user",
+                        "speaker_label": t.get("speaker"),
+                        "text": t.get("text", ""),
+                        "reasoning": t.get("reasoning"),
+                    }
+                    for t in speaker_turns
+                ],
+            }
+            r = await http.post(
+                f"{AI_MEMORY_URL}/speakers/{sid}/turns",
+                json=payload,
+                headers={"X-Agent-Id": "agent"},
+            )
+            r.raise_for_status()
             logger.info("saved conversation for speaker %s (%d turns)", sid, len(speaker_turns))
         except Exception as e:
             logger.warning("failed to save conversation for speaker %s: %s", sid, e)
@@ -135,13 +154,25 @@ async def save_conversation_turns(turns: list[dict]):
 
 async def load_conversation(speaker_id: str) -> str:
     """Load previous conversation for a speaker."""
+    http = get_http()
     try:
-        result = await recall_fact("_last_conversation", speaker_id)
-        if result and result != "no fact found":
-            return result
+        r = await http.get(
+            f"{AI_MEMORY_URL}/speakers/{speaker_id}/turns",
+            params={"limit": 50},
+            headers={"X-Agent-Id": "agent"},
+        )
+        r.raise_for_status()
+        turns = r.json()
+        if not turns:
+            return ""
+        lines = []
+        for t in turns:
+            who = t.get("speaker_label") or "Unknown"
+            role = "Agent" if t.get("role") == "agent" else who
+            lines.append(f"[{role}]: {t['text']}")
+        return "\n".join(lines)
     except Exception:
-        pass
-    return ""
+        return ""
 
 
 async def summarize_and_close(session_id: str):
