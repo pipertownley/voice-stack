@@ -30,3 +30,4 @@ speaker-id-py/test*.wav
 
 # Generated TTS agent samples
 speaker-id-py/agent_samples/
+*.swp
