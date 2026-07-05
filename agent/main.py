@@ -276,8 +276,6 @@ class AgentResponse(BaseModel):
     tool_calls: list[dict] | None = None
 
 
-def today_str() -> str:
-    return datetime.now().strftime("%Y-%m-%d")
 
 
 def build_prompt(payload: SegmentPayload, previous: str = "") -> list[dict]:
@@ -302,7 +300,7 @@ def build_prompt(payload: SegmentPayload, previous: str = "") -> list[dict]:
             speaker = turn.get("speaker", "Unknown")
             messages.append({"role": "user", "content": f"[{speaker}]: {turn['text']}"})
 
-    date_line = f"Today is {today_str()}. "
+    date_line = f"{datetime.now().strftime('%Y-%m-%d %H:%M')}. "
     messages.append({"role": "user", "content": f"{date_line}[{current_speaker}]: {payload.transcript.get('text', '')}"})
     return messages
 
