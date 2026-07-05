@@ -170,11 +170,9 @@ Tests generate synthetic audio (sine waves) for the `/embed` endpoint and verify
 In the full speech pipeline, `speaker-id` works alongside the [ai-memory](../ai-memory/README.md) service:
 
 ```
-Audio ──▶ speaker-id ──▶ embedding ──▶ POST /stores/voice_profiles/items (ai-memory)
-                                                │
-Audio ──▶ speaker-id ──▶ embedding ──▶ POST /stores/voice_profiles/search (ai-memory)
-                                                │
-                                          matched speaker label
+Audio ──▶ speaker-id ──▶ embedding ──▶ POST /speakers/user (ai-memory)
+                                                 │
+Audio ──▶ speaker-id ──▶ embedding ──▶ POST /embeddings/search (ai-memory)
+                                                 │
+                                           matched speaker + label
 ```
-
-The `ai_memory` config section pre-configures the ai-memory service URL for when enroll/search convenience endpoints are added to `speaker-id`.

@@ -9,9 +9,6 @@ pub enum AppError {
     #[error("{0}")]
     NotFound(String),
 
-    #[error("{0}")]
-    Conflict(String),
-
     #[error("internal error: {0}")]
     Internal(#[source] anyhow::Error),
 }
@@ -31,7 +28,6 @@ impl IntoResponse for AppError {
     fn into_response(self) -> Response {
         let (status, message) = match &self {
             AppError::NotFound(msg) => (StatusCode::NOT_FOUND, msg.clone()),
-            AppError::Conflict(msg) => (StatusCode::CONFLICT, msg.clone()),
             AppError::Internal(e) => {
                 tracing::error!(error = %e, "internal server error");
                 (

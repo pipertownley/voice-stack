@@ -1,33 +1,8 @@
 # ai-memory
 
-A lightweight REST service for AI agent memory. Provides persistent storage with JSONB data, vector search via pgvector, and agent-scoped data isolation.
-
-```
-Agent ──X-Agent-Id──▶ ai-memory ────▶ PostgreSQL + pgvector
-```
-
-## Prerequisites
-
-- PostgreSQL 15+ with [pgvector](https://github.com/pgvector/pgvector) extension
-- Docker (for tests)
-
-## Quick Start
-
-```bash
-# Start PostgreSQL with pgvector
-docker run -d --name pgvector -e POSTGRES_PASSWORD=postgres -p 5432:5432 pgvector/pgvector:pg17
-
-# Create the database
-createdb ai_memory
-
-# Start the service
-cd ai-memory
-cargo run
-```
+Persistent storage for voice-stack — speaker identity, voice embeddings, facts, and conversation history.
 
 ## Configuration
-
-Settings from `config.toml` overridable by environment variables:
 
 | Env Var | Default | Description |
 |---------|---------|-------------|
@@ -35,150 +10,114 @@ Settings from `config.toml` overridable by environment variables:
 | `SERVER_PORT` | `3000` | Port |
 | `DATABASE_URL` | `postgres://postgres:postgres@localhost:5432/ai_memory` | Postgres connection string |
 | `LOG_LEVEL` | `info` | Log level |
-| `CONFIG_PATH` | `config.toml` | Config file path |
+| `EMBEDDING_POOL_MIN_SIZE` | `3` | Min embeddings per speaker retained on purge |
+| `EMBEDDING_POOL_WINDOW_DAYS` | `30` | Embedding retention window |
 
 ## API
 
-All endpoints require `X-Agent-Id` header for agent isolation. Each agent has an independent namespace.
-
-### Stores
+### Speakers
 
 ```http
-# Create a store
-POST /stores
-X-Agent-Id: agent-123
-Content-Type: application/json
+# Upsert a speaker (dedup by name+role)
+POST /speakers
+{"name": "aiden", "role": "agent"}
+→ {"speaker_id": "..."}
 
-{"name": "conversations"}
+# Create anonymous user speaker
+POST /speakers/user
+→ {"speaker_id": "..."}
 
-# Create a store with vector embeddings
-POST /stores
-X-Agent-Id: agent-123
-Content-Type: application/json
+# Get speaker by ID
+GET /speakers/{speaker_id}
+→ {"id": "...", "name": "Piper", "role": "user", "created_at": "..."}
 
-{"name": "voice_profiles", "embedding_dimensions": 128}
-
-# Create a store with indexed fields (creates B-tree indexes on JSONB fields)
-POST /stores
-X-Agent-Id: agent-123
-Content-Type: application/json
-
-{"name": "conversations", "indexed_fields": ["user_id", "session_id"]}
-
-# List stores for this agent
-GET /stores
-X-Agent-Id: agent-123
-
-# Drop a store (deletes all data and the underlying table)
-DELETE /stores/conversations
-X-Agent-Id: agent-123
+# Set speaker name
+PUT /speakers/{speaker_id}/name
+{"name": "Piper"}
 ```
 
-### Items
+### Voice Embeddings
 
 ```http
-# Insert an item
-POST /stores/conversations/items
-X-Agent-Id: agent-123
-Content-Type: application/json
+# Add embedding to speaker pool
+POST /speakers/{speaker_id}/embeddings
+{"embedding": [0.1, 0.2, ...]}
 
-{"data": {"role": "user", "content": "Hello"}, "embedding": [0.1, 0.2, ...]}
-
-# Query items with optional field filters
-GET /stores/conversations/items?user_id=abc&limit=10
-X-Agent-Id: agent-123
-
-# Get item by ID
-GET /stores/conversations/items/{uuid}
-X-Agent-Id: agent-123
-
-# Update item
-PUT /stores/conversations/items/{uuid}
-X-Agent-Id: agent-123
-Content-Type: application/json
-
-{"data": {"role": "user", "content": "Updated"}}
-
-# Delete item
-DELETE /stores/conversations/items/{uuid}
-X-Agent-Id: agent-123
-
-# Batch insert (atomic transaction)
-POST /stores/conversations/items/batch
-X-Agent-Id: agent-123
-Content-Type: application/json
-
-{"items": [{"data": {"seq": 1}}, {"data": {"seq": 2}}]}
+# Pool search (cosine distance, closest first)
+POST /embeddings/search
+{"embedding": [...], "limit": 3, "max_distance": 0.4}
+→ [{"speaker_id": "...", "speaker_name": "Piper", "speaker_role": "user", "distance": 0.12, "embedding_id": "..."}]
 ```
 
-### Vector Search
+### Facts
 
 ```http
-# Semantic search by cosine distance
-POST /stores/voice_profiles/search
-X-Agent-Id: agent-123
-Content-Type: application/json
+# Store a fact (upsert)
+POST /speakers/{speaker_id}/facts
+{"key": "user_name", "value": "Piper"}
 
-{"embedding": [0.1, 0.2, ...], "limit": 5, "max_distance": 0.3}
+# Get a fact
+GET /speakers/{speaker_id}/facts/user_name
+→ {"value": "Piper"}
+
+# List all facts
+GET /speakers/{speaker_id}/facts
+→ [{"key": "user_name", "value": "Piper"}, ...]
 ```
 
-Parameters:
-- `embedding` — query vector (required, dimension must match store's `embedding_dimensions`)
-- `limit` — max results (default: 10)
-- `max_distance` — maximum cosine distance threshold for filtering (optional)
+### Conversation Turns
 
-Response items include a `distance` field where 0 = identical, 2 = opposite.
+```http
+# Save turns
+POST /speakers/{speaker_id}/turns
+{"session_id": "...", "turns": [{"speaker_id": "...", "session_id": "...", "role": "user", "speaker_label": "Piper", "text": "hello"}]}
+
+# Load recent turns
+GET /speakers/{speaker_id}/turns?limit=50
+→ [{"speaker_id": "...", "role": "user", "text": "hello", ...}]
+```
 
 ### Health
 
 ```http
 GET /health
-
-→ 200 {"status": "ok"}
+→ {"status": "ok"}
 ```
 
 ## Data Model
 
-Each store creates a PostgreSQL table per agent:
-
-```sql
-CREATE TABLE store_{agent_id}_{store_name} (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-    data JSONB NOT NULL DEFAULT '{}',
-    embedding vector(n)  -- optional, created when embedding_dimensions is set
-);
 ```
+speakers
+  id, name, role, created_at
+  UNIQUE (name, role)
 
-A metadata table `ai_memory_stores` tracks store configurations per agent.
+voice_embeddings
+  id, speaker_id → speakers(id), embedding vector(256), created_at
 
-## Testing
+speaker_facts
+  id, speaker_id → speakers(id), key, value, created_at
+  UNIQUE (speaker_id, key)
 
-```bash
-cargo test  # requires Docker for testcontainers
+conversation_turns
+  id, speaker_id → speakers(id), session_id, role, speaker_label, text, reasoning, created_at
 ```
 
 ## Project Structure
 
 ```
 ai-memory/
-├── config.toml
-├── .env.example
-├── Cargo.toml
-└── src/
-    ├── main.rs              # Entrypoint
-    ├── config.rs            # TOML + env var configuration
-    ├── error.rs             # AppError → HTTP response mapping
-    ├── router.rs            # Route definitions
-    ├── server.rs            # HTTP server with graceful shutdown
-    ├── state.rs             # Shared application state
-    ├── telemetry.rs         # Structured logging
-    ├── agent.rs             # AgentId extractor (X-Agent-Id header)
-    ├── store/
-    │   └── mod.rs           # StorageBackend trait + PostgresStorage + tests
-    └── handler/
-        ├── mod.rs
-        ├── health.rs        # GET /health
-        └── store.rs         # Store/item CRUD handlers + integration tests
+├── src/
+│   ├── main.rs        # Entrypoint + purge spawn
+│   ├── config.rs      # TOML + env var configuration
+│   ├── error.rs       # AppError → HTTP response mapping
+│   ├── router.rs      # Route definitions
+│   ├── server.rs      # HTTP server with graceful shutdown
+│   ├── state.rs       # Shared application state
+│   ├── telemetry.rs   # Structured logging
+│   ├── store/
+│   │   └── mod.rs     # StorageBackend trait + PostgresStorage
+│   └── handler/
+│       ├── mod.rs
+│       ├── health.rs   # GET /health
+│       └── store.rs    # All endpoint handlers
 ```

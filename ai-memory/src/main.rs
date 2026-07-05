@@ -1,4 +1,3 @@
-mod agent;
 mod config;
 mod error;
 mod handler;

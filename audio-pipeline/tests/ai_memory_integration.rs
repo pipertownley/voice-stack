@@ -6,7 +6,7 @@ use audio_pipeline::config::AiMemoryConfig;
 use reqwest::Client;
 
 #[tokio::test]
-async fn test_ai_memory_voice_profile_lifecycle() {
+async fn test_ai_memory_speaker_lifecycle() {
     let url = env::var("AI_MEMORY_TEST_URL").unwrap_or_else(|_| "http://127.0.0.1:3000".into());
     let agent_id = env::var("AI_MEMORY_TEST_AGENT_ID").unwrap_or_else(|_| "audio-pipeline-test".into());
 
