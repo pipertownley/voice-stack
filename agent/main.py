@@ -280,11 +280,11 @@ def today_str() -> str:
     return datetime.now().strftime("%Y-%m-%d")
 
 
-def build_prompt(payload: SegmentPayload, facts: str, previous: str = "") -> list[dict]:
+def build_prompt(payload: SegmentPayload, speaker_name: str, previous: str = "") -> list[dict]:
     history = conversations.get(payload.session_id, [])
 
     system_content = SYSTEM_PROMPT.format(
-        context=facts,
+        context=f"Current speaker: {speaker_name}",
         date=today_str(),
     )
     if previous:
@@ -408,21 +408,17 @@ async def receive_segment(payload: SegmentPayload):
 
     if is_first:
         previous = await load_conversation(payload.speaker_id)
-        facts_context = ""
-        facts = await recall_my_facts(payload.speaker_id)
-        if facts:
-            fact_lines = "\n".join(f"  {f['key']}: {f['value']}" for f in facts)
-            facts_context = f"Known about speaker {payload.speaker_id}:\n{fact_lines}\n"
     else:
         previous = ""
-        facts_context = ""
+
+    speaker_name = payload.speaker_label or "Unknown"
 
     if not client:
         response_text = payload.transcript.get("text", "")
         thinking = None
         tool_calls = None
     else:
-        messages = build_prompt(payload, facts_context, previous)
+        messages = build_prompt(payload, speaker_name, previous)
         response_text, thinking, tool_calls = await run_llm(messages, speaker_id=speaker_id)
 
     conversations[payload.session_id].append({
