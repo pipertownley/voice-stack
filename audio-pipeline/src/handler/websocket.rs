@@ -39,29 +39,35 @@ async fn stream_tts(
         .await
     {
         Ok(mut resp) => {
-            let mut leftover: Option<u8> = None;
-            loop {
-                match resp.chunk().await {
-                    Ok(Some(chunk)) => {
-                        let mut aligned = Vec::with_capacity(chunk.len() + 1);
-                        if let Some(lo) = leftover.take() {
-                            aligned.push(lo);
-                            aligned.extend_from_slice(&chunk);
-                        } else {
-                            aligned.extend_from_slice(&chunk);
-                        }
-                        if aligned.len() % 2 != 0 {
-                            leftover = Some(aligned.pop().unwrap());
-                        }
-                        if !aligned.is_empty()
-                            && tts_tx.send(aligned).is_err() {
-                                break;
+            let status = resp.status();
+            if !status.is_success() {
+                let body = resp.text().await.unwrap_or_default();
+                error!(%status, %body, "tts returned error");
+            } else {
+                let mut leftover: Option<u8> = None;
+                loop {
+                    match resp.chunk().await {
+                        Ok(Some(chunk)) => {
+                            let mut aligned = Vec::with_capacity(chunk.len() + 1);
+                            if let Some(lo) = leftover.take() {
+                                aligned.push(lo);
+                                aligned.extend_from_slice(&chunk);
+                            } else {
+                                aligned.extend_from_slice(&chunk);
                             }
-                    }
-                    Ok(None) => break,
-                    Err(e) => {
-                        error!(error = %e, "tts chunk read failed");
-                        break;
+                            if aligned.len() % 2 != 0 {
+                                leftover = Some(aligned.pop().unwrap());
+                            }
+                            if !aligned.is_empty()
+                                && tts_tx.send(aligned).is_err() {
+                                    break;
+                                }
+                        }
+                        Ok(None) => break,
+                        Err(e) => {
+                            error!(error = %e, "tts chunk read failed");
+                            break;
+                        }
                     }
                 }
             }
