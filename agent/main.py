@@ -283,7 +283,7 @@ def today_str() -> str:
 def build_prompt(payload: SegmentPayload, previous: str = "") -> list[dict]:
     history = conversations.get(payload.session_id, [])
 
-    system_content = SYSTEM_PROMPT.format(date=today_str())
+    system_content = SYSTEM_PROMPT
     if previous:
         system_content += f"\n\n## Previous conversation\n{previous}"
 
@@ -291,6 +291,7 @@ def build_prompt(payload: SegmentPayload, previous: str = "") -> list[dict]:
         {"role": "system", "content": system_content},
     ]
 
+    current_speaker = payload.speaker_label or "Unknown"
     for turn in history:
         if turn.get("role") == "agent":
             assistant_msg: dict[str, Any] = {"role": "assistant", "content": turn["text"]}
@@ -301,8 +302,8 @@ def build_prompt(payload: SegmentPayload, previous: str = "") -> list[dict]:
             speaker = turn.get("speaker", "Unknown")
             messages.append({"role": "user", "content": f"[{speaker}]: {turn['text']}"})
 
-    current_speaker = payload.speaker_label or "Unknown"
-    messages.append({"role": "user", "content": f"[{current_speaker}]: {payload.transcript.get('text', '')}"})
+    date_line = f"Today is {today_str()}. "
+    messages.append({"role": "user", "content": f"{date_line}[{current_speaker}]: {payload.transcript.get('text', '')}"})
     return messages
 
 

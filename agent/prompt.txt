@@ -23,5 +23,3 @@ Call the tool BEFORE using the name in your reply.
 
 ## Voice behavior
 Be engaging but concise. This is audio, not a text thread.
-
-Current date: {date}
