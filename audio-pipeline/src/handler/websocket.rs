@@ -25,6 +25,7 @@ async fn stream_tts(
     tts_tx: mpsc::UnboundedSender<Vec<u8>>,
     event_tx: broadcast::Sender<PipelineEvent>,
 ) {
+    let tts_start = std::time::Instant::now();
     let body = json!({
         "input": text,
         "voice": voice,
@@ -45,6 +46,7 @@ async fn stream_tts(
                 error!(%status, %body, "tts returned error");
             } else {
                 let mut leftover: Option<u8> = None;
+                let mut first = true;
                 loop {
                     match resp.chunk().await {
                         Ok(Some(chunk)) => {
@@ -58,10 +60,17 @@ async fn stream_tts(
                             if aligned.len() % 2 != 0 {
                                 leftover = Some(aligned.pop().unwrap());
                             }
-                            if !aligned.is_empty()
-                                && tts_tx.send(aligned).is_err() {
+                            if !aligned.is_empty() {
+                                if first {
+                                    first = false;
+                                    let _ = event_tx.send(PipelineEvent::TtsFirstChunk {
+                                        elapsed_ms: tts_start.elapsed().as_millis() as u64,
+                                    });
+                                }
+                                if tts_tx.send(aligned).is_err() {
                                     break;
                                 }
+                            }
                         }
                         Ok(None) => break,
                         Err(e) => {
@@ -171,12 +180,13 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                     let json = serde_json::to_string(&ev).unwrap_or_default();
                     let _ = ws_sender.send(Message::Text(json.into())).await;
                 }
-                PipelineEvent::AgentResponse { text, thinking, tool_calls, latency_ms } => {
+                PipelineEvent::AgentResponse { text, thinking, tool_calls, latency_ms, tts_first_ms } => {
                     let resp_json = json!({
                         "text": text,
                         "thinking": thinking,
                         "tool_calls": tool_calls,
                         "latency_ms": latency_ms,
+                        "tts_first_ms": tts_first_ms,
                     });
                     let _ = ws_sender
                         .send(Message::Text(resp_json.to_string().into()))
@@ -208,6 +218,13 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                                 .await;
                         }));
                     }
+                }
+                PipelineEvent::TtsFirstChunk { elapsed_ms } => {
+                    let _ = ws_sender
+                        .send(Message::Text(
+                            json!({"type":"tts_first_byte","elapsed_ms":elapsed_ms}).to_string().into(),
+                        ))
+                        .await;
                 }
                 PipelineEvent::TtsEnded => {
                     tts_handle = None;

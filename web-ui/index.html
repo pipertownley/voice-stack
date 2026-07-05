@@ -100,7 +100,7 @@ body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-
     <div class="panel-section">
       <h3>Display</h3>
       <div class="toggle" style="margin-bottom:8px">
-        <input type="checkbox" id="show-thinking-toggle" onchange="onShowThinking()">
+        <input type="checkbox" id="show-thinking-toggle" checked onchange="onShowThinking()">
         <label for="show-thinking-toggle" class="switch"></label>
         <span>Show thinking in chat</span>
       </div>
@@ -113,9 +113,11 @@ body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-
 
     <div class="panel-section">
       <h3>Latency Stats</h3>
-      <div class="stat-row"><span>Segment</span> <span class="stat-val" id="stat-segment">--</span></div>
-      <div class="stat-row"><span>Agent</span> <span class="stat-val" id="stat-agent">--</span></div>
-      <div class="stat-row"><span>Total</span> <span class="stat-val" id="stat-total">--</span></div>
+      <div class="stat-row"><span>ASR (Whisper)</span> <span class="stat-val" id="stat-asr">--</span></div>
+      <div class="stat-row"><span>Speaker ID</span> <span class="stat-val" id="stat-spk-id">--</span></div>
+      <div class="stat-row"><span>Speaker Match</span> <span class="stat-val" id="stat-spk-match">--</span></div>
+      <div class="stat-row"><span>Agent LLM</span> <span class="stat-val" id="stat-agent">--</span></div>
+      <div class="stat-row"><span>TTS first byte</span> <span class="stat-val" id="stat-tts">--</span></div>
     </div>
   </div>
 </div>
@@ -133,13 +135,16 @@ let audioContext = null;
 let analyser = null;
 let vuFrame = null;
 let sessionActive = false;
-let showThinkingUI = false;
+let showThinkingUI = true;
 let showTools = true;
 let micPaused = false;
 let ttsCtx = null;
 let ttsNextTime = null;
-let segmentLatencies = [];
+let asrLatencies = [];
+let spkIdLatencies = [];
+let spkMatchLatencies = [];
 let agentLatencies = [];
+let ttsFirstLatencies = [];
 
 const EFFORT_MAP = ['high', 'max'];
 const EFFORT_DEFAULT = 'high';
@@ -198,10 +203,11 @@ function avgStat(vals) {
 }
 
 function updateStats() {
-  document.getElementById('stat-segment').textContent = avgStat(segmentLatencies);
+  document.getElementById('stat-asr').textContent = avgStat(asrLatencies);
+  document.getElementById('stat-spk-id').textContent = avgStat(spkIdLatencies);
+  document.getElementById('stat-spk-match').textContent = avgStat(spkMatchLatencies);
   document.getElementById('stat-agent').textContent = avgStat(agentLatencies);
-  const all = [...segmentLatencies, ...agentLatencies];
-  document.getElementById('stat-total').textContent = avgStat(all);
+  document.getElementById('stat-tts').textContent = avgStat(ttsFirstLatencies);
 }
 
 function addTurn(speaker, text, isAgent, thinking, toolCalls, latencyMs) {
@@ -338,11 +344,18 @@ async function startSession() {
         if (msg.type === 'interrupt') { stopCurrentAudio(); return; }
         if (msg.type === 'tts_start') { handleTtsStart(msg.sample_rate || 24000); return; }
         if (msg.type === 'tts_end') { handleTtsEnd(); return; }
-        if (msg.speaker_label !== undefined && msg.text !== undefined) {
-          if (msg.latency_ms != null) {
-            segmentLatencies.push(msg.latency_ms);
+        if (msg.type === 'tts_first_byte') {
+          if (msg.elapsed_ms != null) {
+            ttsFirstLatencies.push(msg.elapsed_ms);
             updateStats();
           }
+          return;
+        }
+        if (msg.speaker_label !== undefined && msg.text !== undefined) {
+          if (msg.asr_ms != null) { asrLatencies.push(msg.asr_ms); }
+          if (msg.speaker_id_ms != null) { spkIdLatencies.push(msg.speaker_id_ms); }
+          if (msg.speaker_match_ms != null) { spkMatchLatencies.push(msg.speaker_match_ms); }
+          updateStats();
           addTurn(msg.speaker_label, msg.text, false, null, null, msg.latency_ms);
         } else if (msg.text !== undefined) {
           if (msg.latency_ms != null) {

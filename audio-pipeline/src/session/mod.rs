@@ -22,6 +22,12 @@ pub struct TranscriptEvent {
     pub text: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub latency_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub asr_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub speaker_id_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub speaker_match_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone)]
@@ -33,8 +39,10 @@ pub enum PipelineEvent {
         thinking: Option<String>,
         tool_calls: Option<Vec<ToolCall>>,
         latency_ms: Option<u64>,
+        tts_first_ms: Option<u64>,
     },
     TtsEnded,
+    TtsFirstChunk { elapsed_ms: u64 },
 }
 
 #[derive(Debug)]
@@ -165,10 +173,13 @@ pub async fn segment_processor(
 
         let seg_start = std::time::Instant::now();
 
+        let asr_start = std::time::Instant::now();
         let (whisper_result, speaker_result) = tokio::join!(
             whisper.transcribe(&padded, sample_rate),
             speaker_id.embed(&seg.audio),
         );
+        let asr_ms = asr_start.elapsed().as_millis() as u64;
+        let speaker_id_ms = asr_ms; // parallel, same wall clock
 
         let transcript = match whisper_result {
             Ok(t) => t,
@@ -191,6 +202,7 @@ pub async fn segment_processor(
             }
         };
 
+        let match_start = std::time::Instant::now();
         let speaker = match speaker_matcher.identify(&embedding).await {
             Ok(s) => s,
             Err(e) => {
@@ -222,11 +234,15 @@ pub async fn segment_processor(
 
         let transcript_text = transcript.text.clone();
         let segment_latency_ms = seg_start.elapsed().as_millis() as u64;
+        let speaker_match_ms = match_start.elapsed().as_millis() as u64;
 
         let _ = event_tx.send(PipelineEvent::Transcript(TranscriptEvent {
             speaker_label: speaker.label.clone(),
             text: transcript_text.clone(),
             latency_ms: Some(segment_latency_ms),
+            asr_ms: Some(asr_ms),
+            speaker_id_ms: Some(speaker_id_ms),
+            speaker_match_ms: Some(speaker_match_ms),
         }));
         info!("transcript event sent");
 
@@ -267,6 +283,7 @@ pub async fn agent_task(
                     thinking: response.thinking,
                     tool_calls: response.tool_calls,
                     latency_ms: Some(latency_ms),
+                    tts_first_ms: None,
                 });
             }
             Ok(None) => {
