@@ -427,13 +427,6 @@ async def receive_segment(payload: SegmentPayload):
     is_first = len(conversations[payload.session_id]) == 0
     speaker_id = payload.speaker_id or None
 
-    conversations[payload.session_id].append({
-        "role": "user",
-        "text": payload.transcript.get("text", ""),
-        "speaker": payload.speaker_label or "Unknown User",
-        "speaker_id": payload.speaker_id,
-    })
-
     if is_first:
         label = payload.speaker_label or "Unknown User"
         previous = await load_conversation(payload.speaker_id)
@@ -455,6 +448,12 @@ async def receive_segment(payload: SegmentPayload):
         messages = build_prompt(payload, context, previous)
         response_text, thinking, tool_calls = await run_llm(messages, speaker_id=speaker_id)
 
+    conversations[payload.session_id].append({
+        "role": "user",
+        "text": payload.transcript.get("text", ""),
+        "speaker": payload.speaker_label or "Unknown User",
+        "speaker_id": payload.speaker_id,
+    })
     conversations[payload.session_id].append({
         "role": "agent",
         "text": response_text,
