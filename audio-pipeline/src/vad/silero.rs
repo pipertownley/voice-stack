@@ -155,6 +155,8 @@ impl SileroVad {
         let is_speech = prob > self.threshold;
 
         tracing::trace!(chunk_start, chunk_end, prob, is_speech, "silero vad frame");
+        let max_amp = frame.iter().map(|s| s.abs()).max().unwrap_or(0);
+        tracing::debug!(chunk_start, prob, max_amp, is_speech, "vad frame detail");
 
         match (self.current_speech_start, is_speech) {
             (None, true) => {

@@ -151,7 +151,7 @@ impl PostgresStorage {
 
         let rows = sqlx::query_as::<_, AgentVoiceRow>(
             r"
-            SELECT vp.data->>'label' AS label, vp.embedding::float4[] AS emb
+            SELECT vp.data->>'label' AS label, vp.embedding AS emb
             FROM store_audio_pipeline_voice_profiles vp
             WHERE vp.data->>'role' = 'agent'
               AND vp.data->>'label' IS NOT NULL
@@ -163,8 +163,9 @@ impl PostgresStorage {
 
         for row in rows {
             let speaker_id = self.upsert_speaker(&row.label, "agent").await?;
-            if let Some(emb) = row.emb {
-                self.insert_embedding(speaker_id, &emb).await?;
+            if let Some(emb) = &row.emb {
+                let emb_vec: Vec<f32> = emb.clone().into();
+                self.insert_embedding(speaker_id, &emb_vec).await?;
             }
             tracing::info!(speaker_id = %speaker_id, label = %row.label, "migrated agent voice");
         }
@@ -266,7 +267,7 @@ impl From<TurnRow> for ConversationTurn {
 #[derive(sqlx::FromRow)]
 struct AgentVoiceRow {
     label: String,
-    emb: Option<Vec<f32>>,
+    emb: Option<pgvector::Vector>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -419,7 +420,6 @@ impl StorageBackend for PostgresStorage {
         .execute(&self.pool)
         .await?;
 
-        self.migrate_agent_voices().await?;
         self.migrate_conversation_facts().await?;
 
         Ok(())

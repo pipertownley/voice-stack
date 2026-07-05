@@ -6,7 +6,7 @@ use axum::response::Response;
 use futures::{SinkExt, StreamExt};
 use serde_json::json;
 use tokio::sync::{broadcast, mpsc, Mutex};
-use tracing::{error, info};
+use tracing::{debug, error, info};
 use uuid::Uuid;
 
 use crate::session::{
@@ -228,6 +228,7 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                             break;
                         }
                         let samples = bytes_to_samples(bytes.to_vec());
+                        debug!(%session_id, len = samples.len(), "audio chunk received");
                         if audio_tx.send(AudioEvent::Chunk(samples)).is_err() {
                             break;
                         }
