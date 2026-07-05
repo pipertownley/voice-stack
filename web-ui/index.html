@@ -118,6 +118,7 @@ body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-
       <div class="stat-row"><span>Speaker Match</span> <span class="stat-val" id="stat-spk-match">--</span></div>
       <div class="stat-row"><span>Agent LLM</span> <span class="stat-val" id="stat-agent">--</span></div>
       <div class="stat-row"><span>TTS first byte</span> <span class="stat-val" id="stat-tts">--</span></div>
+      <div class="stat-row"><span>Total E2E</span> <span class="stat-val" id="stat-total">--</span></div>
     </div>
   </div>
 </div>
@@ -145,6 +146,7 @@ let spkIdLatencies = [];
 let spkMatchLatencies = [];
 let agentLatencies = [];
 let ttsFirstLatencies = [];
+let totalLatencies = [];
 
 const EFFORT_MAP = ['high', 'max'];
 const EFFORT_DEFAULT = 'high';
@@ -208,6 +210,7 @@ function updateStats() {
   document.getElementById('stat-spk-match').textContent = avgStat(spkMatchLatencies);
   document.getElementById('stat-agent').textContent = avgStat(agentLatencies);
   document.getElementById('stat-tts').textContent = avgStat(ttsFirstLatencies);
+  document.getElementById('stat-total').textContent = avgStat(totalLatencies);
 }
 
 function addTurn(speaker, text, isAgent, thinking, toolCalls, latencyMs) {
@@ -360,8 +363,11 @@ async function startSession() {
         } else if (msg.text !== undefined) {
           if (msg.latency_ms != null) {
             agentLatencies.push(msg.latency_ms);
-            updateStats();
           }
+          if (msg.total_ms != null) {
+            totalLatencies.push(msg.total_ms);
+          }
+          updateStats();
           addTurn('Agent', msg.text, true, msg.thinking, msg.tool_calls, msg.latency_ms);
         }
       } else if (e.data instanceof ArrayBuffer) {

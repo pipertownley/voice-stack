@@ -40,6 +40,7 @@ pub enum PipelineEvent {
         tool_calls: Option<Vec<ToolCall>>,
         latency_ms: Option<u64>,
         tts_first_ms: Option<u64>,
+        total_ms: Option<u64>,
     },
     TtsEnded,
     TtsFirstChunk { elapsed_ms: u64 },
@@ -171,6 +172,7 @@ pub async fn segment_processor(
         padded.extend_from_slice(&seg.audio);
         padded.resize(padded.len() + pad_len, 0i16);
 
+        let seg_start_epoch_ms = chrono::Utc::now().timestamp_millis();
         let seg_start = std::time::Instant::now();
 
         let asr_start = std::time::Instant::now();
@@ -251,6 +253,7 @@ pub async fn segment_processor(
             transcript,
             speaker.id,
             speaker.label,
+            seg_start_epoch_ms,
         );
 
         if agent_tx.send(result).is_err() {
@@ -273,6 +276,7 @@ pub async fn agent_task(
 ) {
     while let Some(result) = agent_rx.recv().await {
         let upstream_start = std::time::Instant::now();
+        let total_from_seg_ms = (chrono::Utc::now().timestamp_millis() - result.seg_start_epoch_ms) as u64;
         match upstream.send(result).await {
             Ok(Some(response)) => {
                 let latency_ms = upstream_start.elapsed().as_millis() as u64;
@@ -284,6 +288,7 @@ pub async fn agent_task(
                     tool_calls: response.tool_calls,
                     latency_ms: Some(latency_ms),
                     tts_first_ms: None,
+                    total_ms: Some(total_from_seg_ms),
                 });
             }
             Ok(None) => {

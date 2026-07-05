@@ -11,6 +11,8 @@ pub struct SegmentResult {
     pub transcript: whisper::Transcript,
     pub speaker_id: uuid::Uuid,
     pub speaker_label: Option<String>,
+    #[serde(default)]
+    pub seg_start_epoch_ms: i64,
 }
 
 impl SegmentResult {
@@ -19,12 +21,14 @@ impl SegmentResult {
         transcript: whisper::Transcript,
         speaker_id: uuid::Uuid,
         speaker_label: Option<String>,
+        seg_start_epoch_ms: i64,
     ) -> Self {
         Self {
             session_id,
             transcript,
             speaker_id,
             speaker_label,
+            seg_start_epoch_ms,
         }
     }
 }
