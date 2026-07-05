@@ -1,7 +1,5 @@
 use std::sync::Arc;
 
-use futures::FutureExt;
-
 use audio_pipeline::ai_memory::AiMemoryClient;
 use audio_pipeline::config::Settings;
 use audio_pipeline::router;
@@ -59,35 +57,11 @@ async fn main() -> anyhow::Result<()> {
             reqwest::Client::new(),
             settings.ai_memory.clone(),
         );
-        ai_memory.ensure_store().await?;
         Arc::new(AiMemorySpeakerMatcher::new(
             settings.speaker_matcher.clone(),
             ai_memory,
         ))
     };
-
-    let embedding_config = settings.embedding.clone();
-    let purge_matcher = speaker_matcher.clone();
-    tokio::spawn(async move {
-        loop {
-            tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
-            let result = std::panic::AssertUnwindSafe(async {
-                purge_matcher
-                    .purge_embeddings(
-                        embedding_config.pool_min_size,
-                        embedding_config.pool_window_days,
-                    )
-                    .await
-            })
-            .catch_unwind()
-            .await;
-            match result {
-                Ok(Ok(())) => {}
-                Ok(Err(e)) => tracing::warn!(error = %e, "embedding purge failed"),
-                Err(_) => tracing::error!("embedding purge task panicked, will retry"),
-            }
-        }
-    });
 
     let state = AppState::new(
         settings.clone(),

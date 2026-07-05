@@ -4,23 +4,6 @@ use uuid::Uuid;
 
 use crate::config::AiMemoryConfig;
 
-const STORE_NAME: &str = "voice_profiles";
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct VoiceProfile {
-    pub id: Uuid,
-    pub data: ProfileData,
-    pub created_at: chrono::DateTime<chrono::Utc>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub embedding: Option<Vec<f32>>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ProfileData {
-    pub label: Option<String>,
-    pub role: SpeakerRole,
-}
-
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "snake_case")]
 pub enum SpeakerRole {
@@ -29,11 +12,11 @@ pub enum SpeakerRole {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SearchMatch {
-    pub id: Uuid,
-    pub data: ProfileData,
+pub struct SpeakerMatchResult {
+    pub speaker_id: Uuid,
+    pub speaker_name: Option<String>,
+    pub speaker_role: String,
     pub distance: f64,
-    pub embedding: Option<Vec<f32>>,
 }
 
 pub struct AiMemoryClient {
@@ -46,48 +29,55 @@ impl AiMemoryClient {
         Self { client, config }
     }
 
-    pub async fn ensure_store(&self) -> anyhow::Result<()> {
-        // Must match the output dimension of the speaker-id model.
-        // The scratch SpeakerEmbeddingCNN produces 256-dim embeddings.
-        let embedding_dimensions: usize = std::env::var("SPEAKER_EMBEDDING_DIMENSIONS")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(256);
+    fn url(&self, path: &str) -> String {
+        format!("{}{path}", self.config.url)
+    }
+
+    fn header_value(&self) -> String {
+        self.config.agent_id.clone()
+    }
+
+    /// Search voice_embeddings pool for the closest speaker match.
+    /// Returns the best match if distance < max_distance, else None.
+    pub async fn identify_speaker(
+        &self,
+        embedding: &[f32],
+        max_distance: Option<f64>,
+    ) -> anyhow::Result<Option<SpeakerMatchResult>> {
+        let mut body = json!({ "embedding": embedding, "limit": 3 });
+        if let Some(d) = max_distance {
+            body["max_distance"] = json!(d);
+        }
+
         let response = self
             .client
-            .post(format!("{}/stores", self.config.url))
-            .header("X-Agent-Id", &self.config.agent_id)
-            .json(&json!({
-                "name": STORE_NAME,
-                "embedding_dimensions": embedding_dimensions,
-            }))
+            .post(self.url("/embeddings/search"))
+            .header("X-Agent-Id", self.header_value())
+            .json(&body)
             .timeout(std::time::Duration::from_millis(self.config.timeout_ms))
             .send()
             .await?;
 
         let status = response.status();
-        if status.is_success() || status == reqwest::StatusCode::CONFLICT {
-            Ok(())
-        } else {
+        if !status.is_success() {
             let body = response.text().await.unwrap_or_default();
-            anyhow::bail!("ai-memory create store failed: {status} {body}");
+            anyhow::bail!("identify_speaker failed: {status} {body}");
         }
+
+        let results: Vec<SpeakerMatchResult> = response.json().await?;
+        Ok(results.into_iter().next())
     }
 
-    pub async fn insert_profile(
+    /// Create a new user speaker (anonymous, no name) and insert first embedding.
+    pub async fn create_user_speaker(
         &self,
-        embedding: Vec<f32>,
-        role: SpeakerRole,
-        label: Option<String>,
+        embedding: &[f32],
     ) -> anyhow::Result<Uuid> {
         let response = self
             .client
-            .post(format!("{}/stores/{STORE_NAME}/items", self.config.url))
-            .header("X-Agent-Id", &self.config.agent_id)
-            .json(&json!({
-                "data": ProfileData { label, role },
-                "embedding": embedding,
-            }))
+            .post(self.url("/speakers/user"))
+            .header("X-Agent-Id", self.header_value())
+            .json(&json!({}))
             .timeout(std::time::Duration::from_millis(self.config.timeout_ms))
             .send()
             .await?;
@@ -95,45 +85,52 @@ impl AiMemoryClient {
         let status = response.status();
         if !status.is_success() {
             let body = response.text().await.unwrap_or_default();
-            anyhow::bail!("ai-memory insert failed: {status} {body}");
+            anyhow::bail!("create_user_speaker failed: {status} {body}");
         }
 
-        let record: serde_json::Value = response.json().await?;
-        let id = record["id"]
-            .as_str()
-            .ok_or_else(|| anyhow::anyhow!("missing id in ai-memory response"))?;
-        Ok(id.parse()?)
+        let v: serde_json::Value = response.json().await?;
+        let speaker_id: Uuid = v["speaker_id"].as_str()
+            .ok_or_else(|| anyhow::anyhow!("missing speaker_id"))?
+            .parse()?;
+
+        self.insert_embedding(speaker_id, embedding).await?;
+        Ok(speaker_id)
     }
 
-    pub async fn update_item_data(
+    /// Add an embedding to a speaker's pool.
+    pub async fn insert_embedding(
         &self,
-        id: Uuid,
-        data: serde_json::Value,
+        speaker_id: Uuid,
+        embedding: &[f32],
     ) -> anyhow::Result<()> {
         let response = self
             .client
-            .put(format!("{}/stores/{STORE_NAME}/items/{id}", self.config.url))
-            .header("X-Agent-Id", &self.config.agent_id)
-            .json(&json!({"data": data}))
+            .post(self.url(&format!("/speakers/{speaker_id}/embeddings")))
+            .header("X-Agent-Id", self.header_value())
+            .json(&json!({ "embedding": embedding }))
             .timeout(std::time::Duration::from_millis(self.config.timeout_ms))
             .send()
             .await?;
+
         let status = response.status();
         if !status.is_success() {
             let body = response.text().await.unwrap_or_default();
-            anyhow::bail!("update item failed: {status} {body}");
+            anyhow::bail!("insert_embedding failed: {status} {body}");
         }
         Ok(())
     }
 
-    pub async fn list_items(
+    /// Upsert an agent speaker and add embedding to pool.
+    pub async fn enroll_agent(
         &self,
-        store: &str,
-    ) -> anyhow::Result<Vec<VoiceProfile>> {
+        label: &str,
+        embedding: &[f32],
+    ) -> anyhow::Result<Uuid> {
         let response = self
             .client
-            .get(format!("{}/stores/{store}/items", self.config.url))
-            .header("X-Agent-Id", &self.config.agent_id)
+            .post(self.url("/speakers"))
+            .header("X-Agent-Id", self.header_value())
+            .json(&json!({ "name": label, "role": "agent" }))
             .timeout(std::time::Duration::from_millis(self.config.timeout_ms))
             .send()
             .await?;
@@ -141,39 +138,75 @@ impl AiMemoryClient {
         let status = response.status();
         if !status.is_success() {
             let body = response.text().await.unwrap_or_default();
-            anyhow::bail!("ai-memory list items failed: {status} {body}");
+            anyhow::bail!("enroll_agent failed: {status} {body}");
         }
 
-        let items: Vec<serde_json::Value> = response.json().await?;
-        Ok(items
-            .into_iter()
-            .map(|v| VoiceProfile {
-                id: v["id"].as_str().and_then(|s| s.parse().ok()).unwrap_or_else(Uuid::nil),
-                data: serde_json::from_value(v["data"].clone()).unwrap_or(ProfileData {
-                    label: None,
-                    role: SpeakerRole::User,
-                }),
-                created_at: v["created_at"]
-                    .as_str()
-                    .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
-                    .map(|dt| dt.with_timezone(&chrono::Utc))
-                    .unwrap_or_else(chrono::Utc::now),
-                embedding: v["embedding"]
-                    .as_array()
-                    .map(|a| a.iter().filter_map(|x| x.as_f64()).map(|x| x as f32).collect()),
-            })
-            .collect())
+        let v: serde_json::Value = response.json().await?;
+        let speaker_id: Uuid = v["speaker_id"].as_str()
+            .ok_or_else(|| anyhow::anyhow!("missing speaker_id"))?
+            .parse()?;
+
+        self.insert_embedding(speaker_id, embedding).await?;
+        Ok(speaker_id)
     }
 
-    pub async fn get_item(
+    /// Update speaker's display name.
+    pub async fn set_speaker_name(
         &self,
-        store: &str,
-        id: Uuid,
-    ) -> anyhow::Result<Option<VoiceProfile>> {
+        speaker_id: Uuid,
+        name: &str,
+    ) -> anyhow::Result<()> {
         let response = self
             .client
-            .get(format!("{}/stores/{store}/items/{id}", self.config.url))
-            .header("X-Agent-Id", &self.config.agent_id)
+            .put(self.url(&format!("/speakers/{speaker_id}/name")))
+            .header("X-Agent-Id", self.header_value())
+            .json(&json!({ "name": name }))
+            .timeout(std::time::Duration::from_millis(self.config.timeout_ms))
+            .send()
+            .await?;
+
+        let status = response.status();
+        if !status.is_success() {
+            let body = response.text().await.unwrap_or_default();
+            anyhow::bail!("set_speaker_name failed: {status} {body}");
+        }
+        Ok(())
+    }
+
+    /// Store a fact about a speaker.
+    pub async fn upsert_fact(
+        &self,
+        speaker_id: Uuid,
+        key: &str,
+        value: &str,
+    ) -> anyhow::Result<()> {
+        let response = self
+            .client
+            .post(self.url(&format!("/speakers/{speaker_id}/facts")))
+            .header("X-Agent-Id", self.header_value())
+            .json(&json!({ "key": key, "value": value }))
+            .timeout(std::time::Duration::from_millis(self.config.timeout_ms))
+            .send()
+            .await?;
+
+        let status = response.status();
+        if !status.is_success() {
+            let body = response.text().await.unwrap_or_default();
+            anyhow::bail!("upsert_fact failed: {status} {body}");
+        }
+        Ok(())
+    }
+
+    /// Get a specific fact for a speaker.
+    pub async fn get_fact(
+        &self,
+        speaker_id: Uuid,
+        key: &str,
+    ) -> anyhow::Result<Option<String>> {
+        let response = self
+            .client
+            .get(self.url(&format!("/speakers/{speaker_id}/facts/{key}")))
+            .header("X-Agent-Id", self.header_value())
             .timeout(std::time::Duration::from_millis(self.config.timeout_ms))
             .send()
             .await?;
@@ -184,36 +217,22 @@ impl AiMemoryClient {
         }
         if !status.is_success() {
             let body = response.text().await.unwrap_or_default();
-            anyhow::bail!("ai-memory get item failed: {status} {body}");
+            anyhow::bail!("get_fact failed: {status} {body}");
         }
 
         let v: serde_json::Value = response.json().await?;
-        Ok(Some(VoiceProfile {
-            id: v["id"].as_str().and_then(|s| s.parse().ok()).unwrap_or_else(Uuid::nil),
-            data: serde_json::from_value(v["data"].clone()).unwrap_or(ProfileData {
-                label: None,
-                role: SpeakerRole::User,
-            }),
-            created_at: v["created_at"]
-                .as_str()
-                .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
-                .map(|dt| dt.with_timezone(&chrono::Utc))
-                .unwrap_or_else(chrono::Utc::now),
-            embedding: v["embedding"]
-                .as_array()
-                .map(|a| a.iter().filter_map(|x| x.as_f64()).map(|x| x as f32).collect()),
-        }))
+        Ok(v["value"].as_str().map(|s| s.to_string()))
     }
 
-    pub async fn delete_item(
+    /// List all facts for a speaker.
+    pub async fn list_facts(
         &self,
-        store: &str,
-        id: Uuid,
-    ) -> anyhow::Result<()> {
+        speaker_id: Uuid,
+    ) -> anyhow::Result<Vec<SpeakerFact>> {
         let response = self
             .client
-            .delete(format!("{}/stores/{store}/items/{id}", self.config.url))
-            .header("X-Agent-Id", &self.config.agent_id)
+            .get(self.url(&format!("/speakers/{speaker_id}/facts")))
+            .header("X-Agent-Id", self.header_value())
             .timeout(std::time::Duration::from_millis(self.config.timeout_ms))
             .send()
             .await?;
@@ -221,85 +240,16 @@ impl AiMemoryClient {
         let status = response.status();
         if !status.is_success() {
             let body = response.text().await.unwrap_or_default();
-            anyhow::bail!("ai-memory delete item failed: {status} {body}");
-        }
-        Ok(())
-    }
-
-    pub async fn update_embedding(
-        &self,
-        id: Uuid,
-        data: serde_json::Value,
-        embedding: Vec<f32>,
-    ) -> anyhow::Result<()> {
-        let response = self
-            .client
-            .put(format!("{}/stores/{STORE_NAME}/items/{id}", self.config.url))
-            .header("X-Agent-Id", &self.config.agent_id)
-            .json(&json!({
-                "data": data,
-                "embedding": embedding,
-            }))
-            .timeout(std::time::Duration::from_millis(self.config.timeout_ms))
-            .send()
-            .await?;
-        let status = response.status();
-        if !status.is_success() {
-            let body = response.text().await.unwrap_or_default();
-            anyhow::bail!("update embedding failed: {status} {body}");
-        }
-        Ok(())
-    }
-
-    pub async fn search(
-        &self,
-        embedding: &[f32],
-        limit: usize,
-        max_distance: Option<f64>,
-    ) -> anyhow::Result<Vec<SearchMatch>> {
-        let mut body = json!({
-            "embedding": embedding,
-            "limit": limit,
-        });
-        if let Some(dist) = max_distance {
-            body["max_distance"] = json!(dist);
+            anyhow::bail!("list_facts failed: {status} {body}");
         }
 
-        let response = self
-            .client
-            .post(format!("{}/stores/{STORE_NAME}/search", self.config.url))
-            .header("X-Agent-Id", &self.config.agent_id)
-            .json(&body)
-            .timeout(std::time::Duration::from_millis(self.config.timeout_ms))
-            .send()
-            .await?;
-
-        let status = response.status();
-        if !status.is_success() {
-            let body = response.text().await.unwrap_or_default();
-            anyhow::bail!("ai-memory search failed: {status} {body}");
-        }
-
-        let results: Vec<SearchResult> = response.json().await?;
-        Ok(results
-            .into_iter()
-            .map(|r| SearchMatch {
-                id: r.id,
-                data: serde_json::from_value(r.data).unwrap_or(ProfileData {
-                    label: None,
-                    role: SpeakerRole::User,
-                }),
-                distance: r.distance,
-                embedding: r.embedding,
-            })
-            .collect())
+        let facts: Vec<SpeakerFact> = response.json().await?;
+        Ok(facts)
     }
 }
 
 #[derive(Debug, Clone, Deserialize)]
-struct SearchResult {
-    pub id: Uuid,
-    pub data: serde_json::Value,
-    pub distance: f64,
-    pub embedding: Option<Vec<f32>>,
+pub struct SpeakerFact {
+    pub key: String,
+    pub value: String,
 }

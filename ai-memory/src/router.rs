@@ -18,6 +18,15 @@ pub fn new(state: AppState) -> Router {
         .route("/stores/{name}/items/{id}", put(handler::store::update_item))
         .route("/stores/{name}/search", post(handler::store::search_items))
         .route("/stores/{name}/items/{id}", delete(handler::store::delete_item))
+        // -- new stable speaker API
+        .route("/speakers", post(handler::store::upsert_speaker))
+        .route("/speakers/user", post(handler::store::create_user_speaker))
+        .route("/speakers/{speaker_id}/name", put(handler::store::set_speaker_name))
+        .route("/speakers/{speaker_id}/embeddings", post(handler::store::insert_embedding))
+        .route("/embeddings/search", post(handler::store::search_embeddings))
+        .route("/speakers/{speaker_id}/facts", post(handler::store::upsert_speaker_fact))
+        .route("/speakers/{speaker_id}/facts/{key}", get(handler::store::get_speaker_fact))
+        .route("/speakers/{speaker_id}/facts", get(handler::store::list_speaker_facts))
         .layer(
             TraceLayer::new_for_http()
                 .on_response(DefaultOnResponse::new()

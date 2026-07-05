@@ -1,7 +1,7 @@
 use std::env;
 use std::time::Duration;
 
-use audio_pipeline::ai_memory::{AiMemoryClient, SpeakerRole};
+use audio_pipeline::ai_memory::AiMemoryClient;
 use audio_pipeline::config::AiMemoryConfig;
 use reqwest::Client;
 
@@ -10,7 +10,6 @@ async fn test_ai_memory_voice_profile_lifecycle() {
     let url = env::var("AI_MEMORY_TEST_URL").unwrap_or_else(|_| "http://127.0.0.1:3000".into());
     let agent_id = env::var("AI_MEMORY_TEST_AGENT_ID").unwrap_or_else(|_| "audio-pipeline-test".into());
 
-    // Probe ai-memory health.
     let probe = Client::new()
         .get(format!("{url}/health"))
         .timeout(Duration::from_secs(2))
@@ -29,21 +28,27 @@ async fn test_ai_memory_voice_profile_lifecycle() {
     };
 
     let client = AiMemoryClient::new(Client::new(), config);
-    client.ensure_store().await.expect("ensure store failed");
 
-    let embedding: Vec<f32> = (0..128).map(|i| i as f32 / 128.0).collect();
+    let embedding: Vec<f32> = (0..256).map(|i| i as f32 / 256.0).collect();
 
-    let id = client
-        .insert_profile(embedding.clone(), SpeakerRole::Agent, Some("test-agent".into()))
+    let speaker_id = client
+        .enroll_agent("test-agent", &embedding)
         .await
-        .expect("insert failed");
+        .expect("enroll agent failed");
 
-    let matches = client
-        .search(&embedding, 1, Some(0.1))
+    let result = client
+        .identify_speaker(&embedding, Some(0.1))
         .await
-        .expect("search failed");
+        .expect("identify failed");
 
-    assert!(!matches.is_empty(), "expected a match");
-    assert_eq!(matches[0].id, id);
-    assert_eq!(matches[0].data.role, SpeakerRole::Agent);
+    assert!(result.is_some(), "expected a match");
+    let match_result = result.unwrap();
+    assert_eq!(match_result.speaker_id, speaker_id);
+    assert_eq!(match_result.speaker_role, "agent");
+
+    let id2 = client
+        .enroll_agent("test-agent", &embedding)
+        .await
+        .expect("second enroll failed");
+    assert_eq!(id2, speaker_id, "same agent name should dedup");
 }

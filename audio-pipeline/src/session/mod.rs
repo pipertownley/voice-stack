@@ -215,7 +215,7 @@ pub async fn segment_processor(
                     speaker.role,
                     speaker.label.clone(),
                     &embedding,
-                    speaker.embedding.as_deref(),
+                    None,
                 )
                 .await;
         }

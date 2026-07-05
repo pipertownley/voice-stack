@@ -36,7 +36,6 @@ app = FastAPI(title="agent")
 
 conversations: dict[str, list[dict]] = defaultdict(list)
 session_timers: dict[str, asyncio.Task] = {}
-store_ensured = False
 
 _http: httpx.AsyncClient | None = None
 
@@ -48,33 +47,14 @@ def get_http() -> httpx.AsyncClient:
     return _http
 
 
-async def ensure_store():
-    global store_ensured
-    if store_ensured:
-        return
-    http = get_http()
-    try:
-        r = await http.post(
-            f"{AI_MEMORY_URL}/stores",
-            json={"name": "agent_facts", "indexed_fields": ["speaker_id", "key"]},
-            headers={"X-Agent-Id": "agent"},
-        )
-        r.raise_for_status()
-        store_ensured = True
-        logger.info("agent_facts store ensured")
-    except Exception as e:
-        logger.error("ensure_store failed: %s", e)
-
-
 async def remember_fact(key: str, value: str, speaker_id: str | None = None) -> str:
-    await ensure_store()
     if not speaker_id:
         return "no speaker to associate fact with"
     http = get_http()
     try:
         r = await http.post(
-            f"{AI_MEMORY_URL}/stores/agent_facts/items",
-            json={"data": {"speaker_id": speaker_id, "key": key, "value": value}},
+            f"{AI_MEMORY_URL}/speakers/{speaker_id}/facts",
+            json={"key": key, "value": value},
             headers={"X-Agent-Id": "agent"},
         )
         r.raise_for_status()
@@ -85,42 +65,32 @@ async def remember_fact(key: str, value: str, speaker_id: str | None = None) -> 
 
 
 async def recall_fact(key: str, speaker_id: str | None = None) -> str:
-    await ensure_store()
     if not speaker_id:
         return "no speaker to recall facts for"
     http = get_http()
     try:
         r = await http.get(
-            f"{AI_MEMORY_URL}/stores/agent_facts/items",
-            params={"speaker_id": speaker_id, "key": key},
+            f"{AI_MEMORY_URL}/speakers/{speaker_id}/facts/{key}",
             headers={"X-Agent-Id": "agent"},
         )
         r.raise_for_status()
-        items = r.json()
-        if items:
-            values = list(dict.fromkeys(i["data"].get("value", "") for i in items))
-            return ", ".join(values)
-        return "no fact found"
+        data = r.json()
+        val = data.get("value")
+        return val if val else "no fact found"
     except Exception as e:
         logger.warning("recall_fact failed: %s", e)
         return f"failed to recall: {e}"
 
 
 async def recall_my_facts(speaker_id: str) -> list[dict]:
-    await ensure_store()
     http = get_http()
     try:
         r = await http.get(
-            f"{AI_MEMORY_URL}/stores/agent_facts/items",
-            params={"speaker_id": speaker_id},
+            f"{AI_MEMORY_URL}/speakers/{speaker_id}/facts",
             headers={"X-Agent-Id": "agent"},
         )
         r.raise_for_status()
-        items = r.json()
-        return [
-            {"key": item["data"].get("key", ""), "value": item["data"].get("value", "")}
-            for item in items
-        ]
+        return r.json()
     except Exception as e:
         logger.warning("recall_my_facts failed: %s", e)
         return []

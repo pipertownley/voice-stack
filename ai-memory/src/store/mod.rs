@@ -48,9 +48,33 @@ pub struct StoreConfig {
     pub indexed_fields: Vec<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SpeakerInfo {
+    pub id: Uuid,
+    pub name: Option<String>,
+    pub role: String,
+    pub created_at: chrono::DateTime<chrono::Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SpeakerFact {
+    pub key: String,
+    pub value: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VoiceEmbeddingSearch {
+    pub speaker_id: Uuid,
+    pub embedding_id: Uuid,
+    pub speaker_name: Option<String>,
+    pub speaker_role: String,
+    pub distance: f64,
+}
+
 #[async_trait]
 pub trait StorageBackend: Send + Sync {
     async fn initialize(&self) -> Result<()>;
+    // -- legacy dynamic store API (voice_profiles, agent_facts)
     async fn create_store(&self, agent_id: &str, name: &str, config: StoreConfig) -> Result<()>;
     async fn list_stores(&self, agent_id: &str) -> Result<Vec<String>>;
     async fn get_store_config(&self, agent_id: &str, name: &str) -> Result<StoreConfig>;
@@ -63,6 +87,17 @@ pub trait StorageBackend: Send + Sync {
     async fn delete_item(&self, agent_id: &str, store: &str, id: Uuid) -> Result<bool>;
     async fn search_items(&self, agent_id: &str, store: &str, embedding: &Vector, limit: i64, max_distance: Option<f64>) -> Result<Vec<SearchResult>>;
     async fn batch_insert_items(&self, agent_id: &str, store: &str, items: Vec<(Value, Option<Vector>)>) -> Result<Vec<StoreRecord>>;
+    // -- new stable speaker API
+    async fn upsert_speaker(&self, name: &str, role: &str) -> Result<Uuid>;
+    async fn create_user_speaker(&self) -> Result<Uuid>;
+    async fn set_speaker_name(&self, speaker_id: Uuid, name: &str) -> Result<()>;
+    async fn get_speaker(&self, speaker_id: Uuid) -> Result<Option<SpeakerInfo>>;
+    async fn insert_embedding(&self, speaker_id: Uuid, embedding: &[f32]) -> Result<()>;
+    async fn search_embeddings(&self, embedding: &[f32], limit: i64, max_distance: Option<f64>) -> Result<Vec<VoiceEmbeddingSearch>>;
+    async fn purge_old_embeddings(&self, min_per_speaker: usize, window_days: u32) -> Result<usize>;
+    async fn upsert_fact(&self, speaker_id: Uuid, key: &str, value: &str) -> Result<()>;
+    async fn get_fact(&self, speaker_id: Uuid, key: &str) -> Result<Option<String>>;
+    async fn list_facts(&self, speaker_id: Uuid) -> Result<Vec<SpeakerFact>>;
 }
 
 #[derive(Clone)]
@@ -73,6 +108,105 @@ pub struct PostgresStorage {
 impl PostgresStorage {
     pub fn new(pool: PgPool) -> Self {
         Self { pool }
+    }
+
+    async fn migrate_agent_voices(&self) -> Result<()> {
+        let table_exists = sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM information_schema.tables WHERE table_name = 'store_audio_pipeline_voice_profiles')",
+        )
+        .fetch_one(&self.pool)
+        .await?;
+
+        if !table_exists {
+            return Ok(());
+        }
+
+        let already_migrated = sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM speakers WHERE role = 'agent' LIMIT 1)",
+        )
+        .fetch_one(&self.pool)
+        .await?;
+
+        if already_migrated {
+            return Ok(());
+        }
+
+        tracing::info!("migrating agent voices from voice_profiles to new schema");
+
+        let rows = sqlx::query_as::<_, AgentVoiceRow>(
+            r"
+            SELECT vp.data->>'label' AS label, vp.embedding::float4[] AS emb
+            FROM store_audio_pipeline_voice_profiles vp
+            WHERE vp.data->>'role' = 'agent'
+              AND vp.data->>'label' IS NOT NULL
+              AND vp.embedding IS NOT NULL
+            ",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+
+        for row in rows {
+            let speaker_id = self.upsert_speaker(&row.label, "agent").await?;
+            if let Some(emb) = row.emb {
+                self.insert_embedding(speaker_id, &emb).await?;
+            }
+            tracing::info!(speaker_id = %speaker_id, label = %row.label, "migrated agent voice");
+        }
+
+        Ok(())
+    }
+}
+
+#[derive(sqlx::FromRow)]
+struct AgentVoiceRow {
+    label: String,
+    emb: Option<Vec<f32>>,
+}
+
+#[derive(sqlx::FromRow)]
+struct SpeakerRow {
+    id: Uuid,
+    name: Option<String>,
+    role: String,
+    created_at: chrono::DateTime<chrono::Utc>,
+}
+
+impl From<SpeakerRow> for SpeakerInfo {
+    fn from(r: SpeakerRow) -> Self {
+        Self { id: r.id, name: r.name, role: r.role, created_at: r.created_at }
+    }
+}
+
+#[derive(sqlx::FromRow)]
+struct EmbeddingSearchRow {
+    speaker_id: Uuid,
+    embedding_id: Uuid,
+    speaker_name: Option<String>,
+    speaker_role: String,
+    distance: f64,
+}
+
+impl From<EmbeddingSearchRow> for VoiceEmbeddingSearch {
+    fn from(r: EmbeddingSearchRow) -> Self {
+        Self {
+            speaker_id: r.speaker_id,
+            embedding_id: r.embedding_id,
+            speaker_name: r.speaker_name,
+            speaker_role: r.speaker_role,
+            distance: r.distance,
+        }
+    }
+}
+
+#[derive(sqlx::FromRow)]
+struct FactRow {
+    key: String,
+    value: String,
+}
+
+impl From<FactRow> for SpeakerFact {
+    fn from(r: FactRow) -> Self {
+        Self { key: r.key, value: r.value }
     }
 }
 
@@ -103,6 +237,60 @@ impl StorageBackend for PostgresStorage {
         )
         .execute(&self.pool)
         .await?;
+
+        // New stable speaker schema
+        sqlx::query(
+            r"
+            CREATE TABLE IF NOT EXISTS speakers (
+                id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                name TEXT,
+                role TEXT NOT NULL DEFAULT 'user',
+                created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                UNIQUE NULLS NOT DISTINCT (name, role)
+            )
+            ",
+        )
+        .execute(&self.pool)
+        .await?;
+
+        sqlx::query(
+            r"
+            CREATE TABLE IF NOT EXISTS voice_embeddings (
+                id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                speaker_id UUID NOT NULL REFERENCES speakers(id) ON DELETE CASCADE,
+                embedding vector(256) NOT NULL,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+            )
+            ",
+        )
+        .execute(&self.pool)
+        .await?;
+
+        sqlx::query(
+            r#"
+            CREATE INDEX IF NOT EXISTS idx_voice_embeddings_speaker
+            ON voice_embeddings (speaker_id)
+            "#,
+        )
+        .execute(&self.pool)
+        .await?;
+
+        sqlx::query(
+            r"
+            CREATE TABLE IF NOT EXISTS speaker_facts (
+                id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                speaker_id UUID NOT NULL REFERENCES speakers(id) ON DELETE CASCADE,
+                key TEXT NOT NULL,
+                value TEXT NOT NULL,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                UNIQUE (speaker_id, key)
+            )
+            ",
+        )
+        .execute(&self.pool)
+        .await?;
+
+        self.migrate_agent_voices().await?;
 
         Ok(())
     }
@@ -498,8 +686,147 @@ impl StorageBackend for PostgresStorage {
             }
 
             let rows = query.fetch_all(&self.pool).await?;
-            Ok(rows.into_iter().map(Into::into).collect())
+             Ok(rows.into_iter().map(Into::into).collect())
         }
+    }
+
+    // -- new stable speaker API
+
+    async fn upsert_speaker(&self, name: &str, role: &str) -> Result<Uuid> {
+        let row = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO speakers (name, role) VALUES ($1, $2)
+             ON CONFLICT (name, role) DO UPDATE SET name = EXCLUDED.name
+             RETURNING id",
+        )
+        .bind(name)
+        .bind(role)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(row)
+    }
+
+    async fn create_user_speaker(&self) -> Result<Uuid> {
+        let row = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO speakers (name, role) VALUES (NULL, 'user') RETURNING id",
+        )
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(row)
+    }
+
+    async fn set_speaker_name(&self, speaker_id: Uuid, name: &str) -> Result<()> {
+        sqlx::query("UPDATE speakers SET name = $1 WHERE id = $2")
+            .bind(name)
+            .bind(speaker_id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    async fn get_speaker(&self, speaker_id: Uuid) -> Result<Option<SpeakerInfo>> {
+        let row = sqlx::query_as::<_, SpeakerRow>(
+            "SELECT id, name, role, created_at FROM speakers WHERE id = $1",
+        )
+        .bind(speaker_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.map(Into::into))
+    }
+
+    async fn insert_embedding(&self, speaker_id: Uuid, embedding: &[f32]) -> Result<()> {
+        let emb = Vector::from(embedding.to_vec());
+        sqlx::query(
+            "INSERT INTO voice_embeddings (speaker_id, embedding) VALUES ($1, $2)",
+        )
+        .bind(speaker_id)
+        .bind(&emb)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    async fn search_embeddings(
+        &self,
+        embedding: &[f32],
+        limit: i64,
+        max_distance: Option<f64>,
+    ) -> Result<Vec<VoiceEmbeddingSearch>> {
+        let emb = Vector::from(embedding.to_vec());
+        let rows = sqlx::query_as::<_, EmbeddingSearchRow>(
+            r"
+            SELECT s.id AS speaker_id, ve.id AS embedding_id,
+                   s.name AS speaker_name, s.role AS speaker_role,
+                   ve.embedding <=> $1::vector AS distance
+            FROM voice_embeddings ve
+            JOIN speakers s ON s.id = ve.speaker_id
+            WHERE ($3 IS NULL OR ve.embedding <=> $1::vector < $3)
+            ORDER BY distance
+            LIMIT $2
+            ",
+        )
+        .bind(&emb)
+        .bind(limit)
+        .bind(max_distance)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.into_iter().map(Into::into).collect())
+    }
+
+    async fn purge_old_embeddings(&self, min_per_speaker: usize, window_days: u32) -> Result<usize> {
+        let result = sqlx::query(
+            r"
+            DELETE FROM voice_embeddings
+            WHERE id IN (
+                SELECT id FROM (
+                    SELECT id,
+                           ROW_NUMBER() OVER (PARTITION BY speaker_id ORDER BY created_at DESC) AS rn,
+                           created_at
+                    FROM voice_embeddings
+                ) sub
+                WHERE sub.rn > $1
+                  AND sub.created_at < now() - ($2 || ' days')::INTERVAL
+            )
+            ",
+        )
+        .bind(min_per_speaker as i64)
+        .bind(window_days as i32)
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected() as usize)
+    }
+
+    async fn upsert_fact(&self, speaker_id: Uuid, key: &str, value: &str) -> Result<()> {
+        sqlx::query(
+            "INSERT INTO speaker_facts (speaker_id, key, value) VALUES ($1, $2, $3)
+             ON CONFLICT (speaker_id, key) DO UPDATE SET value = EXCLUDED.value",
+        )
+        .bind(speaker_id)
+        .bind(key)
+        .bind(value)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    async fn get_fact(&self, speaker_id: Uuid, key: &str) -> Result<Option<String>> {
+        let row = sqlx::query_scalar::<_, String>(
+            "SELECT value FROM speaker_facts WHERE speaker_id = $1 AND key = $2",
+        )
+        .bind(speaker_id)
+        .bind(key)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row)
+    }
+
+    async fn list_facts(&self, speaker_id: Uuid) -> Result<Vec<SpeakerFact>> {
+        let rows = sqlx::query_as::<_, FactRow>(
+            "SELECT key, value FROM speaker_facts WHERE speaker_id = $1 ORDER BY key",
+        )
+        .bind(speaker_id)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.into_iter().map(Into::into).collect())
     }
 }
 
