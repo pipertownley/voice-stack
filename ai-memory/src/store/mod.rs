@@ -125,118 +125,6 @@ impl PostgresStorage {
     pub fn new(pool: PgPool) -> Self {
         Self { pool }
     }
-
-    async fn migrate_agent_voices(&self) -> Result<()> {
-        let table_exists = sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS(SELECT 1 FROM information_schema.tables WHERE table_name = 'store_audio_pipeline_voice_profiles')",
-        )
-        .fetch_one(&self.pool)
-        .await?;
-
-        if !table_exists {
-            return Ok(());
-        }
-
-        let already_migrated = sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS(SELECT 1 FROM speakers WHERE role = 'agent' LIMIT 1)",
-        )
-        .fetch_one(&self.pool)
-        .await?;
-
-        if already_migrated {
-            return Ok(());
-        }
-
-        tracing::info!("migrating agent voices from voice_profiles to new schema");
-
-        let rows = sqlx::query_as::<_, AgentVoiceRow>(
-            r"
-            SELECT vp.data->>'label' AS label, vp.embedding AS emb
-            FROM store_audio_pipeline_voice_profiles vp
-            WHERE vp.data->>'role' = 'agent'
-              AND vp.data->>'label' IS NOT NULL
-              AND vp.embedding IS NOT NULL
-            ",
-        )
-        .fetch_all(&self.pool)
-        .await?;
-
-        for row in rows {
-            let speaker_id = self.upsert_speaker(&row.label, "agent").await?;
-            if let Some(emb) = &row.emb {
-                let emb_vec: Vec<f32> = emb.clone().into();
-                self.insert_embedding(speaker_id, &emb_vec).await?;
-            }
-            tracing::info!(speaker_id = %speaker_id, label = %row.label, "migrated agent voice");
-        }
-
-        Ok(())
-    }
-
-    async fn migrate_conversation_facts(&self) -> Result<()> {
-        let table_exists = sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS(SELECT 1 FROM information_schema.tables WHERE table_name = 'speaker_facts')",
-        )
-        .fetch_one(&self.pool)
-        .await?;
-
-        if !table_exists {
-            return Ok(());
-        }
-
-        let already_done = sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS(SELECT 1 FROM conversation_turns LIMIT 1)",
-        )
-        .fetch_one(&self.pool)
-        .await?;
-
-        if already_done {
-            return Ok(());
-        }
-
-        let fact_rows = sqlx::query_scalar::<_, String>(
-            "SELECT value FROM speaker_facts WHERE key = '_last_conversation'",
-        )
-        .fetch_all(&self.pool)
-        .await?;
-
-        for blob in fact_rows {
-            let turns: Vec<serde_json::Value> = match serde_json::from_str(&blob) {
-                Ok(v) => v,
-                Err(_) => continue,
-            };
-
-            for turn in turns {
-                let speaker_id_str = turn["speaker_id"].as_str().unwrap_or("");
-                let speaker_id: Uuid = match speaker_id_str.parse() {
-                    Ok(id) => id,
-                    Err(_) => continue,
-                };
-                let role = if turn["role"].as_str() == Some("agent") { "agent" } else { "user" };
-                let label = turn["speaker"].as_str().map(|s| s.to_string());
-                let text = turn["text"].as_str().unwrap_or("").to_string();
-
-                let _ = sqlx::query(
-                    "INSERT INTO conversation_turns (speaker_id, session_id, role, speaker_label, text)
-                     VALUES ($1, $2, $3, $4, $5)",
-                )
-                .bind(speaker_id)
-                .bind("_migrated_")
-                .bind(role)
-                .bind(&label)
-                .bind(&text)
-                .execute(&self.pool)
-                .await;
-            }
-        }
-
-        let _ = sqlx::query("DELETE FROM speaker_facts WHERE key = '_last_conversation'")
-            .execute(&self.pool)
-            .await;
-
-        tracing::info!("migrated conversation facts to conversation_turns");
-        Ok(())
-    }
 }
 
 #[derive(sqlx::FromRow)]
@@ -264,11 +152,6 @@ impl From<TurnRow> for ConversationTurn {
     }
 }
 
-#[derive(sqlx::FromRow)]
-struct AgentVoiceRow {
-    label: String,
-    emb: Option<pgvector::Vector>,
-}
 
 #[derive(sqlx::FromRow)]
 struct SpeakerRow {
@@ -419,8 +302,6 @@ impl StorageBackend for PostgresStorage {
         )
         .execute(&self.pool)
         .await?;
-
-        self.migrate_conversation_facts().await?;
 
         Ok(())
     }

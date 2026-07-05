@@ -26,6 +26,18 @@ async fn main() -> anyhow::Result<()> {
     let storage = crate::store::PostgresStorage::new(pool);
     storage.initialize().await?;
 
+    let purge_storage = storage.clone();
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
+            match purge_storage.purge_old_embeddings(3, 30).await {
+                Ok(count) if count > 0 => tracing::info!(count, "purged old voice embeddings"),
+                Ok(_) => {}
+                Err(e) => tracing::warn!(error = %e, "embedding purge failed"),
+            }
+        }
+    });
+
     let state = crate::state::AppState::new(settings, std::sync::Arc::new(storage));
 
     crate::server::serve(state).await
