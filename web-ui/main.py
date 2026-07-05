@@ -26,4 +26,5 @@ async def index():
 async def config():
     return {
         "ws_url": os.environ.get("PIPELINE_WS_URL", "ws://localhost:3002/ws"),
+        "agent_url": os.environ.get("AGENT_URL", "http://localhost:3003"),
     }

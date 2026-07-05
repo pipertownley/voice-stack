@@ -30,10 +30,19 @@ impl SegmentResult {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ToolCall {
+    pub name: String,
+    pub arguments: String,
+    pub result: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentResponse {
     pub text: String,
     #[serde(default)]
     pub thinking: Option<String>,
+    #[serde(default)]
+    pub tool_calls: Option<Vec<ToolCall>>,
 }
 
 #[async_trait::async_trait]

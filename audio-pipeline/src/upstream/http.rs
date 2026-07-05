@@ -42,6 +42,7 @@ impl UpstreamSender for HttpUpstreamSender {
             Err(_) => Ok(Some(AgentResponse {
                 text: body,
                 thinking: None,
+                tool_calls: None,
             })),
         }
     }

@@ -165,10 +165,12 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                     let json = serde_json::to_string(&ev).unwrap_or_default();
                     let _ = ws_sender.send(Message::Text(json.into())).await;
                 }
-                PipelineEvent::AgentResponse { text, thinking } => {
+                PipelineEvent::AgentResponse { text, thinking, tool_calls, latency_ms } => {
                     let resp_json = json!({
                         "text": text,
                         "thinking": thinking,
+                        "tool_calls": tool_calls,
+                        "latency_ms": latency_ms,
                     });
                     let _ = ws_sender
                         .send(Message::Text(resp_json.to_string().into()))

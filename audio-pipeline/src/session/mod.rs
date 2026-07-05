@@ -8,7 +8,7 @@ use uuid::Uuid;
 use crate::ai_memory::SpeakerRole;
 use crate::speaker::SpeakerMatcher;
 use crate::speaker_id::SpeakerIdClient;
-    use crate::upstream::{SegmentResult, UpstreamSender};
+use crate::upstream::{SegmentResult, ToolCall, UpstreamSender};
 use crate::vad::{Vad, VadSegment};
 use crate::whisper::WhisperClient;
 
@@ -20,6 +20,8 @@ use sample_buffer::SampleBuffer;
 pub struct TranscriptEvent {
     pub speaker_label: Option<String>,
     pub text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub latency_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone)]
@@ -29,6 +31,8 @@ pub enum PipelineEvent {
     AgentResponse {
         text: String,
         thinking: Option<String>,
+        tool_calls: Option<Vec<ToolCall>>,
+        latency_ms: Option<u64>,
     },
     TtsEnded,
 }
@@ -217,10 +221,12 @@ pub async fn segment_processor(
         }
 
         let transcript_text = transcript.text.clone();
+        let segment_latency_ms = seg_start.elapsed().as_millis() as u64;
 
         let _ = event_tx.send(PipelineEvent::Transcript(TranscriptEvent {
             speaker_label: speaker.label.clone(),
             text: transcript_text.clone(),
+            latency_ms: Some(segment_latency_ms),
         }));
         info!("transcript event sent");
 
@@ -253,11 +259,14 @@ pub async fn agent_task(
         let upstream_start = std::time::Instant::now();
         match upstream.send(result).await {
             Ok(Some(response)) => {
-                debug!(duration_ms = upstream_start.elapsed().as_millis(), "upstream agent");
+                let latency_ms = upstream_start.elapsed().as_millis() as u64;
+                debug!(duration_ms = latency_ms, "upstream agent");
                 info!(text = %response.text, "upstream returned response");
                 let _ = event_tx.send(PipelineEvent::AgentResponse {
                     text: response.text,
                     thinking: response.thinking,
+                    tool_calls: response.tool_calls,
+                    latency_ms: Some(latency_ms),
                 });
             }
             Ok(None) => {

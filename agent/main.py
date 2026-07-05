@@ -29,6 +29,9 @@ if PROMPT_FILE:
 
 client = AsyncOpenAI(base_url=LLM_URL, api_key=LLM_API_KEY) if LLM_URL and LLM_API_KEY != "none" else None
 
+thinking_enabled = os.environ.get("THINKING_ENABLED", "true").lower() == "true"
+reasoning_effort = os.environ.get("REASONING_EFFORT", "medium")
+
 app = FastAPI(title="agent")
 
 conversations: dict[str, list[dict]] = defaultdict(list)
@@ -300,6 +303,7 @@ class SegmentPayload(BaseModel):
 class AgentResponse(BaseModel):
     text: str
     thinking: str | None = None
+    tool_calls: list[dict] | None = None
 
 
 def today_str() -> str:
@@ -328,71 +332,75 @@ def build_prompt(payload: SegmentPayload, speaker_context: str, previous: str = 
     return messages
 
 
-async def run_llm(messages: list[dict], speaker_id: str | None = None) -> tuple[str, str | None]:
+async def run_llm(messages: list[dict], speaker_id: str | None = None) -> tuple[str, str | None, list[dict] | None]:
     if not client:
-        return ("no LLM configured", None)
+        return ("no LLM configured", None, None)
 
     tool_map = make_tool_map(speaker_id)
+    tool_calls_log: list[dict] = []
+
+    kwargs: dict[str, Any] = dict(
+        model=LLM_MODEL,
+        messages=messages,
+        tools=TOOLS,
+        tool_choice="auto",
+    )
+    if thinking_enabled:
+        kwargs["reasoning_effort"] = reasoning_effort
+        kwargs["extra_body"] = {"thinking": {"type": "enabled"}}
 
     try:
-        resp = await client.chat.completions.create(
-            model=LLM_MODEL,
-            messages=messages,
-            tools=TOOLS,
-            tool_choice="auto",
-        )
+        resp = await client.chat.completions.create(**kwargs)
         msg = resp.choices[0].message
 
         loop_count = 0
         while msg.tool_calls and loop_count < 5:
             loop_count += 1
-            messages.append({
-                "role": "assistant",
-                "content": msg.content,
-                "tool_calls": [
-                    {
-                        "id": tc.id,
-                        "type": "function",
-                        "function": {
-                            "name": tc.function.name,
-                            "arguments": tc.function.arguments,
-                        },
-                    }
-                    for tc in msg.tool_calls
-                ],
-            })
+            messages.append(msg)
             for tc in msg.tool_calls:
                 fn = tc.function
-                args = json.loads(fn.arguments)
+                try:
+                    args = json.loads(fn.arguments)
+                except json.JSONDecodeError:
+                    args = {}
                 handler = tool_map.get(fn.name)
                 result = await handler(args) if handler else "unknown tool"
                 logger.info("tool call: %s(%s) -> %s", fn.name, fn.arguments, result)
-                messages.append({
-                    "role": "tool",
-                    "tool_call_id": tc.id,
-                    "content": result,
-                })
+                tool_calls_log.append({"name": fn.name, "arguments": fn.arguments, "result": result})
+                messages.append({"role": "tool", "tool_call_id": tc.id, "content": result})
 
-            resp = await client.chat.completions.create(
-                model=LLM_MODEL,
-                messages=messages,
-                tools=TOOLS,
-                tool_choice="auto",
-            )
+            resp = await client.chat.completions.create(**kwargs)
             msg = resp.choices[0].message
 
-        full = msg.content or ""
-        if "THINKING:" in full:
-            parts = full.split("THINKING:", 1)
-            thinking = parts[0].strip()
-            text = parts[1].strip()
-        else:
-            text = full.strip()
-            thinking = None
-        return (text, thinking)
+        messages.append(msg)
+
+        thinking = getattr(msg, "reasoning_content", None) or None
+        text = msg.content or ""
+        return (text.strip(), thinking, tool_calls_log if tool_calls_log else None)
     except Exception as e:
         logger.error("LLM failed: %s", e)
-        return ("Sorry, trouble processing.", None)
+        return ("Sorry, trouble processing.", None, None)
+
+
+class ConfigUpdate(BaseModel):
+    thinking_enabled: bool | None = None
+    reasoning_effort: str | None = None
+
+
+@app.get("/config")
+async def get_config():
+    return {"thinking_enabled": thinking_enabled, "reasoning_effort": reasoning_effort}
+
+
+@app.post("/config")
+async def update_config(body: ConfigUpdate):
+    global thinking_enabled, reasoning_effort
+    if body.thinking_enabled is not None:
+        thinking_enabled = body.thinking_enabled
+    if body.reasoning_effort is not None:
+        reasoning_effort = body.reasoning_effort
+    logger.info("config updated: thinking=%s effort=%s", thinking_enabled, reasoning_effort)
+    return {"thinking_enabled": thinking_enabled, "reasoning_effort": reasoning_effort}
 
 
 @app.get("/health", response_model=HealthResponse)
@@ -442,9 +450,10 @@ async def receive_segment(payload: SegmentPayload):
     if not client:
         response_text = payload.transcript.get("text", "")
         thinking = None
+        tool_calls = None
     else:
         messages = build_prompt(payload, context, previous)
-        response_text, thinking = await run_llm(messages, speaker_id=speaker_id)
+        response_text, thinking, tool_calls = await run_llm(messages, speaker_id=speaker_id)
 
     conversations[payload.session_id].append({
         "role": "agent",
@@ -453,4 +462,4 @@ async def receive_segment(payload: SegmentPayload):
 
     schedule_idle_cleanup(payload.session_id)
 
-    return AgentResponse(text=response_text, thinking=thinking)
+    return AgentResponse(text=response_text, thinking=thinking, tool_calls=tool_calls)

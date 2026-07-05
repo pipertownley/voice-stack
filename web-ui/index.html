@@ -18,21 +18,51 @@ body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-
 .btn-resume { background: #2196f3; color: #fff; }
 .btn-stop { background: #f44336; color: #fff; }
 .btn:disabled { opacity: 0.4; cursor: not-allowed; }
-.chat { flex: 1; overflow-y: auto; padding: 16px 20px; display: flex; flex-direction: column; gap: 12px; }
-.turn { padding: 10px 14px; border-radius: 8px; max-width: 80%; line-height: 1.5; }
+.status { font-size: 12px; color: #888; }
+.status.connected { color: #4caf50; }
+
+.main { flex: 1; display: grid; grid-template-columns: 1fr 340px; overflow: hidden; }
+.chat { overflow-y: auto; padding: 16px 20px; display: flex; flex-direction: column; gap: 12px; }
+.turn { padding: 10px 14px; border-radius: 8px; max-width: 85%; line-height: 1.5; }
 .user { background: #1a3a2a; align-self: flex-end; }
 .agent { background: #2a1a3a; align-self: flex-start; }
 .speaker { font-size: 12px; font-weight: 600; margin-bottom: 4px; }
 .speaker.user-s { color: #81c784; }
 .speaker.agent-s { color: #ce93d8; }
 .text { font-size: 15px; color: #f0f0f0; }
+.latency-badge { font-size: 10px; color: #666; margin-top: 4px; }
+.latency-badge span { margin-right: 8px; }
 .thinking { font-size: 12px; color: #888; margin-top: 6px; padding: 6px 8px; background: #222; border-radius: 4px; display: none; white-space: pre-wrap; }
 .thinking.visible { display: block; }
-.footer { padding: 8px 20px; background: #1a1a1a; border-top: 1px solid #333; font-size: 12px; color: #666; text-align: center; flex-shrink: 0; }
-.status { font-size: 12px; color: #888; }
-.status.connected { color: #4caf50; }
-.toggle-btn { background: none; border: 1px solid #555; color: #aaa; font-size: 11px; padding: 2px 8px; border-radius: 3px; cursor: pointer; margin-left: 8px; }
-.toggle-btn.active { background: #333; color: #e0e0e0; border-color: #888; }
+.tools-wrap { margin-top: 6px; }
+.tools-toggle { font-size: 11px; color: #888; background: #222; border: 1px solid #444; border-radius: 3px; padding: 2px 8px; cursor: pointer; }
+.tools-toggle:hover { color: #ccc; border-color: #666; }
+.tools-detail { display: none; margin-top: 4px; font-size: 11px; }
+.tools-detail.open { display: block; }
+.tool-entry { padding: 4px 8px; margin: 2px 0; background: #1a1a1a; border-radius: 3px; color: #aaa; }
+.tool-name { color: #81d4fa; font-weight: 600; }
+.tool-args { color: #888; }
+.tool-result { color: #a5d6a7; }
+
+.panel { background: #161616; border-left: 1px solid #333; padding: 16px; overflow-y: auto; display: flex; flex-direction: column; gap: 18px; }
+.panel h3 { font-size: 13px; color: #888; text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 8px; }
+.panel-section { padding-bottom: 16px; border-bottom: 1px solid #222; }
+.panel-section:last-child { border-bottom: none; }
+.panel label { display: block; font-size: 12px; color: #aaa; margin-bottom: 4px; }
+.panel label small { color: #666; }
+.toggle { display: flex; align-items: center; gap: 8px; cursor: pointer; font-size: 12px; }
+.toggle input { display: none; }
+.toggle .switch { width: 36px; height: 20px; background: #444; border-radius: 10px; position: relative; transition: background 0.2s; }
+.toggle .switch::after { content: ''; position: absolute; width: 16px; height: 16px; border-radius: 50%; background: #ccc; top: 2px; left: 2px; transition: transform 0.2s; }
+.toggle input:checked + .switch { background: #4caf50; }
+.toggle input:checked + .switch::after { transform: translateX(16px); background: #fff; }
+.slider-group { display: flex; align-items: center; gap: 8px; }
+.slider-group input[type=range] { flex: 1; accent-color: #4caf50; }
+.slider-group .effort-label { font-size: 11px; color: #aaa; min-width: 48px; text-align: center; }
+.stat-row { display: flex; justify-content: space-between; font-size: 12px; padding: 3px 0; color: #888; }
+.stat-row .stat-val { color: #ccc; font-variant-numeric: tabular-nums; }
+
+.footer { padding: 8px 20px; background: #1a1a1a; border-top: 1px solid #333; font-size: 12px; color: #666; flex-shrink: 0; display: flex; justify-content: space-between; align-items: center; }
 </style>
 </head>
 <body>
@@ -48,12 +78,51 @@ body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-
   <span class="status" id="status">disconnected</span>
 </div>
 
-<div class="chat" id="chat"></div>
+<div class="main">
+  <div class="chat" id="chat"></div>
+
+  <div class="panel" id="panel">
+    <div class="panel-section">
+      <h3>Reasoning</h3>
+      <div class="toggle" style="margin-bottom:12px">
+        <input type="checkbox" id="think-toggle" checked onchange="onThinkToggle()">
+        <label for="think-toggle" class="switch"></label>
+        <span>Enable thinking</span>
+      </div>
+      <label>Reasoning effort</label>
+      <div class="slider-group">
+        <input type="range" id="effort-slider" min="0" max="2" value="1" step="1" oninput="onEffortChange()">
+        <span class="effort-label" id="effort-label">medium</span>
+      </div>
+      <label style="margin-top:8px"><small>Higher = deeper reasoning, more latency/tokens.</small></label>
+    </div>
+
+    <div class="panel-section">
+      <h3>Display</h3>
+      <div class="toggle" style="margin-bottom:8px">
+        <input type="checkbox" id="show-thinking-toggle" onchange="onShowThinking()">
+        <label for="show-thinking-toggle" class="switch"></label>
+        <span>Show thinking in chat</span>
+      </div>
+      <div class="toggle">
+        <input type="checkbox" id="show-tools-toggle" checked onchange="onShowTools()">
+        <label for="show-tools-toggle" class="switch"></label>
+        <span>Show tool calls</span>
+      </div>
+    </div>
+
+    <div class="panel-section">
+      <h3>Latency Stats</h3>
+      <div class="stat-row"><span>Segment</span> <span class="stat-val" id="stat-segment">--</span></div>
+      <div class="stat-row"><span>Agent</span> <span class="stat-val" id="stat-agent">--</span></div>
+      <div class="stat-row"><span>Total</span> <span class="stat-val" id="stat-total">--</span></div>
+    </div>
+  </div>
+</div>
 
 <div class="footer">
-  <button class="toggle-btn" id="toggle-thinking" onclick="toggleThinking()">Show thinking</button>
-  <span id="session-info" style="margin-left:12px;"></span>
-  <span style="float:right;color:#444;font-size:11px;">v{{ BUILD }}</span>
+  <span id="session-info"></span>
+  <span style="color:#444;font-size:11px;">v{{ BUILD }}</span>
 </div>
 
 <script>
@@ -64,19 +133,77 @@ let audioContext = null;
 let analyser = null;
 let vuFrame = null;
 let sessionActive = false;
-let showThinking = false;
+let showThinkingUI = false;
+let showTools = true;
 let micPaused = false;
-let currentAudioCtx = null;
-let currentAudioSrc = null;
 let ttsCtx = null;
 let ttsNextTime = null;
+let segmentLatencies = [];
+let agentLatencies = [];
+
+const EFFORT_MAP = ['low', 'medium', 'high'];
 
 async function loadConfig() {
   const r = await fetch('/config');
   Object.assign(CONFIG, await r.json());
+  await loadAgentConfig();
 }
 
-function addTurn(speaker, text, isAgent, thinking) {
+async function loadAgentConfig() {
+  try {
+    const r = await fetch(CONFIG.agent_url + '/config');
+    const cfg = await r.json();
+    document.getElementById('think-toggle').checked = cfg.thinking_enabled;
+    document.getElementById('effort-slider').value = EFFORT_MAP.indexOf(cfg.reasoning_effort);
+    document.getElementById('effort-label').textContent = cfg.reasoning_effort;
+  } catch (_) {}
+}
+
+async function onThinkToggle() {
+  const enabled = document.getElementById('think-toggle').checked;
+  try {
+    await fetch(CONFIG.agent_url + '/config', {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({thinking_enabled: enabled})
+    });
+  } catch (_) {}
+}
+
+async function onEffortChange() {
+  const v = parseInt(document.getElementById('effort-slider').value);
+  const effort = EFFORT_MAP[v];
+  document.getElementById('effort-label').textContent = effort;
+  try {
+    await fetch(CONFIG.agent_url + '/config', {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({reasoning_effort: effort})
+    });
+  } catch (_) {}
+}
+
+function onShowThinking() {
+  showThinkingUI = document.getElementById('show-thinking-toggle').checked;
+  document.querySelectorAll('.thinking').forEach(el => el.classList.toggle('visible', showThinkingUI));
+}
+
+function onShowTools() {
+  showTools = document.getElementById('show-tools-toggle').checked;
+  document.querySelectorAll('.tools-wrap').forEach(el => el.style.display = showTools ? '' : 'none');
+}
+
+function avgStat(vals) {
+  if (!vals.length) return '--';
+  return Math.round(vals.reduce((a,b)=>a+b,0)/vals.length) + 'ms';
+}
+
+function updateStats() {
+  document.getElementById('stat-segment').textContent = avgStat(segmentLatencies);
+  document.getElementById('stat-agent').textContent = avgStat(agentLatencies);
+  const all = [...segmentLatencies, ...agentLatencies];
+  document.getElementById('stat-total').textContent = avgStat(all);
+}
+
+function addTurn(speaker, text, isAgent, thinking, toolCalls, latencyMs) {
   const chat = document.getElementById('chat');
   const div = document.createElement('div');
   div.className = 'turn ' + (isAgent ? 'agent' : 'user');
@@ -91,11 +218,47 @@ function addTurn(speaker, text, isAgent, thinking) {
   txt.textContent = text;
   div.appendChild(txt);
 
+  if (latencyMs != null) {
+    const lat = document.createElement('div');
+    lat.className = 'latency-badge';
+    lat.innerHTML = '<span>' + latencyMs + 'ms</span>';
+    div.appendChild(lat);
+  }
+
   if (isAgent && thinking) {
     const th = document.createElement('div');
-    th.className = 'thinking' + (showThinking ? ' visible' : '');
-    th.textContent = 'Thinking: ' + thinking;
+    th.className = 'thinking' + (showThinkingUI ? ' visible' : '');
+    th.textContent = thinking;
     div.appendChild(th);
+  }
+
+  if (isAgent && toolCalls && toolCalls.length > 0) {
+    const wrap = document.createElement('div');
+    wrap.className = 'tools-wrap';
+    wrap.style.display = showTools ? '' : 'none';
+
+    const btn = document.createElement('button');
+    btn.className = 'tools-toggle';
+    btn.textContent = toolCalls.length + ' tool' + (toolCalls.length > 1 ? 's' : '') + ' used';
+    wrap.appendChild(btn);
+
+    const detail = document.createElement('div');
+    detail.className = 'tools-detail';
+    toolCalls.forEach(tc => {
+      const entry = document.createElement('div');
+      entry.className = 'tool-entry';
+      const argsStr = typeof tc.arguments === 'string' ? tc.arguments : JSON.stringify(tc.arguments);
+      entry.innerHTML = '<span class="tool-name">' + tc.name + '</span><span class="tool-args">(' + argsStr + ')</span> → <span class="tool-result">' + tc.result + '</span>';
+      detail.appendChild(entry);
+    });
+    wrap.appendChild(detail);
+
+    btn.onclick = () => {
+      const open = detail.classList.toggle('open');
+      btn.textContent = (open ? '▾ ' : '▸ ') + toolCalls.length + ' tool' + (toolCalls.length > 1 ? 's' : '');
+    };
+
+    div.appendChild(wrap);
   }
 
   chat.appendChild(div);
@@ -112,14 +275,6 @@ function updateVU(value) {
   document.getElementById('vu-fill').style.width = Math.min(value * 100, 100) + '%';
 }
 
-function toggleThinking() {
-  showThinking = !showThinking;
-  const btn = document.getElementById('toggle-thinking');
-  btn.textContent = showThinking ? 'Hide thinking' : 'Show thinking';
-  btn.classList.toggle('active');
-  document.querySelectorAll('.thinking').forEach(el => el.classList.toggle('visible', showThinking));
-}
-
 async function startSession() {
   if (sessionActive) return;
 
@@ -134,7 +289,6 @@ async function startSession() {
     audioContext = new AudioContext({ sampleRate: 16000 });
     const source = audioContext.createMediaStreamSource(stream);
 
-    // VU meter
     analyser = audioContext.createAnalyser();
     analyser.fftSize = 256;
     source.connect(analyser);
@@ -149,7 +303,6 @@ async function startSession() {
     }
     updateVuMeter();
 
-    // WebSocket
     ws = new WebSocket(CONFIG.ws_url);
     ws.binaryType = 'arraybuffer';
 
@@ -159,7 +312,6 @@ async function startSession() {
       document.getElementById('btn-pause').disabled = false;
       document.getElementById('btn-stop').disabled = false;
 
-      // Start recording
       const scriptNode = audioContext.createScriptProcessor(4096, 1, 1);
       source.connect(scriptNode);
       scriptNode.connect(audioContext.destination);
@@ -186,9 +338,17 @@ async function startSession() {
         if (msg.type === 'tts_start') { handleTtsStart(msg.sample_rate || 24000); return; }
         if (msg.type === 'tts_end') { handleTtsEnd(); return; }
         if (msg.speaker_label !== undefined && msg.text !== undefined) {
-          addTurn(msg.speaker_label, msg.text, false);
+          if (msg.latency_ms != null) {
+            segmentLatencies.push(msg.latency_ms);
+            updateStats();
+          }
+          addTurn(msg.speaker_label, msg.text, false, null, null, msg.latency_ms);
         } else if (msg.text !== undefined) {
-          addTurn('Agent', msg.text, true, msg.thinking);
+          if (msg.latency_ms != null) {
+            agentLatencies.push(msg.latency_ms);
+            updateStats();
+          }
+          addTurn('Agent', msg.text, true, msg.thinking, msg.tool_calls, msg.latency_ms);
         }
       } else if (e.data instanceof ArrayBuffer) {
         handleTtsChunk(e.data);
@@ -239,7 +399,6 @@ function handleTtsChunk(buffer) {
 
 function handleTtsEnd() {
   ttsNextTime = null;
-  // ttsCtx stays alive — needed for stopCurrentAudio() on interrupt
 }
 
 function stopCurrentAudio() {
@@ -247,14 +406,9 @@ function stopCurrentAudio() {
     try { ttsCtx.close(); } catch (_) {}
     ttsCtx = null;
   }
-  try { if (currentAudioSrc) currentAudioSrc.stop(); } catch (_) {}
-  try { if (currentAudioCtx) currentAudioCtx.close(); } catch (_) {}
-  currentAudioSrc = null;
-  currentAudioCtx = null;
 }
 
 function pauseSession() {
-  if (!sessionActive) return;
   const btn = document.getElementById('btn-pause');
   micPaused = !micPaused;
   if (micPaused) {
@@ -269,10 +423,7 @@ function pauseSession() {
 }
 
 function stopSession() {
-  if (ws) {
-    ws.close();
-    ws = null;
-  }
+  if (ws) { ws.close(); ws = null; }
   stopCurrentAudio();
   cleanup();
   setStatus('disconnected');
