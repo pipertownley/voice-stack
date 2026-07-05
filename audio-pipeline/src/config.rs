@@ -93,8 +93,6 @@ pub struct TtsConfig {
 #[serde(default)]
 pub struct EmbeddingConfig {
     pub min_duration_ms: u64,
-    pub pool_min_size: usize,
-    pub pool_window_days: u32,
 }
 
 #[derive(Debug, Deserialize, Clone)]
@@ -203,8 +201,6 @@ impl Default for EmbeddingConfig {
     fn default() -> Self {
         Self {
             min_duration_ms: 1000,
-            pool_min_size: 3,
-            pool_window_days: 30,
         }
     }
 }
@@ -260,8 +256,6 @@ impl Settings {
         from_env(&mut self.tts.timeout_ms, "TTS_TIMEOUT_MS");
         from_env(&mut self.tts.voice, "TTS_VOICE");
         from_env(&mut self.embedding.min_duration_ms, "EMBEDDING_MIN_DURATION_MS");
-        from_env(&mut self.embedding.pool_min_size, "EMBEDDING_POOL_MIN_SIZE");
-        from_env(&mut self.embedding.pool_window_days, "EMBEDDING_POOL_WINDOW_DAYS");
         from_env(&mut self.session.ring_buffer_seconds, "SESSION_RING_BUFFER_SECONDS");
         from_env(&mut self.dev.use_mocks, "DEV_USE_MOCKS");
     }
