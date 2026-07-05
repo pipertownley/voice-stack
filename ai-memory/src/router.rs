@@ -21,6 +21,7 @@ pub fn new(state: AppState) -> Router {
         // -- new stable speaker API
         .route("/speakers", post(handler::store::upsert_speaker))
         .route("/speakers/user", post(handler::store::create_user_speaker))
+        .route("/speakers/{speaker_id}", get(handler::store::get_speaker))
         .route("/speakers/{speaker_id}/name", put(handler::store::set_speaker_name))
         .route("/speakers/{speaker_id}/embeddings", post(handler::store::insert_embedding))
         .route("/embeddings/search", post(handler::store::search_embeddings))

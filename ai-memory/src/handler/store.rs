@@ -271,6 +271,16 @@ pub async fn create_user_speaker(
     Ok(Json(serde_json::json!({"speaker_id": id})))
 }
 
+pub async fn get_speaker(
+    State(state): State<AppState>,
+    Path(speaker_id): Path<Uuid>,
+) -> AppResult<Json<crate::store::SpeakerInfo>> {
+    let speaker = state.storage.get_speaker(speaker_id).await
+        .map_err(crate::error::AppError::internal)?
+        .ok_or_else(|| crate::error::AppError::NotFound(format!("speaker {speaker_id}")))?;
+    Ok(Json(speaker))
+}
+
 #[derive(Deserialize)]
 pub struct SetSpeakerNameRequest {
     pub name: String,
