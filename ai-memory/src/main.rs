@@ -27,9 +27,9 @@ async fn main() -> anyhow::Result<()> {
     storage.initialize().await?;
 
     let purge_storage = storage.clone();
-    let purge_min: usize = std::env::var("EMBEDDING_PURGE_MIN_PER_SPEAKER")
+    let purge_min: usize = std::env::var("EMBEDDING_POOL_MIN_SIZE")
         .ok().and_then(|v| v.parse().ok()).unwrap_or(3);
-    let purge_days: u32 = std::env::var("EMBEDDING_PURGE_WINDOW_DAYS")
+    let purge_days: u32 = std::env::var("EMBEDDING_POOL_WINDOW_DAYS")
         .ok().and_then(|v| v.parse().ok()).unwrap_or(30);
     tokio::spawn(async move {
         loop {
