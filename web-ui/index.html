@@ -92,7 +92,7 @@ body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-
       <label>Reasoning effort</label>
       <div class="slider-group">
         <input type="range" id="effort-slider" min="0" max="1" value="0" step="1" oninput="onEffortChange()">
-        <span class="effort-label" id="effort-label">medium</span>
+        <span class="effort-label" id="effort-label">high</span>
       </div>
       <label style="margin-top:8px"><small>Higher = deeper reasoning, more latency/tokens.</small></label>
     </div>
@@ -205,6 +205,12 @@ function avgStat(vals) {
 }
 
 function updateStats() {
+  if (asrLatencies.length > 100) asrLatencies.shift();
+  if (spkIdLatencies.length > 100) spkIdLatencies.shift();
+  if (spkMatchLatencies.length > 100) spkMatchLatencies.shift();
+  if (agentLatencies.length > 100) agentLatencies.shift();
+  if (ttsFirstLatencies.length > 100) ttsFirstLatencies.shift();
+  if (totalLatencies.length > 100) totalLatencies.shift();
   document.getElementById('stat-asr').textContent = avgStat(asrLatencies);
   document.getElementById('stat-spk-id').textContent = avgStat(spkIdLatencies);
   document.getElementById('stat-spk-match').textContent = avgStat(spkMatchLatencies);
@@ -435,10 +441,12 @@ function pauseSession() {
     btn.className = 'btn btn-resume';
     btn.textContent = 'Resume';
     setStatus('paused');
+    if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({type:'pause'}));
   } else {
     btn.className = 'btn btn-pause';
     btn.textContent = 'Pause';
     setStatus('connected', 'connected');
+    if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({type:'resume'}));
   }
 }
 

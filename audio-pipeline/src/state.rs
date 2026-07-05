@@ -20,12 +20,12 @@ impl AppState {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         settings: Settings,
+        http_client: reqwest::Client,
         whisper: Arc<dyn WhisperClient>,
         speaker_id: Arc<dyn SpeakerIdClient>,
         speaker_matcher: Arc<dyn SpeakerMatcher>,
         upstream: Arc<dyn UpstreamSender>,
     ) -> Self {
-        let http_client = reqwest::Client::new();
         Self {
             settings,
             http_client,

@@ -8,6 +8,7 @@ use crate::config::TtsConfig;
 
 pub mod resample;
 
+#[derive(Clone)]
 pub struct TtsClient {
     client: reqwest::Client,
     config: TtsConfig,

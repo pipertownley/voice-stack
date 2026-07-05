@@ -17,19 +17,7 @@ model: SpeakerEmbeddingCNN | None = None
 
 
 def load_model(path: str) -> SpeakerEmbeddingCNN:
-    state = torch.load(path, map_location="cpu", weights_only=True)
-    if "model" in state:
-        state = state["model"]
-
-    embed_dim = list(state.values())[0].shape[0] if list(state.values())[0].dim() > 1 else 128
-    for k, v in state.items():
-        if "embedding_layer.weight" in k:
-            embed_dim = v.shape[0]
-            break
-
-    m = SpeakerEmbeddingCNN(embedding_dim=embed_dim).eval()
-    m.load_state_dict(state, strict=False)
-    return m
+    return SpeakerEmbeddingCNN.from_pretrained(path)
 
 
 @asynccontextmanager

@@ -5,6 +5,7 @@ Usage:
 """
 
 import asyncio
+import json
 import struct
 import sys
 import wave
@@ -52,6 +53,25 @@ async def main():
     async with websockets.connect(AUDIO_PIPELINE_WS) as ws:
         await ws.send(pcm)
         await asyncio.sleep(sleep_secs)
+
+        transcripts = []
+        while True:
+            try:
+                msg = await asyncio.wait_for(ws.recv(), timeout=3.0)
+                if isinstance(msg, str):
+                    data = json.loads(msg)
+                    if data.get("type"):  # skip control messages
+                        continue
+                    if data.get("speaker_label") and data.get("text"):
+                        transcripts.append(data["text"])
+                        print(f"transcript: {data['speaker_label']}: {data['text']}")
+            except asyncio.TimeoutError:
+                break
+
+        if transcripts:
+            print(f"OK: received {len(transcripts)} transcripts")
+        else:
+            print("WARN: no transcripts received")
     print("done")
 
 

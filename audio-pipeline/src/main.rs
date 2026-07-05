@@ -21,11 +21,13 @@ async fn main() -> anyhow::Result<()> {
 
     let _telemetry_guard = telemetry::init(&settings.log.level, settings.log.directory.as_deref())?;
 
+    let http = reqwest::Client::new();
+
     let whisper: Arc<dyn audio_pipeline::whisper::WhisperClient> = if settings.dev.use_mocks {
         Arc::new(MockWhisperClient::new("hello from mock whisper"))
     } else {
         Arc::new(OpenAiWhisperClient::new(
-            reqwest::Client::new(),
+            http.clone(),
             settings.whisper.clone(),
         ))
     };
@@ -35,7 +37,7 @@ async fn main() -> anyhow::Result<()> {
         Arc::new(MockSpeakerIdClient::new(vec![0.1; 128]))
     } else {
         Arc::new(HttpSpeakerIdClient::new(
-            reqwest::Client::new(),
+            http.clone(),
             settings.speaker_id.clone(),
         ))
     };
@@ -44,7 +46,7 @@ async fn main() -> anyhow::Result<()> {
         Arc::new(MockUpstreamSender::new())
     } else {
         Arc::new(HttpUpstreamSender::new(
-            reqwest::Client::new(),
+            http.clone(),
             settings.upstream.clone(),
         ))
     };
@@ -54,7 +56,7 @@ async fn main() -> anyhow::Result<()> {
         Arc::new(MockSpeakerMatcher::new())
     } else {
         let ai_memory = AiMemoryClient::new(
-            reqwest::Client::new(),
+            http.clone(),
             settings.ai_memory.clone(),
         );
         Arc::new(AiMemorySpeakerMatcher::new(
@@ -65,6 +67,7 @@ async fn main() -> anyhow::Result<()> {
 
     let state = AppState::new(
         settings.clone(),
+        http,
         whisper,
         speaker_id,
         speaker_matcher,

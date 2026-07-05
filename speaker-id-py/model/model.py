@@ -70,18 +70,21 @@ class SpeakerEmbeddingCNN(nn.Module):
 
     @classmethod
     def from_pretrained(cls, path: str | None = None):
-        model = cls()
         if path is None:
             path = os.path.join(os.path.dirname(__file__), "speakerCNN.plt")
-        model.load_state_dict(
-            torch.load(
-                path,
-                weights_only=True,
-                map_location=torch.device("cpu"),
-            ),
-            strict=False,
-        )
-        return model.eval()
+        state = torch.load(path, map_location="cpu", weights_only=True)
+        if "model" in state:
+            state = state["model"]
+
+        embed_dim = list(state.values())[0].shape[0] if list(state.values())[0].dim() > 1 else 128
+        for k, v in state.items():
+            if "embedding_layer.weight" in k:
+                embed_dim = v.shape[0]
+                break
+
+        model = cls(embedding_dim=embed_dim).eval()
+        model.load_state_dict(state, strict=False)
+        return model
 
     def forward_embedding(self, x: torch.Tensor) -> torch.Tensor:
         return F.normalize(self(x), p=2, dim=1)

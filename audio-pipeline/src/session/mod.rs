@@ -175,13 +175,20 @@ pub async fn segment_processor(
         let seg_start_epoch_ms = chrono::Utc::now().timestamp_millis();
         let seg_start = std::time::Instant::now();
 
-        let asr_start = std::time::Instant::now();
         let (whisper_result, speaker_result) = tokio::join!(
-            whisper.transcribe(&padded, sample_rate),
-            speaker_id.embed(&seg.audio),
+            async {
+                let t = std::time::Instant::now();
+                let r = whisper.transcribe(&padded, sample_rate).await;
+                (r, t.elapsed())
+            },
+            async {
+                let t = std::time::Instant::now();
+                let r = speaker_id.embed(&seg.audio).await;
+                (r, t.elapsed())
+            },
         );
-        let asr_ms = asr_start.elapsed().as_millis() as u64;
-        let speaker_id_ms = asr_ms; // parallel, same wall clock
+        let (whisper_result, asr_ms) = (whisper_result.0, whisper_result.1.as_millis() as u64);
+        let (speaker_result, speaker_id_ms) = (speaker_result.0, speaker_result.1.as_millis() as u64);
 
         let transcript = match whisper_result {
             Ok(t) => t,

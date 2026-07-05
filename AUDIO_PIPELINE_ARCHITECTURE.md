@@ -1,6 +1,6 @@
 # Audio Pipeline — Full Architecture & Interrupt Flow Analysis
 
-> Generated 2026-06-27
+> Generated 2026-06-27. Last updated 2026-07-05.
 
 ## System Overview
 
@@ -332,13 +332,13 @@ interrupt ──> ttsStream.ctx.close()  (async, stops all audio)
 | Variable | Type | Role |
 |---|---|---|
 | `ws` | WebSocket | Connection to audio-pipeline |
-| `ttsStream` | `{ ctx: AudioContext, nextTime: number } \| null` | TTS playback queue |
+| `ttsCtx` | AudioContext \| null | TTS playback context |
+| `ttsNextTime` | number | TTS scheduling clock |
 | `audioContext` | AudioContext (16kHz) | Mic input pipeline |
 | `mediaRecorder` | `{ stream, scriptNode, source }` | Mic capture artifacts |
 | `analyser` | AnalyserNode | VU meter |
 | `sessionActive` | boolean | Guard flag |
 | `micPaused` | boolean | Pause mic transmission |
-| `currentAudioCtx/Src` | (legacy) | Unused fallback playback paths |
 
 ## VAD State Machine (Silero)
 
@@ -390,13 +390,12 @@ Speech is lost when:
 | VAD sample_rate | 16000 | 16000 |
 | Whisper timeout_ms | 30000 | 30000 |
 | Speaker ID timeout_ms | 10000 | 10000 |
-| Speaker match_threshold | 0.5 | **0.65** |
+| Speaker match_threshold | 0.5 | **0.4** |
 | Upstream timeout_ms | 10000 | 10000 |
 | TTS timeout_ms | 60000 | 60000 |
-| TTS voice | casual_female | **es_female** |
-| TTS language | English | English |
+| TTS voice | casual_female | **aiden** |
 | Ring buffer seconds | 30 | 30 |
-| Agent session timeout | 60s | 60s |
+| Agent session timeout | 60s | **1800 (30 min)** |
 
 ## Interrupt Bug Analysis — Critical Path
 

@@ -1,39 +1,66 @@
-"""Stream synthetic audio to audio-pipeline and verify agent receives SegmentResult."""
-
 import asyncio
-import math
+import json
 import struct
+import sys
+import wave
+
 import websockets
 
-
+AUDIO_PIPELINE_WS = "ws://localhost:3002/ws"
 SAMPLE_RATE = 16000
 
 
-def sine_wave_pcm(freq: float, duration_secs: float) -> bytes:
-    num_samples = int(duration_secs * SAMPLE_RATE)
-    samples = []
-    for i in range(num_samples):
-        t = i / SAMPLE_RATE
-        sample = int(math.sin(2 * math.pi * freq * t) * 10000)
-        samples.append(sample)
-    return b"".join(struct.pack("<h", s) for s in samples)
-
-
-def silence_pcm(duration_secs: float) -> bytes:
-    return b"\x00" * int(duration_secs * SAMPLE_RATE * 2)
+def wav_to_pcm16(path: str) -> bytes:
+    with wave.open(path, "rb") as w:
+        nchannels = w.getnchannels()
+        sampwidth = w.getsampwidth()
+        framerate = w.getframerate()
+        nframes = w.getnframes()
+        raw = w.readframes(nframes)
+    if framerate != 16000:
+        raise ValueError(f"expected 16kHz, got {framerate}")
+    if nchannels != 1:
+        raise ValueError(f"expected mono, got {nchannels}")
+    if sampwidth == 2:
+        return raw
+    if sampwidth == 1:
+        return b"".join(struct.pack("<h", (b - 128) << 8) for b in raw)
+    raise ValueError(f"unsupported sample width: {sampwidth}")
 
 
 async def main():
-    audio = b""
-    audio += silence_pcm(0.2)
-    audio += sine_wave_pcm(440.0, 1.0)
-    audio += silence_pcm(0.5)
+    if len(sys.argv) < 2:
+        print(f"usage: {sys.argv[0]} <wav-file> [sleep_secs]")
+        sys.exit(1)
 
-    uri = "ws://localhost:3002/ws"
-    async with websockets.connect(uri) as ws:
-        await ws.send(audio)
-        await asyncio.sleep(2)
-    print("audio sent")
+    wav_path = sys.argv[1]
+    sleep_secs = float(sys.argv[2]) if len(sys.argv) > 2 else 5.0
+    pcm = wav_to_pcm16(wav_path)
+    print(f"streaming {wav_path}: {len(pcm)} bytes PCM16 @ 16kHz (sleeping {sleep_secs}s)")
+
+    async with websockets.connect(AUDIO_PIPELINE_WS) as ws:
+        await ws.send(pcm)
+        await asyncio.sleep(sleep_secs)
+
+        transcripts = []
+        while True:
+            try:
+                msg = await asyncio.wait_for(ws.recv(), timeout=3.0)
+                if isinstance(msg, str):
+                    data = json.loads(msg)
+                    if data.get("type"):
+                        continue
+                    if data.get("speaker_label") and data.get("text"):
+                        transcripts.append(data["text"])
+                        print(f"transcript: {data['speaker_label']}: {data['text']}")
+            except asyncio.TimeoutError:
+                break
+
+        if transcripts:
+            print(f"OK: received {len(transcripts)} transcripts")
+        else:
+            print("WARN: no transcripts received")
+    print("done")
 
 
 if __name__ == "__main__":

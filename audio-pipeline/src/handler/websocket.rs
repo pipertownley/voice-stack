@@ -18,66 +18,46 @@ use crate::vad::silero::SileroVad;
 
 async fn stream_tts(
     text: String,
-    url: String,
-    voice: String,
-    timeout_ms: u64,
-    http: reqwest::Client,
+    tts_client: crate::tts::TtsClient,
     tts_tx: mpsc::UnboundedSender<Vec<u8>>,
     event_tx: broadcast::Sender<PipelineEvent>,
 ) {
+    use futures::StreamExt;
     let tts_start = std::time::Instant::now();
-    let body = json!({
-        "input": text,
-        "voice": voice,
-        "response_format": "pcm",
-        "stream": true,
-    });
-    match http
-        .post(format!("{}/v1/audio/speech", url))
-        .json(&body)
-        .timeout(std::time::Duration::from_millis(timeout_ms))
-        .send()
-        .await
-    {
-        Ok(mut resp) => {
-            let status = resp.status();
-            if !status.is_success() {
-                let body = resp.text().await.unwrap_or_default();
-                error!(%status, %body, "tts returned error");
-            } else {
-                let mut leftover: Option<u8> = None;
-                let mut first = true;
-                loop {
-                    match resp.chunk().await {
-                        Ok(Some(chunk)) => {
-                            let mut aligned = Vec::with_capacity(chunk.len() + 1);
-                            if let Some(lo) = leftover.take() {
-                                aligned.push(lo);
-                                aligned.extend_from_slice(&chunk);
-                            } else {
-                                aligned.extend_from_slice(&chunk);
-                            }
-                            if aligned.len() % 2 != 0 {
-                                leftover = Some(aligned.pop().unwrap());
-                            }
-                            if !aligned.is_empty() {
-                                if first {
-                                    first = false;
-                                    let _ = event_tx.send(PipelineEvent::TtsFirstChunk {
-                                        elapsed_ms: tts_start.elapsed().as_millis() as u64,
-                                    });
-                                }
-                                if tts_tx.send(aligned).is_err() {
-                                    break;
-                                }
-                            }
+    match tts_client.synthesize(&text).await {
+        Ok(mut stream) => {
+            let mut leftover: Option<u8> = None;
+            let mut first = true;
+            loop {
+                match stream.next().await {
+                    Some(Ok(chunk)) => {
+                        let mut aligned = Vec::with_capacity(chunk.len() + 1);
+                        if let Some(lo) = leftover.take() {
+                            aligned.push(lo);
+                            aligned.extend_from_slice(&chunk);
+                        } else {
+                            aligned.extend_from_slice(&chunk);
                         }
-                        Ok(None) => break,
-                        Err(e) => {
-                            error!(error = %e, "tts chunk read failed");
-                            break;
+                        if aligned.len() % 2 != 0 {
+                            leftover = Some(aligned.pop().unwrap());
+                        }
+                        if !aligned.is_empty() {
+                            if first {
+                                first = false;
+                                let _ = event_tx.send(PipelineEvent::TtsFirstChunk {
+                                    elapsed_ms: tts_start.elapsed().as_millis() as u64,
+                                });
+                            }
+                            if tts_tx.send(aligned).is_err() {
+                                break;
+                            }
                         }
                     }
+                    Some(Err(e)) => {
+                        error!(error = %e, "tts chunk read failed");
+                        break;
+                    }
+                    None => break,
                 }
             }
         }
@@ -157,10 +137,10 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
     let mut event_rx = event_tx.subscribe();
     let (mut ws_sender, mut ws_receiver) = socket.split();
 
-    let tts_url = state.settings.tts.url.clone();
-    let tts_voice = state.settings.tts.voice.clone();
-    let tts_timeout_ms = state.settings.tts.timeout_ms;
-    let tts_http = state.http_client.clone();
+    let tts_client = crate::tts::TtsClient::new(
+        state.http_client.clone(),
+        state.settings.tts.clone(),
+    );
 
     let mut tts_handle: Option<tokio::task::JoinHandle<()>> = None;
 
@@ -211,12 +191,9 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                         _tts_tx = new_tts_tx.clone();
                         tts_rx = new_tts_rx;
                         let ev_tx = event_tx.clone();
-                        let url = tts_url.clone();
-                        let voice = tts_voice.clone();
-                        let http = tts_http.clone();
+                        let client = tts_client.clone();
                         tts_handle = Some(tokio::spawn(async move {
-                            stream_tts(text, url, voice, tts_timeout_ms, http, new_tts_tx, ev_tx)
-                                .await;
+                            stream_tts(text, client, new_tts_tx, ev_tx).await;
                         }));
                     }
                 }
