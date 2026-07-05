@@ -91,7 +91,7 @@ body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-
       </div>
       <label>Reasoning effort</label>
       <div class="slider-group">
-        <input type="range" id="effort-slider" min="0" max="2" value="1" step="1" oninput="onEffortChange()">
+        <input type="range" id="effort-slider" min="0" max="1" value="0" step="1" oninput="onEffortChange()">
         <span class="effort-label" id="effort-label">medium</span>
       </div>
       <label style="margin-top:8px"><small>Higher = deeper reasoning, more latency/tokens.</small></label>
@@ -141,7 +141,8 @@ let ttsNextTime = null;
 let segmentLatencies = [];
 let agentLatencies = [];
 
-const EFFORT_MAP = ['low', 'medium', 'high'];
+const EFFORT_MAP = ['high', 'max'];
+const EFFORT_DEFAULT = 'high';
 
 async function loadConfig() {
   const r = await fetch('/config');

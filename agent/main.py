@@ -30,7 +30,7 @@ if PROMPT_FILE:
 client = AsyncOpenAI(base_url=LLM_URL, api_key=LLM_API_KEY) if LLM_URL and LLM_API_KEY != "none" else None
 
 thinking_enabled = os.environ.get("THINKING_ENABLED", "true").lower() == "true"
-reasoning_effort = os.environ.get("REASONING_EFFORT", "medium")
+reasoning_effort = os.environ.get("REASONING_EFFORT", "high")
 
 app = FastAPI(title="agent")
 
@@ -310,11 +310,11 @@ def today_str() -> str:
     return datetime.now().strftime("%Y-%m-%d")
 
 
-def build_prompt(payload: SegmentPayload, speaker_context: str, previous: str = "") -> list[dict]:
+def build_prompt(payload: SegmentPayload, facts: str, previous: str = "") -> list[dict]:
     history = conversations.get(payload.session_id, [])
 
     system_content = SYSTEM_PROMPT.format(
-        context=speaker_context,
+        context=facts,
         date=today_str(),
     )
     if previous:
@@ -325,10 +325,17 @@ def build_prompt(payload: SegmentPayload, speaker_context: str, previous: str = 
     ]
 
     for turn in history:
-        role = "assistant" if turn.get("role") == "agent" else "user"
-        messages.append({"role": role, "content": turn["text"]})
+        if turn.get("role") == "agent":
+            assistant_msg: dict[str, Any] = {"role": "assistant", "content": turn["text"]}
+            if turn.get("reasoning"):
+                assistant_msg["reasoning_content"] = turn["reasoning"]
+            messages.append(assistant_msg)
+        else:
+            speaker = turn.get("speaker", "Unknown")
+            messages.append({"role": "user", "content": f"[{speaker}]: {turn['text']}"})
 
-    messages.append({"role": "user", "content": payload.transcript.get("text", "")})
+    current_speaker = payload.speaker_label or "Unknown"
+    messages.append({"role": "user", "content": f"[{current_speaker}]: {payload.transcript.get('text', '')}"})
     return messages
 
 
@@ -348,6 +355,8 @@ async def run_llm(messages: list[dict], speaker_id: str | None = None) -> tuple[
     if thinking_enabled:
         kwargs["reasoning_effort"] = reasoning_effort
         kwargs["extra_body"] = {"thinking": {"type": "enabled"}}
+    else:
+        kwargs["extra_body"] = {"thinking": {"type": "disabled"}}
 
     try:
         resp = await client.chat.completions.create(**kwargs)
@@ -374,7 +383,7 @@ async def run_llm(messages: list[dict], speaker_id: str | None = None) -> tuple[
 
         messages.append(msg)
 
-        thinking = getattr(msg, "reasoning_content", None) or None
+        thinking = (getattr(msg, "reasoning_content", None) or None) if thinking_enabled else None
         text = msg.content or ""
         return (text.strip(), thinking, tool_calls_log if tool_calls_log else None)
     except Exception as e:
@@ -428,24 +437,22 @@ async def receive_segment(payload: SegmentPayload):
     speaker_id = payload.speaker_id or None
 
     if is_first:
-        label = payload.speaker_label or "Unknown User"
         previous = await load_conversation(payload.speaker_id)
-        context = f"Current speaker: {label}\n"
+        facts_context = ""
         facts = await recall_my_facts(payload.speaker_id)
         if facts:
             fact_lines = "\n".join(f"  {f['key']}: {f['value']}" for f in facts)
-            context += f"Known about this speaker:\n{fact_lines}\n"
-        context += f"Speaker ID: {payload.speaker_id}"
+            facts_context = f"Known about speaker {payload.speaker_id}:\n{fact_lines}\n"
     else:
-        context = f"Current speaker: {payload.speaker_label or payload.speaker_id}"
         previous = ""
+        facts_context = ""
 
     if not client:
         response_text = payload.transcript.get("text", "")
         thinking = None
         tool_calls = None
     else:
-        messages = build_prompt(payload, context, previous)
+        messages = build_prompt(payload, facts_context, previous)
         response_text, thinking, tool_calls = await run_llm(messages, speaker_id=speaker_id)
 
     conversations[payload.session_id].append({
@@ -457,6 +464,7 @@ async def receive_segment(payload: SegmentPayload):
     conversations[payload.session_id].append({
         "role": "agent",
         "text": response_text,
+        "reasoning": thinking,
     })
 
     schedule_idle_cleanup(payload.session_id)

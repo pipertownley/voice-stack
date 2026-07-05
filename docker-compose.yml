@@ -67,7 +67,7 @@ services:
       AGENT_SESSION_TIMEOUT_SECS: "1800"
       AGENT_PROMPT_FILE: /app/prompt.txt
       THINKING_ENABLED: "true"
-      REASONING_EFFORT: medium
+      REASONING_EFFORT: high
     volumes:
       - ./agent/prompt.txt:/app/prompt.txt:ro
     ports:
