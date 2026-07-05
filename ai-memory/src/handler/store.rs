@@ -90,37 +90,53 @@ pub async fn set_speaker_name(
 }
 
 #[derive(Deserialize)]
-pub struct UpsertFactRequest {
+pub struct UpsertMemoryRequest {
     pub key: String,
-    pub value: String,
+    pub content: serde_json::Value,
+    #[serde(default = "default_category")]
+    pub category: String,
 }
 
-pub async fn upsert_speaker_fact(
+fn default_category() -> String { "general".into() }
+
+pub async fn upsert_memory(
     State(state): State<AppState>,
     Path(speaker_id): Path<Uuid>,
-    Json(req): Json<UpsertFactRequest>,
+    Json(req): Json<UpsertMemoryRequest>,
 ) -> AppResult<Json<()>> {
-    state.storage.upsert_fact(speaker_id, &req.key, &req.value).await
+    state.storage.upsert_memory(speaker_id, &req.key, req.content, &req.category).await
         .map_err(crate::error::AppError::internal)?;
     Ok(Json(()))
 }
 
-pub async fn get_speaker_fact(
+pub async fn get_memory(
     State(state): State<AppState>,
     Path((speaker_id, key)): Path<(Uuid, String)>,
-) -> AppResult<Json<serde_json::Value>> {
-    let value = state.storage.get_fact(speaker_id, &key).await
-        .map_err(crate::error::AppError::internal)?;
-    Ok(Json(serde_json::json!({"value": value})))
+) -> AppResult<Json<crate::store::SpeakerMemory>> {
+    let memory = state.storage.get_memory(speaker_id, &key).await
+        .map_err(crate::error::AppError::internal)?
+        .ok_or_else(|| crate::error::AppError::NotFound(format!("memory {key}")))?;
+    Ok(Json(memory))
 }
 
-pub async fn list_speaker_facts(
+#[derive(Deserialize)]
+pub struct ListMemoriesQuery {
+    #[serde(default)]
+    pub category: Option<String>,
+}
+
+pub async fn list_memories(
     State(state): State<AppState>,
     Path(speaker_id): Path<Uuid>,
-) -> AppResult<Json<Vec<crate::store::SpeakerFact>>> {
-    let facts = state.storage.list_facts(speaker_id).await
-        .map_err(crate::error::AppError::internal)?;
-    Ok(Json(facts))
+    Query(params): Query<ListMemoriesQuery>,
+) -> AppResult<Json<Vec<crate::store::SpeakerMemory>>> {
+    let memories = if let Some(cat) = &params.category {
+        state.storage.list_memories_by_category(speaker_id, cat).await
+    } else {
+        state.storage.list_memories(speaker_id).await
+    }
+    .map_err(crate::error::AppError::internal)?;
+    Ok(Json(memories))
 }
 
 #[derive(Deserialize)]

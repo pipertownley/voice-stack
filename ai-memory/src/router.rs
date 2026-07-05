@@ -14,9 +14,9 @@ pub fn new(state: AppState) -> Router {
         .route("/speakers/{speaker_id}/name", put(handler::store::set_speaker_name))
         .route("/speakers/{speaker_id}/embeddings", post(handler::store::insert_embedding))
         .route("/embeddings/search", post(handler::store::search_embeddings))
-        .route("/speakers/{speaker_id}/facts", post(handler::store::upsert_speaker_fact))
-        .route("/speakers/{speaker_id}/facts/{key}", get(handler::store::get_speaker_fact))
-        .route("/speakers/{speaker_id}/facts", get(handler::store::list_speaker_facts))
+        .route("/speakers/{speaker_id}/memories", post(handler::store::upsert_memory))
+        .route("/speakers/{speaker_id}/memories/{key}", get(handler::store::get_memory))
+        .route("/speakers/{speaker_id}/memories", get(handler::store::list_memories))
         .route("/speakers/{speaker_id}/turns", post(handler::store::save_conversation_turns))
         .route("/speakers/{speaker_id}/turns", get(handler::store::load_conversation_turns))
         .layer(

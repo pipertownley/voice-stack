@@ -1,3 +1,5 @@
+use serde_json::Value;
+
 use async_trait::async_trait;
 use pgvector::Vector;
 use serde::{Deserialize, Serialize};
@@ -23,9 +25,10 @@ pub struct SpeakerInfo {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SpeakerFact {
+pub struct SpeakerMemory {
     pub key: String,
-    pub value: String,
+    pub content: Value,
+    pub category: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -62,9 +65,10 @@ pub trait StorageBackend: Send + Sync {
     async fn insert_embedding(&self, speaker_id: Uuid, embedding: &[f32]) -> Result<()>;
     async fn search_embeddings(&self, embedding: &[f32], limit: i64, max_distance: Option<f64>) -> Result<Vec<VoiceEmbeddingSearch>>;
     async fn purge_old_embeddings(&self, min_per_speaker: usize, window_days: u32) -> Result<usize>;
-    async fn upsert_fact(&self, speaker_id: Uuid, key: &str, value: &str) -> Result<()>;
-    async fn get_fact(&self, speaker_id: Uuid, key: &str) -> Result<Option<String>>;
-    async fn list_facts(&self, speaker_id: Uuid) -> Result<Vec<SpeakerFact>>;
+    async fn upsert_memory(&self, speaker_id: Uuid, key: &str, content: Value, category: &str) -> Result<()>;
+    async fn get_memory(&self, speaker_id: Uuid, key: &str) -> Result<Option<SpeakerMemory>>;
+    async fn list_memories(&self, speaker_id: Uuid) -> Result<Vec<SpeakerMemory>>;
+    async fn list_memories_by_category(&self, speaker_id: Uuid, category: &str) -> Result<Vec<SpeakerMemory>>;
     // -- conversation turns
     async fn save_conversation_turns(&self, speaker_id: Uuid, session_id: &str, turns: &[ConversationTurn]) -> Result<()>;
     async fn load_conversation_turns(&self, speaker_id: Uuid, limit: i64) -> Result<Vec<ConversationTurn>>;
@@ -78,6 +82,48 @@ pub struct PostgresStorage {
 impl PostgresStorage {
     pub fn new(pool: PgPool) -> Self {
         Self { pool }
+    }
+
+    async fn migrate_facts_to_memories(&self) -> Result<()> {
+        let table_exists = sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM information_schema.tables WHERE table_name = 'speaker_facts')",
+        )
+        .fetch_one(&self.pool)
+        .await?;
+
+        if !table_exists {
+            return Ok(());
+        }
+
+        let row_count = sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(*) FROM speaker_facts",
+        )
+        .fetch_one(&self.pool)
+        .await?;
+
+        if row_count == 0 {
+            return Ok(());
+        }
+
+        tracing::info!("migrating {row_count} speaker_facts to speaker_memories");
+
+        sqlx::query(
+            r"
+            INSERT INTO speaker_memories (speaker_id, key, content, category)
+            SELECT speaker_id, key, to_jsonb(value), 'general'
+            FROM speaker_facts
+            ON CONFLICT (speaker_id, key) DO NOTHING
+            ",
+        )
+        .execute(&self.pool)
+        .await?;
+
+        sqlx::query("DROP TABLE IF EXISTS speaker_facts")
+            .execute(&self.pool)
+            .await?;
+
+        tracing::info!("migrated speaker_facts, dropped old table");
+        Ok(())
     }
 }
 
@@ -142,14 +188,15 @@ impl From<EmbeddingSearchRow> for VoiceEmbeddingSearch {
 }
 
 #[derive(sqlx::FromRow)]
-struct FactRow {
+struct MemoryRow {
     key: String,
-    value: String,
+    content: Value,
+    category: String,
 }
 
-impl From<FactRow> for SpeakerFact {
-    fn from(r: FactRow) -> Self {
-        Self { key: r.key, value: r.value }
+impl From<MemoryRow> for SpeakerMemory {
+    fn from(r: MemoryRow) -> Self {
+        Self { key: r.key, content: r.content, category: r.category }
     }
 }
 
@@ -198,11 +245,12 @@ impl StorageBackend for PostgresStorage {
 
         sqlx::query(
             r"
-            CREATE TABLE IF NOT EXISTS speaker_facts (
+            CREATE TABLE IF NOT EXISTS speaker_memories (
                 id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
                 speaker_id UUID NOT NULL REFERENCES speakers(id) ON DELETE CASCADE,
                 key TEXT NOT NULL,
-                value TEXT NOT NULL,
+                content JSONB NOT NULL DEFAULT '{}'::jsonb,
+                category TEXT NOT NULL DEFAULT 'general',
                 created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
                 UNIQUE (speaker_id, key)
             )
@@ -210,6 +258,8 @@ impl StorageBackend for PostgresStorage {
         )
         .execute(&self.pool)
         .await?;
+
+        self.migrate_facts_to_memories().await?;
 
         sqlx::query(
             r"
@@ -347,35 +397,47 @@ impl StorageBackend for PostgresStorage {
         Ok(result.rows_affected() as usize)
     }
 
-    async fn upsert_fact(&self, speaker_id: Uuid, key: &str, value: &str) -> Result<()> {
+    async fn upsert_memory(&self, speaker_id: Uuid, key: &str, content: Value, category: &str) -> Result<()> {
         sqlx::query(
-            "INSERT INTO speaker_facts (speaker_id, key, value) VALUES ($1, $2, $3)
-             ON CONFLICT (speaker_id, key) DO UPDATE SET value = EXCLUDED.value",
+            "INSERT INTO speaker_memories (speaker_id, key, content, category) VALUES ($1, $2, $3, $4)
+             ON CONFLICT (speaker_id, key) DO UPDATE SET content = EXCLUDED.content, category = EXCLUDED.category",
         )
         .bind(speaker_id)
         .bind(key)
-        .bind(value)
+        .bind(&content)
+        .bind(category)
         .execute(&self.pool)
         .await?;
         Ok(())
     }
 
-    async fn get_fact(&self, speaker_id: Uuid, key: &str) -> Result<Option<String>> {
-        let row = sqlx::query_scalar::<_, String>(
-            "SELECT value FROM speaker_facts WHERE speaker_id = $1 AND key = $2",
+    async fn get_memory(&self, speaker_id: Uuid, key: &str) -> Result<Option<SpeakerMemory>> {
+        let row = sqlx::query_as::<_, MemoryRow>(
+            "SELECT key, content, category FROM speaker_memories WHERE speaker_id = $1 AND key = $2",
         )
         .bind(speaker_id)
         .bind(key)
         .fetch_optional(&self.pool)
         .await?;
-        Ok(row)
+        Ok(row.map(Into::into))
     }
 
-    async fn list_facts(&self, speaker_id: Uuid) -> Result<Vec<SpeakerFact>> {
-        let rows = sqlx::query_as::<_, FactRow>(
-            "SELECT key, value FROM speaker_facts WHERE speaker_id = $1 ORDER BY key",
+    async fn list_memories(&self, speaker_id: Uuid) -> Result<Vec<SpeakerMemory>> {
+        let rows = sqlx::query_as::<_, MemoryRow>(
+            "SELECT key, content, category FROM speaker_memories WHERE speaker_id = $1 ORDER BY key",
         )
         .bind(speaker_id)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.into_iter().map(Into::into).collect())
+    }
+
+    async fn list_memories_by_category(&self, speaker_id: Uuid, category: &str) -> Result<Vec<SpeakerMemory>> {
+        let rows = sqlx::query_as::<_, MemoryRow>(
+            "SELECT key, content, category FROM speaker_memories WHERE speaker_id = $1 AND category = $2 ORDER BY key",
+        )
+        .bind(speaker_id)
+        .bind(category)
         .fetch_all(&self.pool)
         .await?;
         Ok(rows.into_iter().map(Into::into).collect())

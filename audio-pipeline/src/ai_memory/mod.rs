@@ -174,17 +174,18 @@ impl AiMemoryClient {
     }
 
     /// Store a fact about a speaker.
-    pub async fn upsert_fact(
+    pub async fn upsert_memory(
         &self,
         speaker_id: Uuid,
         key: &str,
-        value: &str,
+        content: serde_json::Value,
+        category: &str,
     ) -> anyhow::Result<()> {
         let response = self
             .client
-            .post(self.url(&format!("/speakers/{speaker_id}/facts")))
+            .post(self.url(&format!("/speakers/{speaker_id}/memories")))
             .header("X-Agent-Id", self.header_value())
-            .json(&json!({ "key": key, "value": value }))
+            .json(&json!({ "key": key, "content": content, "category": category }))
             .timeout(std::time::Duration::from_millis(self.config.timeout_ms))
             .send()
             .await?;
@@ -192,7 +193,7 @@ impl AiMemoryClient {
         let status = response.status();
         if !status.is_success() {
             let body = response.text().await.unwrap_or_default();
-            anyhow::bail!("upsert_fact failed: {status} {body}");
+            anyhow::bail!("upsert_memory failed: {status} {body}");
         }
         Ok(())
     }

@@ -103,7 +103,7 @@ impl SpeakerMatcher for AiMemorySpeakerMatcher {
 
     async fn set_label(&self, id: Uuid, label: &str) -> anyhow::Result<()> {
         self.ai_memory.set_speaker_name(id, label).await?;
-        self.ai_memory.upsert_fact(id, "user_name", label).await?;
+        self.ai_memory.upsert_memory(id, "user_name", serde_json::Value::String(label.into()), "identity").await?;
         info!(speaker_id = %id, label, "updated speaker label + stored user_name fact");
         Ok(())
     }

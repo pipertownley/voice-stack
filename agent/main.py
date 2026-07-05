@@ -47,14 +47,14 @@ def get_http() -> httpx.AsyncClient:
     return _http
 
 
-async def remember_fact(key: str, value: str, speaker_id: str | None = None) -> str:
+async def remember_fact(key: str, content: Any, category: str = "general", speaker_id: str | None = None) -> str:
     if not speaker_id:
         return "no speaker to associate fact with"
     http = get_http()
     try:
         r = await http.post(
-            f"{AI_MEMORY_URL}/speakers/{speaker_id}/facts",
-            json={"key": key, "value": value},
+            f"{AI_MEMORY_URL}/speakers/{speaker_id}/memories",
+            json={"key": key, "content": content, "category": category},
             headers={"X-Agent-Id": "agent"},
         )
         r.raise_for_status()
@@ -70,30 +70,59 @@ async def recall_fact(key: str, speaker_id: str | None = None) -> str:
     http = get_http()
     try:
         r = await http.get(
-            f"{AI_MEMORY_URL}/speakers/{speaker_id}/facts/{key}",
+            f"{AI_MEMORY_URL}/speakers/{speaker_id}/memories/{key}",
             headers={"X-Agent-Id": "agent"},
         )
         r.raise_for_status()
         data = r.json()
-        val = data.get("value")
-        return val if val else "no fact found"
+        content = data.get("content")
+        if content is None:
+            return "no memory found"
+        return content if isinstance(content, str) else json.dumps(content)
     except Exception as e:
         logger.warning("recall_fact failed: %s", e)
         return f"failed to recall: {e}"
 
 
-async def recall_my_facts(speaker_id: str) -> list[dict]:
+async def recall_all_facts(speaker_id: str | None = None) -> str:
+    if not speaker_id:
+        return "no speaker"
     http = get_http()
     try:
         r = await http.get(
-            f"{AI_MEMORY_URL}/speakers/{speaker_id}/facts",
+            f"{AI_MEMORY_URL}/speakers/{speaker_id}/memories",
             headers={"X-Agent-Id": "agent"},
         )
         r.raise_for_status()
-        return r.json()
+        items = r.json()
+        if not items:
+            return "no memories stored"
+        lines = [f"{m['key']}: {json.dumps(m['content']) if not isinstance(m['content'], str) else m['content']} [{m.get('category','general')}]" for m in items]
+        return "\n".join(lines)
     except Exception as e:
-        logger.warning("recall_my_facts failed: %s", e)
-        return []
+        logger.warning("recall_all_facts failed: %s", e)
+        return f"failed: {e}"
+
+
+async def recall_category(category: str, speaker_id: str | None = None) -> str:
+    if not speaker_id:
+        return "no speaker"
+    http = get_http()
+    try:
+        r = await http.get(
+            f"{AI_MEMORY_URL}/speakers/{speaker_id}/memories",
+            params={"category": category},
+            headers={"X-Agent-Id": "agent"},
+        )
+        r.raise_for_status()
+        items = r.json()
+        if not items:
+            return f"no memories in category '{category}'"
+        lines = [f"{m['key']}: {json.dumps(m['content']) if not isinstance(m['content'], str) else m['content']}" for m in items]
+        return "\n".join(lines)
+    except Exception as e:
+        logger.warning("recall_category failed: %s", e)
+        return f"failed: {e}"
 
 
 async def set_speaker_name(name: str, speaker_id: str | None = None) -> str:
@@ -237,14 +266,15 @@ FACT_TOOL = {
     "type": "function",
     "function": {
         "name": "remember_fact",
-        "description": "Remember a fact about the current speaker for future conversations. Call when the user shares something you should retain (name, preference, context).",
+        "description": "Store a memory about the current speaker. Content can be a string or a JSON object. Use categories: identity (name, traits), preference (likes, dislikes), context (projects, status), general.",
         "parameters": {
             "type": "object",
             "properties": {
-                "key": {"type": "string", "description": "fact key in lowercase_snake_case, e.g. user_name"},
-                "value": {"type": "string", "description": "fact value, e.g. Alice"},
+                "key": {"type": "string", "description": "memory key in lowercase_snake_case, e.g. user_name, favorite_color"},
+                "content": {"description": "memory content — string like 'Piper' or object like {'tone':'casual','verbosity':'short'}"},
+                "category": {"type": "string", "description": "category: identity, preference, context, general"},
             },
-            "required": ["key", "value"],
+            "required": ["key", "content"],
         },
     },
 }
@@ -253,13 +283,40 @@ RECALL_TOOL = {
     "type": "function",
     "function": {
         "name": "recall_fact",
-        "description": "Recall a previously stored fact about the current speaker. Use when you need context from past conversations.",
+        "description": "Recall a specific memory about the current speaker by key.",
         "parameters": {
             "type": "object",
             "properties": {
-                "key": {"type": "string", "description": "fact key to recall"},
+                "key": {"type": "string", "description": "memory key to recall"},
             },
             "required": ["key"],
+        },
+    },
+}
+
+RECALL_ALL_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "recall_all_facts",
+        "description": "Recall ALL stored memories about the current speaker. Use when you need a full view of what you know about them.",
+        "parameters": {
+            "type": "object",
+            "properties": {},
+        },
+    },
+}
+
+RECALL_CATEGORY_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "recall_category",
+        "description": "Recall all memories in a specific category about the current speaker. Categories: identity, preference, context, general.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "category": {"type": "string", "description": "category: identity, preference, context, general"},
+            },
+            "required": ["category"],
         },
     },
 }
@@ -268,7 +325,7 @@ SET_NAME_TOOL = {
     "type": "function",
     "function": {
         "name": "set_speaker_name",
-        "description": "Save the current speaker's name so future sessions greet them by name.",
+        "description": "Label the current speaker. This permanently stores their name and creates a user_name memory automatically.",
         "parameters": {
             "type": "object",
             "properties": {
@@ -279,13 +336,15 @@ SET_NAME_TOOL = {
     },
 }
 
-TOOLS = [FACT_TOOL, RECALL_TOOL, SET_NAME_TOOL]
+TOOLS = [FACT_TOOL, RECALL_TOOL, RECALL_ALL_TOOL, RECALL_CATEGORY_TOOL, SET_NAME_TOOL]
 
 
 def make_tool_map(speaker_id: str | None) -> dict:
     return {
-        "remember_fact": lambda args: remember_fact(args["key"], args["value"], speaker_id),
+        "remember_fact": lambda args: remember_fact(args.get("key",""), args.get("content",""), args.get("category","general"), speaker_id),
         "recall_fact": lambda args: recall_fact(args["key"], speaker_id),
+        "recall_all_facts": lambda args: recall_all_facts(speaker_id),
+        "recall_category": lambda args: recall_category(args["category"], speaker_id),
         "set_speaker_name": lambda args: set_speaker_name(args["name"], speaker_id),
     }
 
