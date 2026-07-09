@@ -21,6 +21,8 @@ AI_MEMORY_URL = os.environ.get("AI_MEMORY_URL", "http://ai-memory:3000")
 SESSION_TIMEOUT = int(os.environ.get("AGENT_SESSION_TIMEOUT_SECS", "60"))
 PIPELINE_URL = os.environ.get("PIPELINE_URL", "http://audio-pipeline:3002")
 PROMPT_FILE = os.environ.get("AGENT_PROMPT_FILE", "")
+OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://192.168.1.118:11434")
+EMBED_MODEL = os.environ.get("EMBED_MODEL", "nomic-embed-text")
 
 SYSTEM_PROMPT = ""
 if PROMPT_FILE:
@@ -38,6 +40,7 @@ conversations: dict[str, list[dict]] = defaultdict(list)
 session_timers: dict[str, asyncio.Task] = {}
 
 _http: httpx.AsyncClient | None = None
+_embed_cache: dict[str, list[float]] = {}
 
 
 def get_http() -> httpx.AsyncClient:
@@ -47,14 +50,39 @@ def get_http() -> httpx.AsyncClient:
     return _http
 
 
+async def embed_text(text: str) -> list[float]:
+    cached = _embed_cache.get(text)
+    if cached is not None:
+        return cached
+    http = get_http()
+    r = await http.post(
+        f"{OLLAMA_URL}/api/embeddings",
+        json={"model": EMBED_MODEL, "prompt": text},
+        timeout=httpx.Timeout(30.0),
+    )
+    r.raise_for_status()
+    embedding: list[float] = r.json()["embedding"]
+    _embed_cache[text] = embedding
+    return embedding
+
+
+async def embed_conversation_turns(turns: list[dict]) -> None:
+    texts = [t.get("text", "") for t in turns]
+    embeddings: list[list[float]] = [await embed_text(t) for t in texts]
+    for i, emb in enumerate(embeddings):
+        turns[i]["embedding"] = emb
+
+
 async def remember_fact(key: str, content: Any, category: str = "general", speaker_id: str | None = None) -> str:
     if not speaker_id:
         return "no speaker to associate fact with"
+    text = content if isinstance(content, str) else json.dumps(content)
+    embedding = await embed_text(f"{key}: {text}")
     http = get_http()
     try:
         r = await http.post(
             f"{AI_MEMORY_URL}/speakers/{speaker_id}/memories",
-            json={"key": key, "content": content, "category": category},
+            json={"key": key, "content": content, "category": category, "embedding": embedding},
             headers={"X-Agent-Id": "agent"},
         )
         r.raise_for_status()
@@ -64,21 +92,27 @@ async def remember_fact(key: str, content: Any, category: str = "general", speak
         return f"failed to remember: {e}"
 
 
-async def recall_fact(key: str, speaker_id: str | None = None) -> str:
+async def recall_fact(query: str, speaker_id: str | None = None) -> str:
     if not speaker_id:
         return "no speaker to recall facts for"
+    embedding = await embed_text(query)
     http = get_http()
     try:
-        r = await http.get(
-            f"{AI_MEMORY_URL}/speakers/{speaker_id}/memories/{key}",
+        r = await http.post(
+            f"{AI_MEMORY_URL}/speakers/{speaker_id}/memories/search",
+            json={"query_embedding": embedding, "limit": 5},
             headers={"X-Agent-Id": "agent"},
         )
         r.raise_for_status()
-        data = r.json()
-        content = data.get("content")
-        if content is None:
-            return "no memory found"
-        return content if isinstance(content, str) else json.dumps(content)
+        items = r.json()
+        if not items:
+            return "no matching memories found"
+        lines = []
+        for m in items:
+            val = m["content"]
+            val_str = val if isinstance(val, str) else json.dumps(val)
+            lines.append(f"{m['key']}: {val_str} [{m.get('category','general')}] (relevance: {1 - m['distance']:.2f})")
+        return "\n".join(lines)
     except Exception as e:
         logger.warning("recall_fact failed: %s", e)
         return f"failed to recall: {e}"
@@ -104,25 +138,30 @@ async def recall_all_facts(speaker_id: str | None = None) -> str:
         return f"failed: {e}"
 
 
-async def recall_category(category: str, speaker_id: str | None = None) -> str:
+async def recall_conversation(query: str, speaker_id: str | None = None) -> str:
     if not speaker_id:
-        return "no speaker"
+        return "no speaker to search turns for"
+    embedding = await embed_text(query)
     http = get_http()
     try:
-        r = await http.get(
-            f"{AI_MEMORY_URL}/speakers/{speaker_id}/memories",
-            params={"category": category},
+        r = await http.post(
+            f"{AI_MEMORY_URL}/speakers/{speaker_id}/turns/search",
+            json={"query_embedding": embedding, "limit": 10},
             headers={"X-Agent-Id": "agent"},
         )
         r.raise_for_status()
         items = r.json()
         if not items:
-            return f"no memories in category '{category}'"
-        lines = [f"{m['key']}: {json.dumps(m['content']) if not isinstance(m['content'], str) else m['content']}" for m in items]
+            return "no matching conversation turns found"
+        lines = []
+        for t in items:
+            who = t.get("speaker_label") or "Unknown"
+            role = "Agent" if t.get("role") == "agent" else who
+            lines.append(f"[{role}]: {t['text']}")
         return "\n".join(lines)
     except Exception as e:
-        logger.warning("recall_category failed: %s", e)
-        return f"failed: {e}"
+        logger.warning("recall_conversation failed: %s", e)
+        return f"failed to recall conversation: {e}"
 
 
 async def set_speaker_name(name: str, speaker_id: str | None = None) -> str:
@@ -142,9 +181,9 @@ async def set_speaker_name(name: str, speaker_id: str | None = None) -> str:
 
 
 async def save_conversation_turns(turns: list[dict]):
-    """Persist conversation history for each speaker that appeared."""
     if not turns:
         return
+    await embed_conversation_turns(turns)
 
     speakers: dict[str, list[dict]] = defaultdict(list)
     for turn in turns:
@@ -156,6 +195,7 @@ async def save_conversation_turns(turns: list[dict]):
         if sid == "__agent__":
             continue
         try:
+            embeddings = [t.get("embedding") for t in speaker_turns]
             payload = {
                 "session_id": "_last_",
                 "turns": [
@@ -169,6 +209,7 @@ async def save_conversation_turns(turns: list[dict]):
                     }
                     for t in speaker_turns
                 ],
+                "embeddings": embeddings,
             }
             r = await http.post(
                 f"{AI_MEMORY_URL}/speakers/{sid}/turns",
@@ -182,7 +223,6 @@ async def save_conversation_turns(turns: list[dict]):
 
 
 async def load_conversation(speaker_id: str) -> str:
-    """Load previous conversation for a speaker."""
     http = get_http()
     try:
         r = await http.get(
@@ -205,7 +245,6 @@ async def load_conversation(speaker_id: str) -> str:
 
 
 async def summarize_and_close(session_id: str):
-    """Save conversation, extract facts per speaker, then free RAM."""
     turns = conversations.pop(session_id, [])
     if not turns or len(turns) < 2:
         return
@@ -248,7 +287,6 @@ async def summarize_and_close(session_id: str):
 
 
 def schedule_idle_cleanup(session_id: str):
-    """Reset idle timer. Fires after SESSION_TIMEOUT seconds of no activity."""
     existing = session_timers.pop(session_id, None)
     if existing:
         existing.cancel()
@@ -266,11 +304,11 @@ FACT_TOOL = {
     "type": "function",
     "function": {
         "name": "remember_fact",
-        "description": "Store a memory about the current speaker. Content can be a string or a JSON object. Use categories: identity (name, traits), preference (likes, dislikes), context (projects, status), general.",
+        "description": "Store a memory about the current speaker. Memories are stored with semantic embeddings for natural-language recall later. Content can be a string or JSON object. Use categories: identity (name, traits), preference (likes, dislikes), context (projects, status), general.",
         "parameters": {
             "type": "object",
             "properties": {
-                "key": {"type": "string", "description": "memory key in lowercase_snake_case, e.g. user_name, favorite_color"},
+                "key": {"type": "string", "description": "memory key in lowercase_snake_case, e.g. user_name, favorite_food"},
                 "content": {"description": "memory content — string like 'Piper' or object like {'tone':'casual','verbosity':'short'}"},
                 "category": {"type": "string", "description": "category: identity, preference, context, general"},
             },
@@ -283,13 +321,13 @@ RECALL_TOOL = {
     "type": "function",
     "function": {
         "name": "recall_fact",
-        "description": "Recall a specific memory about the current speaker by key.",
+        "description": "Search stored memories about the current speaker using a natural language query. Returns ranked results by semantic similarity. Use questions like 'what food does Piper like' or 'what projects is Piper working on'.",
         "parameters": {
             "type": "object",
             "properties": {
-                "key": {"type": "string", "description": "memory key to recall"},
+                "query": {"type": "string", "description": "natural language query to search memories, e.g. 'food preferences' or 'what is their name'"},
             },
-            "required": ["key"],
+            "required": ["query"],
         },
     },
 }
@@ -306,17 +344,17 @@ RECALL_ALL_TOOL = {
     },
 }
 
-RECALL_CATEGORY_TOOL = {
+RECALL_CONVERSATION_TOOL = {
     "type": "function",
     "function": {
-        "name": "recall_category",
-        "description": "Recall all memories in a specific category about the current speaker. Categories: identity, preference, context, general.",
+        "name": "recall_conversation",
+        "description": "Search past conversation turns with the current speaker using a natural language query. Returns ranked results by semantic similarity. Use to find past discussion topics, like 'what did Piper say about robots' or 'did we talk about the project deadline'.",
         "parameters": {
             "type": "object",
             "properties": {
-                "category": {"type": "string", "description": "category: identity, preference, context, general"},
+                "query": {"type": "string", "description": "natural language query to search past conversations"},
             },
-            "required": ["category"],
+            "required": ["query"],
         },
     },
 }
@@ -336,15 +374,15 @@ SET_NAME_TOOL = {
     },
 }
 
-TOOLS = [FACT_TOOL, RECALL_TOOL, RECALL_ALL_TOOL, RECALL_CATEGORY_TOOL, SET_NAME_TOOL]
+TOOLS = [FACT_TOOL, RECALL_TOOL, RECALL_ALL_TOOL, RECALL_CONVERSATION_TOOL, SET_NAME_TOOL]
 
 
 def make_tool_map(speaker_id: str | None) -> dict:
     return {
         "remember_fact": lambda args: remember_fact(args.get("key",""), args.get("content",""), args.get("category","general"), speaker_id),
-        "recall_fact": lambda args: recall_fact(args["key"], speaker_id),
+        "recall_fact": lambda args: recall_fact(args["query"], speaker_id),
         "recall_all_facts": lambda args: recall_all_facts(speaker_id),
-        "recall_category": lambda args: recall_category(args["category"], speaker_id),
+        "recall_conversation": lambda args: recall_conversation(args["query"], speaker_id),
         "set_speaker_name": lambda args: set_speaker_name(args["name"], speaker_id),
     }
 
@@ -364,8 +402,6 @@ class AgentResponse(BaseModel):
     text: str
     thinking: str | None = None
     tool_calls: list[dict] | None = None
-
-
 
 
 def build_prompt(payload: SegmentPayload, previous: str = "") -> list[dict]:

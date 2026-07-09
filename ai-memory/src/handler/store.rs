@@ -95,6 +95,8 @@ pub struct UpsertMemoryRequest {
     pub content: serde_json::Value,
     #[serde(default = "default_category")]
     pub category: String,
+    #[serde(default)]
+    pub embedding: Option<Vec<f32>>,
 }
 
 fn default_category() -> String { "general".into() }
@@ -104,7 +106,7 @@ pub async fn upsert_memory(
     Path(speaker_id): Path<Uuid>,
     Json(req): Json<UpsertMemoryRequest>,
 ) -> AppResult<Json<()>> {
-    state.storage.upsert_memory(speaker_id, &req.key, req.content, &req.category).await
+    state.storage.upsert_memory(speaker_id, &req.key, req.content, &req.category, req.embedding.as_deref()).await
         .map_err(crate::error::AppError::internal)?;
     Ok(Json(()))
 }
@@ -140,9 +142,30 @@ pub async fn list_memories(
 }
 
 #[derive(Deserialize)]
+pub struct SearchMemoriesRequest {
+    pub query_embedding: Vec<f32>,
+    #[serde(default = "default_search_limit")]
+    pub limit: i64,
+}
+
+fn default_search_limit() -> i64 { 5 }
+
+pub async fn search_memories(
+    State(state): State<AppState>,
+    Path(speaker_id): Path<Uuid>,
+    Json(req): Json<SearchMemoriesRequest>,
+) -> AppResult<Json<Vec<crate::store::MemorySearchResult>>> {
+    let results = state.storage.search_memories(speaker_id, &req.query_embedding, req.limit).await
+        .map_err(crate::error::AppError::internal)?;
+    Ok(Json(results))
+}
+
+#[derive(Deserialize)]
 pub struct SaveConversationRequest {
     pub session_id: String,
     pub turns: Vec<crate::store::ConversationTurn>,
+    #[serde(default)]
+    pub embeddings: Option<Vec<Vec<f32>>>,
 }
 
 pub async fn save_conversation_turns(
@@ -150,7 +173,7 @@ pub async fn save_conversation_turns(
     Path(speaker_id): Path<Uuid>,
     Json(req): Json<SaveConversationRequest>,
 ) -> AppResult<Json<()>> {
-    state.storage.save_conversation_turns(speaker_id, &req.session_id, &req.turns).await
+    state.storage.save_conversation_turns(speaker_id, &req.session_id, &req.turns, req.embeddings.as_deref()).await
         .map_err(crate::error::AppError::internal)?;
     Ok(Json(()))
 }
@@ -171,4 +194,23 @@ pub async fn load_conversation_turns(
     let turns = state.storage.load_conversation_turns(speaker_id, params.limit).await
         .map_err(crate::error::AppError::internal)?;
     Ok(Json(turns))
+}
+
+#[derive(Deserialize)]
+pub struct SearchTurnsRequest {
+    pub query_embedding: Vec<f32>,
+    #[serde(default = "default_turns_limit")]
+    pub limit: i64,
+}
+
+fn default_turns_limit() -> i64 { 10 }
+
+pub async fn search_turns(
+    State(state): State<AppState>,
+    Path(speaker_id): Path<Uuid>,
+    Json(req): Json<SearchTurnsRequest>,
+) -> AppResult<Json<Vec<crate::store::TurnSearchResult>>> {
+    let results = state.storage.search_turns(speaker_id, &req.query_embedding, req.limit).await
+        .map_err(crate::error::AppError::internal)?;
+    Ok(Json(results))
 }

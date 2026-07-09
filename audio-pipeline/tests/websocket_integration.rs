@@ -40,7 +40,14 @@ async fn spawn_test_server(upstream_tx: mpsc::UnboundedSender<SegmentResult>) ->
     let speaker_matcher = Arc::new(MockSpeakerMatcher::new());
     let upstream = Arc::new(MockUpstreamSender::with_sender(upstream_tx));
 
-    let state = AppState::new(settings, whisper, speaker_id, speaker_matcher, upstream);
+    let state = AppState::new(
+        settings,
+        reqwest::Client::new(),
+        whisper,
+        speaker_id,
+        speaker_matcher,
+        upstream,
+    );
     let app = router::new(state);
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

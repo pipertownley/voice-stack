@@ -52,6 +52,12 @@ async fn test_docker_whisper_transcription() {
         result.err()
     );
     let transcript = result.unwrap();
-    // A sine wave will produce empty or gibberish text; we just verify the API contract.
-    assert!(!transcript.text.is_empty() || transcript.text.is_empty()); // API returned a text field
+    // A sine wave is not speech — the model should return empty or at most
+    // a few hallucinated characters. Long output indicates a model problem.
+    assert!(
+        transcript.text.len() < 200,
+        "unexpected long transcription from sine wave ({} chars): {}",
+        transcript.text.len(),
+        transcript.text,
+    );
 }

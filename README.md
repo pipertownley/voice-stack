@@ -7,7 +7,7 @@ Monorepo for the real-time voice pipeline.
 | Service | Port | Description |
 |---------|------|-------------|
 | `ai-memory` | 3000 | Persistent memory store with pgvector search for speaker profiles. |
-| `speaker-id` | 3001 | Speaker embedding extraction from 16 kHz PCM. |
+| `speaker-id` | 3001 | Speaker embedding extraction from 16 kHz PCM (speaker-id-py). |
 | `audio-pipeline` | 3002 | WebSocket entry point: VAD, Whisper ASR, speaker matching, upstream sender, TTS egress. |
 
 ## Quick start
@@ -58,9 +58,7 @@ voice-stack/
 ├── docker-compose.yml         # Local dev / integration stack
 ├── ai-memory/
 │   └── Dockerfile
-├── speaker-id/                # Rust implementation (x86_64 Linux)
-│   └── Dockerfile
-├── speaker-id-py/             # Python implementation (ARM64 Mac dev)
+├── speaker-id-py/             # Speaker embedding extraction (Python)
 │   ├── Dockerfile
 │   ├── main.py
 │   ├── model/

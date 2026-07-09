@@ -17,6 +17,8 @@ pub fn new(state: AppState) -> Router {
         .route("/speakers/{speaker_id}/memories", post(handler::store::upsert_memory))
         .route("/speakers/{speaker_id}/memories/{key}", get(handler::store::get_memory))
         .route("/speakers/{speaker_id}/memories", get(handler::store::list_memories))
+        .route("/speakers/{speaker_id}/memories/search", post(handler::store::search_memories))
+        .route("/speakers/{speaker_id}/turns/search", post(handler::store::search_turns))
         .route("/speakers/{speaker_id}/turns", post(handler::store::save_conversation_turns))
         .route("/speakers/{speaker_id}/turns", get(handler::store::load_conversation_turns))
         .layer(

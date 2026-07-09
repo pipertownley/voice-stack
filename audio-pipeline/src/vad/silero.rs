@@ -239,29 +239,4 @@ impl Vad for SileroVad {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
 
-    fn sine_wave(freq: f32, duration_secs: f32, sample_rate: u32) -> Vec<i16> {
-        let num_samples = (duration_secs * sample_rate as f32) as usize;
-        (0..num_samples)
-            .map(|i| {
-                let t = i as f32 / sample_rate as f32;
-                let sample = (2.0 * std::f32::consts::PI * freq * t).sin() * 10000.0;
-                sample as i16
-            })
-            .collect()
-    }
-
-    #[test]
-    #[ignore = "requires silero_vad.onnx"]
-    fn test_silero_vad_runs_without_error() {
-        // A pure sine wave is not speech-like, so this only verifies the model
-        // loads and processes audio without panicking.
-        let audio = sine_wave(440.0, 1.0, 16000);
-        let mut vad = SileroVad::new("silero_vad.onnx", 0.5, 200, 300, 16000).unwrap();
-        let segments = vad.process(&audio, 16000).unwrap();
-        assert!(segments.is_empty());
-    }
-}

@@ -6,7 +6,7 @@ use axum::response::Response;
 use futures::{SinkExt, StreamExt};
 use serde_json::json;
 use tokio::sync::{broadcast, mpsc, Mutex};
-use tracing::{debug, error, info};
+use tracing::{debug, error, info, warn};
 use uuid::Uuid;
 
 use crate::session::{
@@ -106,7 +106,7 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
     let (segment_tx, segment_rx) = mpsc::unbounded_channel();
     let (event_tx, _) = broadcast::channel(64);
     let (agent_tx, agent_rx) = mpsc::unbounded_channel();
-    let (mut _tts_tx, mut tts_rx) = mpsc::unbounded_channel::<Vec<u8>>();
+    let (ws_out_tx, ws_out_rx) = mpsc::unbounded_channel::<Message>();
 
     tokio::spawn(vad_task(
         audio_rx,
@@ -142,25 +142,40 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
         state.settings.tts.clone(),
     );
 
-    let mut tts_handle: Option<tokio::task::JoinHandle<()>> = None;
+    // ── ws writer task ──────────────────────────────────────────
+    let writer_handle = tokio::spawn(async move {
+        let mut rx = ws_out_rx;
+        while let Some(msg) = rx.recv().await {
+            if ws_sender.send(msg).await.is_err() {
+                break;
+            }
+        }
+    });
 
-    loop {
-        while let Ok(event) = event_rx.try_recv() {
-            match event {
-                PipelineEvent::Interrupt => {
+    // ── event task ──────────────────────────────────────────────
+    let event_tx_for_tts = event_tx.clone();
+    let ws_out_events = ws_out_tx.clone();
+    let event_handle = tokio::spawn(async move {
+        let ws_out_tx = ws_out_events;
+        let mut tts_handle: Option<tokio::task::JoinHandle<()>> = None;
+        let mut fwd_handle: Option<tokio::task::JoinHandle<()>> = None;
+
+        loop {
+            match event_rx.recv().await {
+                Ok(PipelineEvent::Interrupt) => {
                     if let Some(h) = tts_handle.take() {
                         h.abort();
                     }
-                    while tts_rx.try_recv().is_ok() {}
-                    let _ = ws_sender
-                        .send(Message::Text(r#"{"type":"interrupt"}"#.into()))
-                        .await;
+                    if let Some(f) = fwd_handle.take() {
+                        f.abort();
+                    }
+                    let _ = ws_out_tx.send(Message::Text(r#"{"type":"interrupt"}"#.into()));
                 }
-                PipelineEvent::Transcript(ev) => {
+                Ok(PipelineEvent::Transcript(ev)) => {
                     let json = serde_json::to_string(&ev).unwrap_or_default();
-                    let _ = ws_sender.send(Message::Text(json.into())).await;
+                    let _ = ws_out_tx.send(Message::Text(json.into()));
                 }
-                PipelineEvent::AgentResponse { text, thinking, tool_calls, latency_ms, tts_first_ms, total_ms } => {
+                Ok(PipelineEvent::AgentResponse { text, thinking, tool_calls, latency_ms, tts_first_ms, total_ms }) => {
                     let resp_json = json!({
                         "text": text,
                         "thinking": thinking,
@@ -169,101 +184,107 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                         "tts_first_ms": tts_first_ms,
                         "total_ms": total_ms,
                     });
-                    let _ = ws_sender
-                        .send(Message::Text(resp_json.to_string().into()))
-                        .await;
+                    let _ = ws_out_tx.send(Message::Text(resp_json.to_string().into()));
 
                     if !text.is_empty() {
                         if let Some(h) = tts_handle.take() {
                             h.abort();
                         }
-                        while tts_rx.try_recv().is_ok() {}
-                        let _ = ws_sender
-                            .send(Message::Text(r#"{"type":"interrupt"}"#.into()))
-                            .await;
-                        let _ = ws_sender
-                            .send(Message::Text(
-                                r#"{"type":"tts_start","sample_rate":24000}"#.into(),
-                            ))
-                            .await;
+                        if let Some(f) = fwd_handle.take() {
+                            f.abort();
+                        }
+                        let _ = ws_out_tx.send(Message::Text(r#"{"type":"interrupt"}"#.into()));
+                        let _ = ws_out_tx.send(Message::Text(
+                            r#"{"type":"tts_start","sample_rate":24000}"#.into(),
+                        ));
 
-                        let (new_tts_tx, new_tts_rx) = mpsc::unbounded_channel();
-                        _tts_tx = new_tts_tx.clone();
-                        tts_rx = new_tts_rx;
-                        let ev_tx = event_tx.clone();
+                        let (tts_tx, tts_rx) = mpsc::unbounded_channel();
+                        let fwd_out = ws_out_tx.clone();
+                        fwd_handle = Some(tokio::spawn(async move {
+                            let mut rx: mpsc::UnboundedReceiver<Vec<u8>> = tts_rx;
+                            while let Some(chunk) = rx.recv().await {
+                                if fwd_out.send(Message::Binary(chunk.into())).is_err() {
+                                    break;
+                                }
+                            }
+                        }));
+
                         let client = tts_client.clone();
+                        let ev_tx = event_tx_for_tts.clone();
                         tts_handle = Some(tokio::spawn(async move {
-                            stream_tts(text, client, new_tts_tx, ev_tx).await;
+                            stream_tts(text, client, tts_tx, ev_tx).await;
                         }));
                     }
                 }
-                PipelineEvent::TtsFirstChunk { elapsed_ms } => {
-                    let _ = ws_sender
-                        .send(Message::Text(
-                            json!({"type":"tts_first_byte","elapsed_ms":elapsed_ms}).to_string().into(),
-                        ))
-                        .await;
+                Ok(PipelineEvent::TtsFirstChunk { elapsed_ms }) => {
+                    let _ = ws_out_tx.send(Message::Text(
+                        json!({"type":"tts_first_byte","elapsed_ms":elapsed_ms}).to_string().into(),
+                    ));
                 }
-                PipelineEvent::TtsEnded => {
+                Ok(PipelineEvent::TtsEnded) => {
+                    fwd_handle = None;
                     tts_handle = None;
-                    let _ = ws_sender
-                        .send(Message::Text(r#"{"type":"tts_end"}"#.into()))
-                        .await;
+                    let _ = ws_out_tx.send(Message::Text(r#"{"type":"tts_end"}"#.into()));
                 }
+                Err(broadcast::error::RecvError::Lagged(n)) => {
+                    warn!(skipped = n, "event task lagged");
+                }
+                Err(broadcast::error::RecvError::Closed) => break,
             }
         }
 
-        tokio::select! {
-            msg = ws_receiver.next() => {
-                match msg {
-                    Some(Ok(Message::Binary(bytes))) => {
-                        const MAX_FRAME_BYTES: usize = 2_097_152; // ~65s of 16kHz PCM
-                        if bytes.len() > MAX_FRAME_BYTES {
-                            error!(%session_id, len = bytes.len(), "frame too large, dropping");
-                            break;
-                        }
-                        let samples = bytes_to_samples(bytes.to_vec());
-                        debug!(%session_id, len = samples.len(), "audio chunk received");
-                        if audio_tx.send(AudioEvent::Chunk(samples)).is_err() {
-                            break;
-                        }
-                    }
-                    Some(Ok(Message::Close(_))) => {
-                        info!(%session_id, "websocket close");
-                        let _ = audio_tx.send(AudioEvent::Close);
-                        break;
-                    }
-                    Some(Ok(Message::Ping(data))) => {
-                        let _ = ws_sender.send(Message::Pong(data)).await;
-                    }
-                    Some(Err(e)) => {
-                        error!(%session_id, error = %e, "websocket error");
-                        let _ = audio_tx.send(AudioEvent::Close);
-                        break;
-                    }
-                    None => {
-                        let _ = audio_tx.send(AudioEvent::Close);
-                        break;
-                    }
-                    _ => {}
+        if let Some(h) = tts_handle.take() {
+            h.abort();
+        }
+        if let Some(f) = fwd_handle.take() {
+            f.abort();
+        }
+    });
+
+    // ── reader (main function body) ─────────────────────────────
+    let reader_tx = ws_out_tx.clone();
+    loop {
+        let msg = {
+            use futures::StreamExt;
+            ws_receiver.next().await
+        };
+        match msg {
+            Some(Ok(Message::Binary(bytes))) => {
+                const MAX_FRAME_BYTES: usize = 2_097_152;
+                if bytes.len() > MAX_FRAME_BYTES {
+                    error!(%session_id, len = bytes.len(), "frame too large, dropping");
+                    continue;
+                }
+                let samples = bytes_to_samples(bytes.to_vec());
+                debug!(%session_id, len = samples.len(), "audio chunk received");
+                if audio_tx.send(AudioEvent::Chunk(samples)).is_err() {
+                    break;
                 }
             }
-            chunk = tts_rx.recv() => {
-                match chunk {
-                    Some(data) => {
-                        if ws_sender.send(Message::Binary(data.into())).await.is_err() {
-                            break;
-                        }
-                    }
-                    None => break,
-                }
+            Some(Ok(Message::Close(_))) => {
+                info!(%session_id, "websocket close");
+                let _ = audio_tx.send(AudioEvent::Close);
+                break;
             }
+            Some(Ok(Message::Ping(data))) => {
+                let _ = reader_tx.send(Message::Pong(data));
+            }
+            Some(Err(e)) => {
+                error!(%session_id, error = %e, "websocket error");
+                let _ = audio_tx.send(AudioEvent::Close);
+                break;
+            }
+            None => {
+                let _ = audio_tx.send(AudioEvent::Close);
+                break;
+            }
+            _ => {}
         }
     }
 
-    if let Some(h) = tts_handle.take() {
-        h.abort();
-    }
-    while tts_rx.try_recv().is_ok() {}
+    drop(reader_tx);
+    drop(ws_out_tx);
+    let _ = event_handle.await;
+    let _ = writer_handle.await;
     info!(%session_id, "websocket disconnected");
 }

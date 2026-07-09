@@ -6,8 +6,7 @@ COPY Cargo.toml .
 COPY Cargo.lock .
 COPY ai-memory/Cargo.toml ai-memory/Cargo.toml
 COPY audio-pipeline/Cargo.toml audio-pipeline/Cargo.toml
-COPY speaker-id/Cargo.toml speaker-id/Cargo.toml
-RUN for crate in ai-memory audio-pipeline speaker-id; do \
+RUN for crate in ai-memory audio-pipeline; do \
       mkdir -p $crate/src && \
       echo 'fn main() {}' > $crate/src/main.rs && \
       touch $crate/src/lib.rs; \

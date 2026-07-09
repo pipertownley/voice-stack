@@ -32,6 +32,14 @@ pub struct SpeakerMemory {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MemorySearchResult {
+    pub key: String,
+    pub content: Value,
+    pub category: String,
+    pub distance: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VoiceEmbeddingSearch {
     pub speaker_id: Uuid,
     pub embedding_id: Uuid,
@@ -53,6 +61,18 @@ pub struct ConversationTurn {
     pub created_at: chrono::DateTime<chrono::Utc>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TurnSearchResult {
+    pub speaker_id: Uuid,
+    pub session_id: String,
+    pub role: String,
+    pub speaker_label: Option<String>,
+    pub text: String,
+    pub reasoning: Option<String>,
+    pub distance: f64,
+    pub created_at: chrono::DateTime<chrono::Utc>,
+}
+
 #[async_trait]
 pub trait StorageBackend: Send + Sync {
     async fn initialize(&self) -> Result<()>;
@@ -65,13 +85,16 @@ pub trait StorageBackend: Send + Sync {
     async fn insert_embedding(&self, speaker_id: Uuid, embedding: &[f32]) -> Result<()>;
     async fn search_embeddings(&self, embedding: &[f32], limit: i64, max_distance: Option<f64>) -> Result<Vec<VoiceEmbeddingSearch>>;
     async fn purge_old_embeddings(&self, min_per_speaker: usize, window_days: u32) -> Result<usize>;
-    async fn upsert_memory(&self, speaker_id: Uuid, key: &str, content: Value, category: &str) -> Result<()>;
+    // -- memories with optional semantic embedding
+    async fn upsert_memory(&self, speaker_id: Uuid, key: &str, content: Value, category: &str, embedding: Option<&[f32]>) -> Result<()>;
     async fn get_memory(&self, speaker_id: Uuid, key: &str) -> Result<Option<SpeakerMemory>>;
     async fn list_memories(&self, speaker_id: Uuid) -> Result<Vec<SpeakerMemory>>;
     async fn list_memories_by_category(&self, speaker_id: Uuid, category: &str) -> Result<Vec<SpeakerMemory>>;
-    // -- conversation turns
-    async fn save_conversation_turns(&self, speaker_id: Uuid, session_id: &str, turns: &[ConversationTurn]) -> Result<()>;
+    async fn search_memories(&self, speaker_id: Uuid, query_embedding: &[f32], limit: i64) -> Result<Vec<MemorySearchResult>>;
+    // -- conversation turns with optional semantic embedding
+    async fn save_conversation_turns(&self, speaker_id: Uuid, session_id: &str, turns: &[ConversationTurn], embeddings: Option<&[Vec<f32>]>) -> Result<()>;
     async fn load_conversation_turns(&self, speaker_id: Uuid, limit: i64) -> Result<Vec<ConversationTurn>>;
+    async fn search_turns(&self, speaker_id: Uuid, query_embedding: &[f32], limit: i64) -> Result<Vec<TurnSearchResult>>;
 }
 
 #[derive(Clone)]
@@ -82,6 +105,11 @@ pub struct PostgresStorage {
 impl PostgresStorage {
     pub fn new(pool: PgPool) -> Self {
         Self { pool }
+    }
+
+    #[allow(dead_code)]
+    pub fn pool(&self) -> &PgPool {
+        &self.pool
     }
 
     async fn migrate_facts_to_memories(&self) -> Result<()> {
@@ -200,6 +228,47 @@ impl From<MemoryRow> for SpeakerMemory {
     }
 }
 
+#[derive(sqlx::FromRow)]
+struct MemorySearchRow {
+    key: String,
+    content: Value,
+    category: String,
+    distance: f64,
+}
+
+impl From<MemorySearchRow> for MemorySearchResult {
+    fn from(r: MemorySearchRow) -> Self {
+        Self { key: r.key, content: r.content, category: r.category, distance: r.distance }
+    }
+}
+
+#[derive(sqlx::FromRow)]
+struct TurnSearchRow {
+    speaker_id: Uuid,
+    session_id: String,
+    role: String,
+    speaker_label: Option<String>,
+    text: String,
+    reasoning: Option<String>,
+    distance: f64,
+    created_at: chrono::DateTime<chrono::Utc>,
+}
+
+impl From<TurnSearchRow> for TurnSearchResult {
+    fn from(r: TurnSearchRow) -> Self {
+        Self {
+            speaker_id: r.speaker_id,
+            session_id: r.session_id,
+            role: r.role,
+            speaker_label: r.speaker_label,
+            text: r.text,
+            reasoning: r.reasoning,
+            distance: r.distance,
+            created_at: r.created_at,
+        }
+    }
+}
+
 #[async_trait]
 impl StorageBackend for PostgresStorage {
     async fn initialize(&self) -> Result<()> {
@@ -259,6 +328,19 @@ impl StorageBackend for PostgresStorage {
         .execute(&self.pool)
         .await?;
 
+        sqlx::query(
+            r"ALTER TABLE speaker_memories ADD COLUMN IF NOT EXISTS embedding vector(768)",
+        )
+        .execute(&self.pool)
+        .await?;
+
+        sqlx::query(
+            r#"CREATE INDEX IF NOT EXISTS idx_speaker_memories_embedding
+            ON speaker_memories USING hnsw (embedding vector_cosine_ops)"#,
+        )
+        .execute(&self.pool)
+        .await?;
+
         self.migrate_facts_to_memories().await?;
 
         sqlx::query(
@@ -280,6 +362,19 @@ impl StorageBackend for PostgresStorage {
 
         sqlx::query(
             r"CREATE INDEX IF NOT EXISTS idx_conversation_turns_speaker ON conversation_turns (speaker_id, created_at DESC)",
+        )
+        .execute(&self.pool)
+        .await?;
+
+        sqlx::query(
+            r"ALTER TABLE conversation_turns ADD COLUMN IF NOT EXISTS embedding vector(768)",
+        )
+        .execute(&self.pool)
+        .await?;
+
+        sqlx::query(
+            r#"CREATE INDEX IF NOT EXISTS idx_conversation_turns_embedding
+            ON conversation_turns USING hnsw (embedding vector_cosine_ops)"#,
         )
         .execute(&self.pool)
         .await?;
@@ -397,15 +492,17 @@ impl StorageBackend for PostgresStorage {
         Ok(result.rows_affected() as usize)
     }
 
-    async fn upsert_memory(&self, speaker_id: Uuid, key: &str, content: Value, category: &str) -> Result<()> {
+    async fn upsert_memory(&self, speaker_id: Uuid, key: &str, content: Value, category: &str, embedding: Option<&[f32]>) -> Result<()> {
+        let emb = embedding.map(|e| Vector::from(e.to_vec()));
         sqlx::query(
-            "INSERT INTO speaker_memories (speaker_id, key, content, category) VALUES ($1, $2, $3, $4)
-             ON CONFLICT (speaker_id, key) DO UPDATE SET content = EXCLUDED.content, category = EXCLUDED.category",
+            "INSERT INTO speaker_memories (speaker_id, key, content, category, embedding) VALUES ($1, $2, $3, $4, $5)
+             ON CONFLICT (speaker_id, key) DO UPDATE SET content = EXCLUDED.content, category = EXCLUDED.category, embedding = COALESCE(EXCLUDED.embedding, speaker_memories.embedding)",
         )
         .bind(speaker_id)
         .bind(key)
         .bind(&content)
         .bind(category)
+        .bind(&emb)
         .execute(&self.pool)
         .await?;
         Ok(())
@@ -443,11 +540,34 @@ impl StorageBackend for PostgresStorage {
         Ok(rows.into_iter().map(Into::into).collect())
     }
 
-    async fn save_conversation_turns(&self, speaker_id: Uuid, session_id: &str, turns: &[ConversationTurn]) -> Result<()> {
-        for turn in turns {
+    async fn search_memories(&self, speaker_id: Uuid, query_embedding: &[f32], limit: i64) -> Result<Vec<MemorySearchResult>> {
+        let emb = Vector::from(query_embedding.to_vec());
+        let rows = sqlx::query_as::<_, MemorySearchRow>(
+            r"
+            SELECT key, content, category,
+                   embedding <=> $2::vector AS distance
+            FROM speaker_memories
+            WHERE speaker_id = $1 AND embedding IS NOT NULL
+            ORDER BY distance
+            LIMIT $3
+            ",
+        )
+        .bind(speaker_id)
+        .bind(&emb)
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.into_iter().map(Into::into).collect())
+    }
+
+    async fn save_conversation_turns(&self, speaker_id: Uuid, session_id: &str, turns: &[ConversationTurn], embeddings: Option<&[Vec<f32>]>) -> Result<()> {
+        for (i, turn) in turns.iter().enumerate() {
+            let emb: Option<Vector> = embeddings
+                .and_then(|embs| embs.get(i))
+                .map(|e| Vector::from(e.clone()));
             sqlx::query(
-                "INSERT INTO conversation_turns (speaker_id, session_id, role, speaker_label, text, reasoning)
-                 VALUES ($1, $2, $3, $4, $5, $6)",
+                "INSERT INTO conversation_turns (speaker_id, session_id, role, speaker_label, text, reasoning, embedding)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7)",
             )
             .bind(speaker_id)
             .bind(session_id)
@@ -455,6 +575,7 @@ impl StorageBackend for PostgresStorage {
             .bind(&turn.speaker_label)
             .bind(&turn.text)
             .bind(&turn.reasoning)
+            .bind(&emb)
             .execute(&self.pool)
             .await?;
         }
@@ -474,5 +595,25 @@ impl StorageBackend for PostgresStorage {
         .fetch_all(&self.pool)
         .await?;
         Ok(rows.into_iter().rev().map(Into::into).collect())
+    }
+
+    async fn search_turns(&self, speaker_id: Uuid, query_embedding: &[f32], limit: i64) -> Result<Vec<TurnSearchResult>> {
+        let emb = Vector::from(query_embedding.to_vec());
+        let rows = sqlx::query_as::<_, TurnSearchRow>(
+            r"
+            SELECT speaker_id, session_id, role, speaker_label, text, reasoning, created_at,
+                   embedding <=> $2::vector AS distance
+            FROM conversation_turns
+            WHERE speaker_id = $1 AND embedding IS NOT NULL
+            ORDER BY distance
+            LIMIT $3
+            ",
+        )
+        .bind(speaker_id)
+        .bind(&emb)
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.into_iter().map(Into::into).collect())
     }
 }

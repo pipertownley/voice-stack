@@ -68,6 +68,8 @@ services:
       AGENT_PROMPT_FILE: /app/prompt.txt
       THINKING_ENABLED: "true"
       REASONING_EFFORT: high
+      OLLAMA_URL: http://riptide.local:11434
+      EMBED_MODEL: nomic-embed-text
     volumes:
       - ./agent/prompt.txt:/app/prompt.txt:ro
     ports:
@@ -77,6 +79,8 @@ services:
         condition: service_healthy
       speaker-id:
         condition: service_healthy
+    extra_hosts:
+      - "riptide.local:192.168.1.240"
     healthcheck:
       test: ["CMD-SHELL", "curl -f http://localhost:3003/health || exit 1"]
       interval: 5s
@@ -90,7 +94,7 @@ services:
     environment:
       SERVER_HOST: 0.0.0.0
       SERVER_PORT: "3002"
-      WHISPER_URL: http://192.168.1.118:9000/v1
+      WHISPER_URL: http://riptide.local:9000/v1
       WHISPER_API_KEY: whisper-local
       WHISPER_MODEL: "large-v3-turbo"
       SPEAKER_ID_URL: http://speaker-id:3001/embed
@@ -102,8 +106,8 @@ services:
       EMBEDDING_POOL_MIN_SIZE: "3"
       EMBEDDING_POOL_WINDOW_DAYS: "30"
       UPSTREAM_URL: http://agent:3003
-      TTS_URL: http://192.168.1.118:8000
-      TTS_VOICE: "aiden"
+      TTS_URL: http://riptide.local:8000
+      TTS_VOICE: "spanish_female_01"
       DEV_USE_MOCKS: "false"
       LOG_LEVEL: debug
     ports:
@@ -116,6 +120,7 @@ services:
       agent:
         condition: service_healthy
     extra_hosts:
+      - "riptide.local:192.168.1.240"
       - "host.docker.internal:host-gateway"
 
   web-ui:
