@@ -5,10 +5,8 @@ edition = "2024"
 rust-version = "1.85"
 description = "Real-time audio pipeline with VAD, Whisper ASR, and speaker-id"
 
-[lints.clippy]
-# Pedantic lints are intentionally disabled while the project is a scaffold.
-# Re-enable once the codebase stabilizes.
-# pedantic = "warn"
+[lints]
+workspace = true
 
 [dependencies]
 anyhow = "1.0"

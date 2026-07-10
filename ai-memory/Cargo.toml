@@ -5,8 +5,8 @@ edition = "2024"
 rust-version = "1.85"
 description = "A memory store service for AI agents with pgvector support"
 
-[lints.clippy]
-pedantic = "warn"
+[lints]
+workspace = true
 
 [dependencies]
 anyhow = "1.0.102"

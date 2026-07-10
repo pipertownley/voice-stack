@@ -6,6 +6,7 @@ pub struct MockSpeakerIdClient {
 }
 
 impl MockSpeakerIdClient {
+    #[must_use]
     pub fn new(embedding: Vec<f32>) -> Self {
         Self { embedding }
     }

@@ -81,6 +81,10 @@ impl Settings {
 
 fn from_env<T: std::str::FromStr>(field: &mut T, name: &str) {
     if let Ok(val) = std::env::var(name) {
-        if let Ok(parsed) = val.parse() { *field = parsed } else { eprintln!("warning: ignoring invalid {name}: {val}") }
+        if let Ok(parsed) = val.parse() {
+            *field = parsed;
+        } else {
+            eprintln!("warning: ignoring invalid {name}: {val}");
+        }
     }
 }

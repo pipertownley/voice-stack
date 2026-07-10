@@ -119,7 +119,10 @@ async fn test_matcher_identify_returns_known_user() {
 
     assert_eq!(result.id, speaker_id);
     assert_eq!(result.label.as_deref(), Some("Alice"));
-    assert!(matches!(result.role, audio_pipeline::ai_memory::SpeakerRole::User));
+    assert!(matches!(
+        result.role,
+        audio_pipeline::ai_memory::SpeakerRole::User
+    ));
 }
 
 #[tokio::test]
@@ -138,26 +141,27 @@ async fn test_matcher_identify_returns_known_agent() {
 
     assert_eq!(result.id, speaker_id);
     assert_eq!(result.label.as_deref(), Some("MyBot"));
-    assert!(matches!(result.role, audio_pipeline::ai_memory::SpeakerRole::Agent));
+    assert!(matches!(
+        result.role,
+        audio_pipeline::ai_memory::SpeakerRole::Agent
+    ));
 }
 
 #[tokio::test]
 async fn test_matcher_identify_no_match_creates_user() {
     let new_id = Uuid::new_v4();
     let captured = Arc::new(tokio::sync::Mutex::new(Vec::new()));
-    let (port, _server) = spawn_matcher_server(
-        json!([]),
-        new_id,
-        captured.clone(),
-    )
-    .await;
+    let (port, _server) = spawn_matcher_server(json!([]), new_id, captured.clone()).await;
 
     let matcher = build_matcher(port, 0.5);
     let result = matcher.identify(&vec![0.1; 256]).await.unwrap();
 
     assert_eq!(result.id, new_id);
     assert!(result.label.is_none());
-    assert!(matches!(result.role, audio_pipeline::ai_memory::SpeakerRole::User));
+    assert!(matches!(
+        result.role,
+        audio_pipeline::ai_memory::SpeakerRole::User
+    ));
 
     let calls = captured.lock().await;
     assert!(calls.iter().any(|c| c["endpoint"] == "create_user"));
@@ -168,15 +172,13 @@ async fn test_matcher_identify_no_match_creates_user() {
 async fn test_matcher_enroll_agent() {
     let agent_id = Uuid::new_v4();
     let captured = Arc::new(tokio::sync::Mutex::new(Vec::new()));
-    let (port, _server) = spawn_matcher_server(
-        json!([]),
-        agent_id,
-        captured.clone(),
-    )
-    .await;
+    let (port, _server) = spawn_matcher_server(json!([]), agent_id, captured.clone()).await;
 
     let matcher = build_matcher(port, 0.5);
-    let id = matcher.enroll_agent(&vec![0.5; 256], "test-bot").await.unwrap();
+    let id = matcher
+        .enroll_agent(&vec![0.5; 256], "test-bot")
+        .await
+        .unwrap();
     assert_eq!(id, agent_id);
 
     let calls = captured.lock().await;
@@ -188,12 +190,7 @@ async fn test_matcher_enroll_agent() {
 async fn test_matcher_enroll_user() {
     let user_id = Uuid::new_v4();
     let captured = Arc::new(tokio::sync::Mutex::new(Vec::new()));
-    let (port, _server) = spawn_matcher_server(
-        json!([]),
-        user_id,
-        captured.clone(),
-    )
-    .await;
+    let (port, _server) = spawn_matcher_server(json!([]), user_id, captured.clone()).await;
 
     let matcher = build_matcher(port, 0.5);
     let id = matcher.enroll_user(&vec![0.5; 256], "Piper").await.unwrap();
@@ -209,12 +206,7 @@ async fn test_matcher_enroll_user() {
 async fn test_matcher_set_label() {
     let speaker_id = Uuid::new_v4();
     let captured = Arc::new(tokio::sync::Mutex::new(Vec::new()));
-    let (port, _server) = spawn_matcher_server(
-        json!([]),
-        Uuid::nil(),
-        captured.clone(),
-    )
-    .await;
+    let (port, _server) = spawn_matcher_server(json!([]), Uuid::nil(), captured.clone()).await;
 
     let matcher = build_matcher(port, 0.5);
     matcher.set_label(speaker_id, "NewName").await.unwrap();
@@ -228,12 +220,7 @@ async fn test_matcher_set_label() {
 async fn test_matcher_accumulate_inserts_embedding() {
     let speaker_id = Uuid::new_v4();
     let captured = Arc::new(tokio::sync::Mutex::new(Vec::new()));
-    let (port, _server) = spawn_matcher_server(
-        json!([]),
-        Uuid::nil(),
-        captured.clone(),
-    )
-    .await;
+    let (port, _server) = spawn_matcher_server(json!([]), Uuid::nil(), captured.clone()).await;
 
     let matcher = build_matcher(port, 0.5);
     matcher

@@ -13,15 +13,20 @@ pub struct SegmentResult {
     pub speaker_label: Option<String>,
     #[serde(default)]
     pub seg_start_epoch_ms: i64,
+    /// Monotonic instant when segment processing started. Not serialized to the upstream agent.
+    #[serde(skip, default = "std::time::Instant::now")]
+    pub seg_start: std::time::Instant,
 }
 
 impl SegmentResult {
+    #[must_use]
     pub fn new(
         session_id: uuid::Uuid,
         transcript: whisper::Transcript,
         speaker_id: uuid::Uuid,
         speaker_label: Option<String>,
         seg_start_epoch_ms: i64,
+        seg_start: std::time::Instant,
     ) -> Self {
         Self {
             session_id,
@@ -29,6 +34,7 @@ impl SegmentResult {
             speaker_id,
             speaker_label,
             seg_start_epoch_ms,
+            seg_start,
         }
     }
 }

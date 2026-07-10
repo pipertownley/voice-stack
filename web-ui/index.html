@@ -141,6 +141,7 @@ let showTools = true;
 let micPaused = false;
 let ttsCtx = null;
 let ttsNextTime = null;
+let activeGen = 0;
 let asrLatencies = [];
 let spkIdLatencies = [];
 let spkMatchLatencies = [];
@@ -237,7 +238,9 @@ function addTurn(speaker, text, isAgent, thinking, toolCalls, latencyMs) {
   if (latencyMs != null) {
     const lat = document.createElement('div');
     lat.className = 'latency-badge';
-    lat.innerHTML = '<span>' + latencyMs + 'ms</span>';
+    const span = document.createElement('span');
+    span.textContent = latencyMs + 'ms';
+    lat.appendChild(span);
     div.appendChild(lat);
   }
 
@@ -264,7 +267,20 @@ function addTurn(speaker, text, isAgent, thinking, toolCalls, latencyMs) {
       const entry = document.createElement('div');
       entry.className = 'tool-entry';
       const argsStr = typeof tc.arguments === 'string' ? tc.arguments : JSON.stringify(tc.arguments);
-      entry.innerHTML = '<span class="tool-name">' + tc.name + '</span><span class="tool-args">(' + argsStr + ')</span> → <span class="tool-result">' + tc.result + '</span>';
+      const nameSpan = document.createElement('span');
+      nameSpan.className = 'tool-name';
+      nameSpan.textContent = tc.name;
+      const argsSpan = document.createElement('span');
+      argsSpan.className = 'tool-args';
+      argsSpan.textContent = '(' + argsStr + ')';
+      const arrow = document.createTextNode(' → ');
+      const resultSpan = document.createElement('span');
+      resultSpan.className = 'tool-result';
+      resultSpan.textContent = tc.result;
+      entry.appendChild(nameSpan);
+      entry.appendChild(argsSpan);
+      entry.appendChild(arrow);
+      entry.appendChild(resultSpan);
       detail.appendChild(entry);
     });
     wrap.appendChild(detail);
@@ -349,9 +365,15 @@ async function startSession() {
 
     ws.onmessage = (e) => {
       if (typeof e.data === 'string') {
-        const msg = JSON.parse(e.data);
+        let msg;
+        try {
+          msg = JSON.parse(e.data);
+        } catch (err) {
+          console.error('invalid json message:', e.data);
+          return;
+        }
         if (msg.type === 'interrupt') { stopCurrentAudio(); return; }
-        if (msg.type === 'tts_start') { handleTtsStart(msg.sample_rate || 24000); return; }
+        if (msg.type === 'tts_start') { activeGen = msg.gen || 0; handleTtsStart(msg.sample_rate || 24000); return; }
         if (msg.type === 'tts_end') { handleTtsEnd(); return; }
         if (msg.type === 'tts_first_byte') {
           if (msg.elapsed_ms != null) {
@@ -406,9 +428,11 @@ function handleTtsStart(sampleRate) {
 
 function handleTtsChunk(buffer) {
   if (!ttsCtx) return;
+  if (activeGen === 0) return;
   if (ttsNextTime === null) {
     ttsNextTime = ttsCtx.currentTime + 0.05;
   }
+  ttsNextTime = Math.max(ttsNextTime, ttsCtx.currentTime);
   const pcm = new Float32Array(buffer.byteLength / 2);
   const view = new DataView(buffer);
   for (let i = 0; i < pcm.length; i++) {
@@ -425,6 +449,7 @@ function handleTtsChunk(buffer) {
 
 function handleTtsEnd() {
   ttsNextTime = null;
+  activeGen = 0;
 }
 
 function stopCurrentAudio() {

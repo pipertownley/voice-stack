@@ -38,6 +38,7 @@ pub struct AiMemorySpeakerMatcher {
 }
 
 impl AiMemorySpeakerMatcher {
+    #[must_use]
     pub fn new(config: SpeakerMatcherConfig, ai_memory: AiMemoryClient) -> Self {
         Self { config, ai_memory }
     }
@@ -51,26 +52,31 @@ impl SpeakerMatcher for AiMemorySpeakerMatcher {
             .identify_speaker(embedding, Some(self.config.match_threshold))
             .await?;
 
-        match result {
-            Some(m) => {
-                let role = match m.speaker_role.as_str() {
-                    "agent" => SpeakerRole::Agent,
-                    _ => SpeakerRole::User,
-                };
-                let label = m.speaker_name.clone();
-                debug!(
-                    speaker_id = %m.speaker_id,
-                    ?label,
-                    distance = m.distance,
-                    "speaker matched via pool search"
-                );
-                Ok(SpeakerMatch { id: m.speaker_id, role: role.clone(), label })
-            }
-            None => {
-                let id = self.ai_memory.create_user_speaker(embedding).await?;
-                info!(speaker_id = %id, "enrolled new user speaker");
-                Ok(SpeakerMatch { id, role: SpeakerRole::User, label: None })
-            }
+        if let Some(m) = result {
+            let role = match m.speaker_role.as_str() {
+                "agent" => SpeakerRole::Agent,
+                _ => SpeakerRole::User,
+            };
+            let label = m.speaker_name.clone();
+            debug!(
+                speaker_id = %m.speaker_id,
+                ?label,
+                distance = m.distance,
+                "speaker matched via pool search"
+            );
+            Ok(SpeakerMatch {
+                id: m.speaker_id,
+                role,
+                label,
+            })
+        } else {
+            let id = self.ai_memory.create_user_speaker(embedding).await?;
+            info!(speaker_id = %id, "enrolled new user speaker");
+            Ok(SpeakerMatch {
+                id,
+                role: SpeakerRole::User,
+                label: None,
+            })
         }
     }
 
@@ -83,7 +89,9 @@ impl SpeakerMatcher for AiMemorySpeakerMatcher {
         embedding: &[f32],
         _old_embedding: Option<&[f32]>,
     ) -> anyhow::Result<()> {
-        self.ai_memory.insert_embedding(speaker_id, embedding).await?;
+        self.ai_memory
+            .insert_embedding(speaker_id, embedding)
+            .await?;
         debug!(speaker_id = %speaker_id, "accumulated embedding into pool");
         Ok(())
     }
@@ -103,7 +111,14 @@ impl SpeakerMatcher for AiMemorySpeakerMatcher {
 
     async fn set_label(&self, id: Uuid, label: &str) -> anyhow::Result<()> {
         self.ai_memory.set_speaker_name(id, label).await?;
-        self.ai_memory.upsert_memory(id, "user_name", serde_json::Value::String(label.into()), "identity").await?;
+        self.ai_memory
+            .upsert_memory(
+                id,
+                "user_name",
+                serde_json::Value::String(label.into()),
+                "identity",
+            )
+            .await?;
         info!(speaker_id = %id, label, "updated speaker label + stored user_name fact");
         Ok(())
     }
@@ -114,8 +129,11 @@ pub struct MockSpeakerMatcher {
 }
 
 impl MockSpeakerMatcher {
+    #[must_use]
     pub fn new() -> Self {
-        Self { next_id: std::sync::Mutex::new(Uuid::nil()) }
+        Self {
+            next_id: std::sync::Mutex::new(Uuid::nil()),
+        }
     }
 
     fn next_id(&self) -> Uuid {

@@ -17,6 +17,11 @@ pub struct VadSegment {
 /// previous call.
 pub trait Vad: Send + Sync {
     /// Process a chunk of 16-bit PCM samples and return completed speech segments.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the implementation cannot process the audio (for
+    /// example, an invalid sample rate or model inference failure).
     fn process(&mut self, samples: &[i16], sample_rate: u32) -> anyhow::Result<Vec<VadSegment>>;
 
     /// Flush any in-progress speech segment when the stream ends.

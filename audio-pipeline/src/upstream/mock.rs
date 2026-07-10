@@ -10,10 +10,12 @@ pub struct MockUpstreamSender {
 }
 
 impl MockUpstreamSender {
+    #[must_use]
     pub fn new() -> Self {
         Self { tx: None }
     }
 
+    #[must_use]
     pub fn with_sender(tx: mpsc::UnboundedSender<SegmentResult>) -> Self {
         Self { tx: Some(tx) }
     }

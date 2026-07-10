@@ -1,5 +1,5 @@
-use axum::extract::{Path, Query, State};
 use axum::Json;
+use axum::extract::{Path, Query, State};
 use serde::Deserialize;
 use uuid::Uuid;
 
@@ -16,7 +16,10 @@ pub async fn upsert_speaker(
     State(state): State<AppState>,
     Json(req): Json<UpsertSpeakerRequest>,
 ) -> AppResult<Json<serde_json::Value>> {
-    let id = state.storage.upsert_speaker(&req.name, &req.role).await
+    let id = state
+        .storage
+        .upsert_speaker(&req.name, &req.role)
+        .await
         .map_err(crate::error::AppError::internal)?;
     Ok(Json(serde_json::json!({"speaker_id": id})))
 }
@@ -31,7 +34,10 @@ pub async fn insert_embedding(
     Path(speaker_id): Path<Uuid>,
     Json(req): Json<InsertEmbeddingRequest>,
 ) -> AppResult<Json<()>> {
-    state.storage.insert_embedding(speaker_id, &req.embedding).await
+    state
+        .storage
+        .insert_embedding(speaker_id, &req.embedding)
+        .await
         .map_err(crate::error::AppError::internal)?;
     Ok(Json(()))
 }
@@ -45,13 +51,18 @@ pub struct SearchEmbeddingsRequest {
     pub max_distance: Option<f64>,
 }
 
-fn default_limit() -> i64 { 10 }
+fn default_limit() -> i64 {
+    10
+}
 
 pub async fn search_embeddings(
     State(state): State<AppState>,
     Json(req): Json<SearchEmbeddingsRequest>,
 ) -> AppResult<Json<Vec<crate::store::VoiceEmbeddingSearch>>> {
-    let results = state.storage.search_embeddings(&req.embedding, req.limit, req.max_distance).await
+    let results = state
+        .storage
+        .search_embeddings(&req.embedding, req.limit, req.max_distance)
+        .await
         .map_err(crate::error::AppError::internal)?;
     Ok(Json(results))
 }
@@ -59,7 +70,10 @@ pub async fn search_embeddings(
 pub async fn create_user_speaker(
     State(state): State<AppState>,
 ) -> AppResult<Json<serde_json::Value>> {
-    let id = state.storage.create_user_speaker().await
+    let id = state
+        .storage
+        .create_user_speaker()
+        .await
         .map_err(crate::error::AppError::internal)?;
     Ok(Json(serde_json::json!({"speaker_id": id})))
 }
@@ -68,7 +82,10 @@ pub async fn get_speaker(
     State(state): State<AppState>,
     Path(speaker_id): Path<Uuid>,
 ) -> AppResult<Json<crate::store::SpeakerInfo>> {
-    let speaker = state.storage.get_speaker(speaker_id).await
+    let speaker = state
+        .storage
+        .get_speaker(speaker_id)
+        .await
         .map_err(crate::error::AppError::internal)?
         .ok_or_else(|| crate::error::AppError::NotFound(format!("speaker {speaker_id}")))?;
     Ok(Json(speaker))
@@ -84,8 +101,21 @@ pub async fn set_speaker_name(
     Path(speaker_id): Path<Uuid>,
     Json(req): Json<SetSpeakerNameRequest>,
 ) -> AppResult<Json<()>> {
-    state.storage.set_speaker_name(speaker_id, &req.name).await
-        .map_err(crate::error::AppError::internal)?;
+    state
+        .storage
+        .set_speaker_name(speaker_id, &req.name)
+        .await
+        .map_err(|e| match e {
+            crate::store::StoreError::Database(sqlx::Error::Database(db_err))
+                if db_err.code().as_deref() == Some("23505") =>
+            {
+                crate::error::AppError::Conflict(format!(
+                    "speaker name '{}' is already in use",
+                    req.name
+                ))
+            }
+            _ => crate::error::AppError::internal(e),
+        })?;
     Ok(Json(()))
 }
 
@@ -99,14 +129,25 @@ pub struct UpsertMemoryRequest {
     pub embedding: Option<Vec<f32>>,
 }
 
-fn default_category() -> String { "general".into() }
+fn default_category() -> String {
+    "general".into()
+}
 
 pub async fn upsert_memory(
     State(state): State<AppState>,
     Path(speaker_id): Path<Uuid>,
     Json(req): Json<UpsertMemoryRequest>,
 ) -> AppResult<Json<()>> {
-    state.storage.upsert_memory(speaker_id, &req.key, req.content, &req.category, req.embedding.as_deref()).await
+    state
+        .storage
+        .upsert_memory(
+            speaker_id,
+            &req.key,
+            req.content,
+            &req.category,
+            req.embedding.as_deref(),
+        )
+        .await
         .map_err(crate::error::AppError::internal)?;
     Ok(Json(()))
 }
@@ -115,7 +156,10 @@ pub async fn get_memory(
     State(state): State<AppState>,
     Path((speaker_id, key)): Path<(Uuid, String)>,
 ) -> AppResult<Json<crate::store::SpeakerMemory>> {
-    let memory = state.storage.get_memory(speaker_id, &key).await
+    let memory = state
+        .storage
+        .get_memory(speaker_id, &key)
+        .await
         .map_err(crate::error::AppError::internal)?
         .ok_or_else(|| crate::error::AppError::NotFound(format!("memory {key}")))?;
     Ok(Json(memory))
@@ -133,7 +177,10 @@ pub async fn list_memories(
     Query(params): Query<ListMemoriesQuery>,
 ) -> AppResult<Json<Vec<crate::store::SpeakerMemory>>> {
     let memories = if let Some(cat) = &params.category {
-        state.storage.list_memories_by_category(speaker_id, cat).await
+        state
+            .storage
+            .list_memories_by_category(speaker_id, cat)
+            .await
     } else {
         state.storage.list_memories(speaker_id).await
     }
@@ -148,14 +195,19 @@ pub struct SearchMemoriesRequest {
     pub limit: i64,
 }
 
-fn default_search_limit() -> i64 { 5 }
+fn default_search_limit() -> i64 {
+    5
+}
 
 pub async fn search_memories(
     State(state): State<AppState>,
     Path(speaker_id): Path<Uuid>,
     Json(req): Json<SearchMemoriesRequest>,
 ) -> AppResult<Json<Vec<crate::store::MemorySearchResult>>> {
-    let results = state.storage.search_memories(speaker_id, &req.query_embedding, req.limit).await
+    let results = state
+        .storage
+        .search_memories(speaker_id, &req.query_embedding, req.limit)
+        .await
         .map_err(crate::error::AppError::internal)?;
     Ok(Json(results))
 }
@@ -173,7 +225,15 @@ pub async fn save_conversation_turns(
     Path(speaker_id): Path<Uuid>,
     Json(req): Json<SaveConversationRequest>,
 ) -> AppResult<Json<()>> {
-    state.storage.save_conversation_turns(speaker_id, &req.session_id, &req.turns, req.embeddings.as_deref()).await
+    state
+        .storage
+        .save_conversation_turns(
+            speaker_id,
+            &req.session_id,
+            &req.turns,
+            req.embeddings.as_deref(),
+        )
+        .await
         .map_err(crate::error::AppError::internal)?;
     Ok(Json(()))
 }
@@ -184,14 +244,19 @@ pub struct LoadConversationQuery {
     pub limit: i64,
 }
 
-fn default_conversation_limit() -> i64 { 100 }
+fn default_conversation_limit() -> i64 {
+    100
+}
 
 pub async fn load_conversation_turns(
     State(state): State<AppState>,
     Path(speaker_id): Path<Uuid>,
     Query(params): Query<LoadConversationQuery>,
 ) -> AppResult<Json<Vec<crate::store::ConversationTurn>>> {
-    let turns = state.storage.load_conversation_turns(speaker_id, params.limit).await
+    let turns = state
+        .storage
+        .load_conversation_turns(speaker_id, params.limit)
+        .await
         .map_err(crate::error::AppError::internal)?;
     Ok(Json(turns))
 }
@@ -203,14 +268,19 @@ pub struct SearchTurnsRequest {
     pub limit: i64,
 }
 
-fn default_turns_limit() -> i64 { 10 }
+fn default_turns_limit() -> i64 {
+    10
+}
 
 pub async fn search_turns(
     State(state): State<AppState>,
     Path(speaker_id): Path<Uuid>,
     Json(req): Json<SearchTurnsRequest>,
 ) -> AppResult<Json<Vec<crate::store::TurnSearchResult>>> {
-    let results = state.storage.search_turns(speaker_id, &req.query_embedding, req.limit).await
+    let results = state
+        .storage
+        .search_turns(speaker_id, &req.query_embedding, req.limit)
+        .await
         .map_err(crate::error::AppError::internal)?;
     Ok(Json(results))
 }

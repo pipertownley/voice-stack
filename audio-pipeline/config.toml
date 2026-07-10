@@ -45,6 +45,8 @@ cache_size = 32
 url = "http://127.0.0.1:8000"
 timeout_ms = 60000
 voice = "es_female"
+max_new_tokens = 4096
+initial_codec_chunk_frames = 1
 
 [dev]
 use_mocks = false

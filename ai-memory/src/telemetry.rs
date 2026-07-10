@@ -18,8 +18,7 @@ pub fn init_tracing(level: &str, directory: Option<&str>) -> TracingGuard {
             .with_target(true)
             .with_current_span(false);
 
-        let stdout_layer = tracing_subscriber::fmt::layer()
-            .pretty().with_target(true);
+        let stdout_layer = tracing_subscriber::fmt::layer().pretty().with_target(true);
 
         tracing_subscriber::registry()
             .with(env_filter)
@@ -29,8 +28,7 @@ pub fn init_tracing(level: &str, directory: Option<&str>) -> TracingGuard {
 
         TracingGuard(Some(guard))
     } else {
-        let stdout_layer = tracing_subscriber::fmt::layer()
-            .pretty().with_target(true);
+        let stdout_layer = tracing_subscriber::fmt::layer().pretty().with_target(true);
 
         tracing_subscriber::registry()
             .with(env_filter)

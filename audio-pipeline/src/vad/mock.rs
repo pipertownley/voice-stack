@@ -21,13 +21,16 @@ pub struct MockVad {
 }
 
 impl MockVad {
+    #[must_use]
     pub fn new(
         threshold: f32,
         min_speech_duration_ms: u64,
         min_silence_duration_ms: u64,
         sample_rate: u32,
     ) -> Self {
-        let ms_to_samples = |ms: u64| (ms as u32 * sample_rate / 1000) as usize;
+        let ms_to_samples = |ms: u64| {
+            usize::try_from((u128::from(ms) * u128::from(sample_rate)) / 1000).unwrap_or(usize::MAX)
+        };
         Self {
             threshold,
             min_speech_samples: ms_to_samples(min_speech_duration_ms),
@@ -45,7 +48,10 @@ impl Vad for MockVad {
             let end = self.sample_clock;
             self.current_speech_start = None;
             self.silence_samples = 0;
-            VadSegment { start_sample: start, end_sample: end }
+            VadSegment {
+                start_sample: start,
+                end_sample: end,
+            }
         })
     }
 
@@ -63,20 +69,14 @@ impl Vad for MockVad {
         let mut completed = Vec::new();
 
         for chunk in samples.chunks(frame_size) {
-            let rms = (chunk.iter().map(|s| (*s as f32).powi(2)).sum::<f32>()
-                / chunk.len().max(1) as f32)
-                .sqrt();
+            let rms = (chunk.iter().map(|s| f32::from(*s).powi(2)).sum::<f32>()
+                / f32::from(u16::try_from(chunk.len().max(1)).unwrap_or(1)))
+            .sqrt();
             let is_speech = rms > self.threshold;
             let chunk_start = self.sample_clock;
             let chunk_end = self.sample_clock + chunk.len();
 
-            trace!(
-                chunk_start,
-                chunk_end,
-                rms,
-                is_speech,
-                "mock vad frame"
-            );
+            trace!(chunk_start, chunk_end, rms, is_speech, "mock vad frame");
 
             match (self.current_speech_start, is_speech) {
                 (None, true) => {
@@ -117,19 +117,29 @@ impl Vad for MockVad {
 mod tests {
     use super::*;
 
-    fn sine_wave(freq: f32, duration_secs: f32, sample_rate: u32) -> Vec<i16> {
-        let num_samples = (duration_secs * sample_rate as f32) as usize;
+    fn square_wave(freq_hz: u32, duration_ms: u32, sample_rate: u32) -> Vec<i16> {
+        let num_samples = (usize::try_from(duration_ms).unwrap_or(usize::MAX)
+            * usize::try_from(sample_rate).unwrap_or(usize::MAX))
+            / 1000;
+        let period = (usize::try_from(sample_rate).unwrap_or(usize::MAX)
+            / usize::try_from(freq_hz).unwrap_or(usize::MAX))
+        .max(1);
+        let half_period = (period / 2).max(1);
         (0..num_samples)
             .map(|i| {
-                let t = i as f32 / sample_rate as f32;
-                let sample = (2.0 * std::f32::consts::PI * freq * t).sin() * 10000.0;
-                sample as i16
+                if (i / half_period) % 2 == 0 {
+                    10000
+                } else {
+                    -10000
+                }
             })
             .collect()
     }
 
-    fn silence(duration_secs: f32, sample_rate: u32) -> Vec<i16> {
-        let num_samples = (duration_secs * sample_rate as f32) as usize;
+    fn silence(duration_ms: u32, sample_rate: u32) -> Vec<i16> {
+        let num_samples = (usize::try_from(duration_ms).unwrap_or(usize::MAX)
+            * usize::try_from(sample_rate).unwrap_or(usize::MAX))
+            / 1000;
         vec![0i16; num_samples]
     }
 
@@ -137,9 +147,9 @@ mod tests {
     fn test_mock_vad_detects_speech() {
         let mut vad = MockVad::new(500.0, 200, 300, 16000);
         let mut audio = Vec::new();
-        audio.extend(silence(0.5, 16000));
-        audio.extend(sine_wave(440.0, 1.0, 16000));
-        audio.extend(silence(0.5, 16000));
+        audio.extend(silence(500, 16000));
+        audio.extend(square_wave(440, 1000, 16000));
+        audio.extend(silence(500, 16000));
 
         let segments = vad.process(&audio, 16000).unwrap();
         assert_eq!(segments.len(), 1);

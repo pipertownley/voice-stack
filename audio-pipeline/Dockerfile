@@ -16,8 +16,10 @@ RUN cargo build --release -p audio-pipeline
 # Build the real application.
 COPY audio-pipeline/src audio-pipeline/src
 COPY audio-pipeline/config.toml audio-pipeline/config.toml
-RUN curl -L -o audio-pipeline/silero_vad.onnx \
-      https://raw.githubusercontent.com/snakers4/silero-vad/master/src/silero_vad/data/silero_vad.onnx
+RUN curl -L -f -o audio-pipeline/silero_vad.onnx \
+      https://huggingface.co/runanywhere/silero-vad-v5/resolve/main/silero_vad.onnx \
+    && test -s audio-pipeline/silero_vad.onnx \
+    && test "$(stat -c %s audio-pipeline/silero_vad.onnx)" -gt 1000000
 RUN find audio-pipeline/src -type f -exec touch {} +
 RUN cargo build --release -p audio-pipeline
 

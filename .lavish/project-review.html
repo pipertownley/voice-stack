@@ -1,0 +1,345 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="luxury">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>voice-stack — Comprehensive Project Review</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/daisyui@5.5.19/daisyui.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/daisyui@5.5.19/themes.css">
+<script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4.2.4/dist/index.global.js"></script>
+<style>
+  body { font-family: system-ui, -apple-system, sans-serif; }
+  .file-ref { color: var(--color-primary); font-family: monospace; font-size: 0.75rem; }
+  .finding-card { border-left: 3px solid; }
+  .sev-critical { border-color: #dc2626; }
+  .sev-high { border-color: #f59e0b; }
+  .sev-medium { border-color: #0ea5e9; }
+  .sev-low { border-color: #22c55e; }
+  .compact p { margin: 0; }
+</style>
+</head>
+<body class="min-h-screen">
+
+<header class="py-6 px-8 border-b border-base-content/10">
+  <h1 class="text-2xl font-bold">voice-stack — Comprehensive Project Review</h1>
+  <p class="text-base-content/60 mt-1">64 findings across Rust, Python, Docker, and configuration.</p>
+  <div class="flex flex-wrap gap-2 mt-3">
+    <span class="badge badge-error">5 Critical</span>
+    <span class="badge badge-warning">12 High</span>
+    <span class="badge badge-info">28 Medium</span>
+    <span class="badge badge-success">19 Low</span>
+  </div>
+</header>
+
+<main class="mx-auto max-w-5xl px-8 py-8 space-y-8">
+
+<section class="alert alert-success">
+  <span><strong>Fixed during review:</strong> <code>web-ui/index.html:401-409</code> — <code>activeGen</code> was reset to 0 inside <code>handleTtsStart()</code>, causing all TTS chunks to be dropped. Removed the reset and redeployed <code>web-ui</code>.</span>
+</section>
+
+<!-- CRITICAL -->
+<section>
+  <h2 class="text-xl font-bold mb-3 flex items-center gap-2"><span class="badge badge-error">Critical</span></h2>
+  <div class="space-y-3">
+
+    <div class="card card-border bg-base-100 finding-card sev-critical">
+      <div class="card-body compact">
+        <h3 class="card-title text-base">All anonymous speakers collapse to one database row</h3>
+        <p class="file-ref">ai-memory/src/store/mod.rs:286, 405-408</p>
+        <p class="text-sm text-base-content/70 mt-1"><strong>Problem:</strong> <code>UNIQUE NULLS NOT DISTINCT (name, role)</code> plus <code>create_user_speaker</code> inserting <code>(NULL, 'user')</code> returns the same id for every unknown caller.</p>
+        <p class="text-sm text-base-content/70"><strong>Impact:</strong> Unknown users overwrite each other's memory and voice profile.</p>
+        <p class="text-sm text-base-content/70"><strong>Fix:</strong> Change constraint to <code>UNIQUE (name, role)</code> or insert a unique placeholder name.</p>
+      </div>
+    </div>
+
+    <div class="card card-border bg-base-100 finding-card sev-critical">
+      <div class="card-body compact">
+        <h3 class="card-title text-base">speaker-id-py crashes on GPU/MPS</h3>
+        <p class="file-ref">speaker-id-py/main.py:28-33, speaker-id-py/model/model.py:100</p>
+        <p class="text-sm text-base-content/70 mt-1"><strong>Problem:</strong> Model moved to CUDA/MPS but waveform stays on CPU; <code>mel_spectrogram()</code> force-calls <code>.cpu()</code>.</p>
+        <p class="text-sm text-base-content/70"><strong>Impact:</strong> 500 on every embedding request when GPU/MPS is available.</p>
+        <p class="text-sm text-base-content/70"><strong>Fix:</strong> Move waveform to model device before embed; remove unconditional <code>.cpu()</code>.</p>
+      </div>
+    </div>
+
+    <div class="card card-border bg-base-100 finding-card sev-critical">
+      <div class="card-body compact">
+        <h3 class="card-title text-base">Agent <code>/config</code> GET handler is syntactically broken</h3>
+        <p class="file-ref">agent/main.py:486</p>
+        <p class="text-sm text-base-content/70 mt-1"><strong>Problem:</strong> <code>@app.get("/config")</code> followed immediately by a <code>return</code> with no function body.</p>
+        <p class="text-sm text-base-content/70"><strong>Impact:</strong> Service fails to import/start.</p>
+        <p class="text-sm text-base-content/70"><strong>Fix:</strong> Add <code>async def get_config():</code> before the return.</p>
+      </div>
+    </div>
+
+    <div class="card card-border bg-base-100 finding-card sev-critical">
+      <div class="card-body compact">
+        <h3 class="card-title text-base">No authentication on any service</h3>
+        <p class="file-ref">audio-pipeline/src/router.rs:15-19, ai-memory/src/router.rs:10-23, agent/main.py:486,490, web-ui/main.py:25-30</p>
+        <p class="text-sm text-base-content/70 mt-1"><strong>Problem:</strong> WebSocket, memory, agent, enrollment, and config endpoints are all open.</p>
+        <p class="text-sm text-base-content/70"><strong>Impact:</strong> Anyone with network access can inject audio, overwrite speaker memories, and change agent settings.</p>
+        <p class="text-sm text-base-content/70"><strong>Fix:</strong> Add API-key middleware on every external surface.</p>
+      </div>
+    </div>
+
+    <div class="card card-border bg-base-100 finding-card sev-critical">
+      <div class="card-body compact">
+        <h3 class="card-title text-base">Default secrets and private IPs committed/embedded</h3>
+        <p class="file-ref">docker-compose.yml:6,98,71,83,97,109,123; agent/main.py:18,24; speaker-id-py/agent_voice.py:10; scripts/test_qwen_voice_clone.sh:25</p>
+        <p class="text-sm text-base-content/70 mt-1"><strong>Problem:</strong> Postgres password defaults to <code>postgres</code>, Whisper key hardcoded, LLM fallback key <code>none</code>, and multiple <code>192.168.1.x</code> / <code>riptide.local</code> addresses baked in.</p>
+        <p class="text-sm text-base-content/70"><strong>Impact:</strong> Credential leak; weak defaults; local-network assumptions break remote deployment.</p>
+        <p class="text-sm text-base-content/70"><strong>Fix:</strong> Remove all secret defaults; fail startup if required env vars missing; move host mappings to <code>.env</code>.</p>
+      </div>
+    </div>
+
+  </div>
+</section>
+
+<!-- HIGH -->
+<section>
+  <h2 class="text-xl font-bold mb-3 flex items-center gap-2"><span class="badge badge-warning">High</span></h2>
+  <div class="space-y-3">
+
+    <div class="card card-border bg-base-100 finding-card sev-high">
+      <div class="card-body compact">
+        <h3 class="card-title text-base">VAD drops trailing partial frames, desynchronising offsets</h3>
+        <p class="file-ref">audio-pipeline/src/vad/silero.rs:223-230</p>
+        <p class="text-sm text-base-content/70 mt-1"><strong>Problem:</strong> Loop breaks when <code>frame.len() < frame_size</code>, discarding partial frames.</p>
+        <p class="text-sm text-base-content/70"><strong>Impact:</strong> <code>sample_clock</code> lags real buffer; wrong audio slices, duplicated/missed speech.</p>
+        <p class="text-sm text-base-content/70"><strong>Fix:</strong> Buffer partial frame and prepend to next chunk.</p>
+      </div>
+    </div>
+
+    <div class="card card-border bg-base-100 finding-card sev-high">
+      <div class="card-body compact">
+        <h3 class="card-title text-base">VAD is never reset on interrupt</h3>
+        <p class="file-ref">audio-pipeline/src/vad/mod.rs:37, audio-pipeline/src/handler/websocket.rs:169-176</p>
+        <p class="text-sm text-base-content/70 mt-1"><strong>Problem:</strong> <code>reset_speech</code> exists but is never called; aborting TTS does not reset VAD state.</p>
+        <p class="text-sm text-base-content/70"><strong>Impact:</strong> TTS echo can loop back through VAD, creating false-positive speech segments.</p>
+        <p class="text-sm text-base-content/70"><strong>Fix:</strong> Add <code>AudioEvent::ResetVad</code>, send on interrupt, call <code>vad.reset_speech()</code>.</p>
+      </div>
+    </div>
+
+    <div class="card card-border bg-base-100 finding-card sev-high">
+      <div class="card-body compact">
+        <h3 class="card-title text-base">Unbounded mpsc channels</h3>
+        <p class="file-ref">audio-pipeline/src/handler/websocket.rs:107-111, audio-pipeline/src/session/mod.rs:68-70</p>
+        <p class="text-sm text-base-content/70 mt-1"><strong>Problem:</strong> <code>UnboundedSender</code>/<code>UnboundedReceiver</code> used everywhere.</p>
+        <p class="text-sm text-base-content/70"><strong>Impact:</strong> Slow client or upstream can exhaust memory.</p>
+        <p class="text-sm text-base-content/70"><strong>Fix:</strong> Use bounded channels with explicit drop/backpressure policy.</p>
+      </div>
+    </div>
+
+    <div class="card card-border bg-base-100 finding-card sev-high">
+      <div class="card-body compact">
+        <h3 class="card-title text-base">Agent <code>httpx.AsyncClient</code> never closed</h3>
+        <p class="file-ref">agent/main.py:42,46-50</p>
+        <p class="text-sm text-base-content/70 mt-1"><strong>Problem:</strong> Client created at module scope, never shut down.</p>
+        <p class="text-sm text-base-content/70"><strong>Impact:</strong> Connection pool leaks on shutdown.</p>
+        <p class="text-sm text-base-content/70"><strong>Fix:</strong> Manage client in FastAPI lifespan.</p>
+      </div>
+    </div>
+
+    <div class="card card-border bg-base-100 finding-card sev-high">
+      <div class="card-body compact">
+        <h3 class="card-title text-base">Unbounded in-memory caches</h3>
+        <p class="file-ref">agent/main.py:39,43</p>
+        <p class="text-sm text-base-content/70 mt-1"><strong>Problem:</strong> <code>conversations</code> and <code>_embed_cache</code> grow forever.</p>
+        <p class="text-sm text-base-content/70"><strong>Impact:</strong> Memory grows unbounded per session/unique text.</p>
+        <p class="text-sm text-base-content/70"><strong>Fix:</strong> Use <code>functools.lru_cache</code> or TTL/size limits; cap conversation history.</p>
+      </div>
+    </div>
+
+    <div class="card card-border bg-base-100 finding-card sev-high">
+      <div class="card-body compact">
+        <h3 class="card-title text-base"><code>speaker_id</code> interpolated directly into URLs</h3>
+        <p class="file-ref">agent/main.py:84,102,127,148,173,215,229</p>
+        <p class="text-sm text-base-content/70 mt-1"><strong>Problem:</strong> Speaker id inserted into paths without validation/encoding.</p>
+        <p class="text-sm text-base-content/70"><strong>Impact:</strong> Path-traversal possible (e.g. <code>../other</code>).</p>
+        <p class="text-sm text-base-content/70"><strong>Fix:</strong> Validate format (alphanumeric/hyphen) or URL-encode.</p>
+      </div>
+    </div>
+
+    <div class="card card-border bg-base-100 finding-card sev-high">
+      <div class="card-body compact">
+        <h3 class="card-title text-base">XSS in web-ui tool rendering</h3>
+        <p class="file-ref">web-ui/index.html:268</p>
+        <p class="text-sm text-base-content/70 mt-1"><strong>Problem:</strong> <code>entry.innerHTML = ...</code> with tool arguments/results.</p>
+        <p class="text-sm text-base-content/70"><strong>Impact:</strong> Tool results can contain user-controlled text → XSS.</p>
+        <p class="text-sm text-base-content/70"><strong>Fix:</strong> Build nodes with <code>textContent</code> instead of <code>innerHTML</code>.</p>
+      </div>
+    </div>
+
+    <div class="card card-border bg-base-100 finding-card sev-high">
+      <div class="card-body compact">
+        <h3 class="card-title text-base">Storage errors all become HTTP 500</h3>
+        <p class="file-ref">ai-memory/src/handler/store.rs</p>
+        <p class="text-sm text-base-content/70 mt-1"><strong>Problem:</strong> Every <code>StoreError</code> maps to <code>AppError::internal</code>.</p>
+        <p class="text-sm text-base-content/70"><strong>Impact:</strong> Dimension mismatches, duplicate names, empty embeddings return 500 instead of 400/409.</p>
+        <p class="text-sm text-base-content/70"><strong>Fix:</strong> Add <code>BadRequest</code>/<code>Conflict</code> variants to <code>AppError</code> and validate inputs.</p>
+      </div>
+    </div>
+
+    <div class="card card-border bg-base-100 finding-card sev-high">
+      <div class="card-body compact">
+        <h3 class="card-title text-base"><code>set_speaker_name</code> can violate uniqueness and 500</h3>
+        <p class="file-ref">ai-memory/src/store/mod.rs:412-417</p>
+        <p class="text-sm text-base-content/70 mt-1"><strong>Problem:</strong> <code>UPDATE speakers SET name = $1</code> without conflict handling.</p>
+        <p class="text-sm text-base-content/70"><strong>Impact:</strong> Duplicate <code>(name, role)</code> throws unhandled DB error.</p>
+        <p class="text-sm text-base-content/70"><strong>Fix:</strong> Catch unique violation or return 409.</p>
+      </div>
+    </div>
+
+    <div class="card card-border bg-base-100 finding-card sev-high">
+      <div class="card-body compact">
+        <h3 class="card-title text-base"><code>agent_task</code> latency underflow on clock skew</h3>
+        <p class="file-ref">audio-pipeline/src/session/mod.rs:286</p>
+        <p class="text-sm text-base-content/70 mt-1"><strong>Problem:</strong> Casts <code>timestamp_millis() - seg_start_epoch_ms</code> to <code>u64</code>.</p>
+        <p class="text-sm text-base-content/70"><strong>Impact:</strong> Negative result panics on underflow.</p>
+        <p class="text-sm text-base-content/70"><strong>Fix:</strong> Use <code>saturating_sub</code> or <code>.max(0)</code>.</p>
+      </div>
+    </div>
+
+    <div class="card card-border bg-base-100 finding-card sev-high">
+      <div class="card-body compact">
+        <h3 class="card-title text-base">Rust dependency advisories</h3>
+        <p class="file-ref">Cargo.lock</p>
+        <p class="text-sm text-base-content/70 mt-1"><strong>Problem:</strong> <code>cargo audit</code> found RUSTSEC issues in <code>rsa</code>, <code>time</code>, <code>tokio-tar</code>, <code>anyhow</code>, <code>rustls-pemfile</code>.</p>
+        <p class="text-sm text-base-content/70"><strong>Impact:</strong> Known vulnerabilities and unsound code in production dependencies.</p>
+        <p class="text-sm text-base-content/70"><strong>Fix:</strong> <code>cargo update -p anyhow -p time</code>; replace/remove <code>tokio-tar</code>/<code>rsa</code>; pin <code>anyhow >= 1.0.103</code>.</p>
+      </div>
+    </div>
+
+    <div class="card card-border bg-base-100 finding-card sev-high">
+      <div class="card-body compact">
+        <h3 class="card-title text-base">Enrollment endpoints return raw upstream errors</h3>
+        <p class="file-ref">audio-pipeline/src/enrollment/mod.rs:37,53,60; audio-pipeline/src/enrollment/user.rs:43,53; audio-pipeline/src/router.rs:44</p>
+        <p class="text-sm text-base-content/70 mt-1"><strong>Problem:</strong> Downstream/TTS error strings forwarded to clients as-is.</p>
+        <p class="text-sm text-base-content/70"><strong>Impact:</strong> Information leak; inconsistent status codes.</p>
+        <p class="text-sm text-base-content/70"><strong>Fix:</strong> Return <code>AppResult</code> from all handlers with sanitized error messages.</p>
+      </div>
+    </div>
+
+  </div>
+</section>
+
+<!-- MEDIUM -->
+<section>
+  <h2 class="text-xl font-bold mb-3 flex items-center gap-2"><span class="badge badge-info">Medium</span></h2>
+  <div class="space-y-3">
+
+    <div class="card card-border bg-base-100 finding-card sev-medium"><div class="card-body compact"><h3 class="card-title text-base"><code>AgentResponse.tts_first_ms</code> always <code>None</code></h3><p class="file-ref">audio-pipeline/src/session/mod.rs:297</p><p class="text-sm text-base-content/70 mt-1"><strong>Problem:</strong> Hardcoded <code>tts_first_ms: None</code>.</p><p class="text-sm text-base-content/70"><strong>Fix:</strong> Populate from <code>TtsFirstChunk</code> or remove the field.</p></div></div>
+
+    <div class="card card-border bg-base-100 finding-card sev-medium"><div class="card-body compact"><h3 class="card-title text-base">Silero VAD init failure drops socket silently</h3><p class="file-ref">audio-pipeline/src/handler/websocket.rs:92-103</p><p class="text-sm text-base-content/70 mt-1"><strong>Problem:</strong> Returns from <code>handle_socket</code> without sending close frame or error event.</p><p class="text-sm text-base-content/70"><strong>Fix:</strong> Send WebSocket error/close frame before returning.</p></div></div>
+
+    <div class="card card-border bg-base-100 finding-card sev-medium"><div class="card-body compact"><h3 class="card-title text-base"><code>handle_socket</code> does not await VAD/segment/agent tasks</h3><p class="file-ref">audio-pipeline/src/handler/websocket.rs:113-137</p><p class="text-sm text-base-content/70 mt-1"><strong>Problem:</strong> Spawns tasks but only awaits event/writer handles.</p><p class="text-sm text-base-content/70"><strong>Fix:</strong> Collect join handles and await/abort them.</p></div></div>
+
+    <div class="card card-border bg-base-100 finding-card sev-medium"><div class="card-body compact"><h3 class="card-title text-base"><code>MockVad</code> hardcodes 160-sample frames</h3><p class="file-ref">audio-pipeline/src/vad/mock.rs:62</p><p class="text-sm text-base-content/70 mt-1"><strong>Problem:</strong> Assumes 16 kHz regardless of <code>sample_rate</code> argument.</p><p class="text-sm text-base-content/70"><strong>Fix:</strong> Compute frame size from <code>sample_rate</code>.</p></div></div>
+
+    <div class="card card-border bg-base-100 finding-card sev-medium"><div class="card-body compact"><h3 class="card-title text-base"><code>resample_i16</code> extrapolates last sample to zero</h3><p class="file-ref">audio-pipeline/src/tts/resample.rs:17</p><p class="text-sm text-base-content/70 mt-1"><strong>Problem:</strong> Linear interpolation with no anti-aliasing; last sample interpolated toward 0.</p><p class="text-sm text-base-content/70"><strong>Fix:</strong> Replace with real resampler (e.g. <code>rubato</code>) or document limitation.</p></div></div>
+
+    <div class="card card-border bg-base-100 finding-card sev-medium"><div class="card-body compact"><h3 class="card-title text-base">New <code>MelSpectrogram</code> transform allocated per call</h3><p class="file-ref">speaker-id-py/model/model.py:105</p><p class="text-sm text-base-content/70 mt-1"><strong>Problem:</strong> <code>MelSpectrogram</code> created on every <code>embed()</code> call.</p><p class="text-sm text-base-content/70"><strong>Fix:</strong> Instantiate once at module load or as model attribute.</p></div></div>
+
+    <div class="card card-border bg-base-100 finding-card sev-medium"><div class="card-body compact"><h3 class="card-title text-base">Speaker-ID rate check is brittle</h3><p class="file-ref">speaker-id-py/main.py:61</p><p class="text-sm text-base-content/70 mt-1"><strong>Problem:</strong> <code>"rate=16000"</code> fails for <code>"audio/L16; rate=16000"</code>.</p><p class="text-sm text-base-content/70"><strong>Fix:</strong> Normalize whitespace or parse with regex.</p></div></div>
+
+    <div class="card card-border bg-base-100 finding-card sev-medium"><div class="card-body compact"><h3 class="card-title text-base">Speaker-ID inference has no error handling</h3><p class="file-ref">speaker-id-py/main.py:77</p><p class="text-sm text-base-content/70 mt-1"><strong>Problem:</strong> Model inference unwrapped.</p><p class="text-sm text-base-content/70"><strong>Fix:</strong> Wrap in try/except and return clean JSON error.</p></div></div>
+
+    <div class="card card-border bg-base-100 finding-card sev-medium"><div class="card-body compact"><h3 class="card-title text-base">Agent tool handlers raise <code>KeyError</code></h3><p class="file-ref">agent/main.py:383,386,160</p><p class="text-sm text-base-content/70 mt-1"><strong>Problem:</strong> Direct <code>args["query"]</code> / <code>args["name"]</code> / <code>t['text']</code> access.</p><p class="text-sm text-base-content/70"><strong>Fix:</strong> Use <code>.get()</code> with validation.</p></div></div>
+
+    <div class="card card-border bg-base-100 finding-card sev-medium"><div class="card-body compact"><h3 class="card-title text-base">Agent idle timer exceptions unretrieved</h3><p class="file-ref">agent/main.py:294-299</p><p class="text-sm text-base-content/70 mt-1"><strong>Problem:</strong> <code>summarize_and_close</code> failure in background task is unhandled.</p><p class="text-sm text-base-content/70"><strong>Fix:</strong> Wrap <code>delayed()</code> body in try/except and cancel cleanly.</p></div></div>
+
+    <div class="card card-border bg-base-100 finding-card sev-medium"><div class="card-body compact"><h3 class="card-title text-base">Agent wastes embedding calls on agent turns</h3><p class="file-ref">agent/main.py:69-72,195-196</p><p class="text-sm text-base-content/70 mt-1"><strong>Problem:</strong> Agent turns are embedded then discarded.</p><p class="text-sm text-base-content/70"><strong>Fix:</strong> Filter turns before <code>embed_conversation_turns</code>.</p></div></div>
+
+    <div class="card card-border bg-base-100 finding-card sev-medium"><div class="card-body compact"><h3 class="card-title text-base">Agent relevance score assumes distance ∈ [0,1]</h3><p class="file-ref">agent/main.py:114</p><p class="text-sm text-base-content/70 mt-1"><strong>Problem:</strong> <code>1 - m['distance']</code> can be negative or >1.</p><p class="text-sm text-base-content/70"><strong>Fix:</strong> Clamp or return raw distance.</p></div></div>
+
+    <div class="card card-border bg-base-100 finding-card sev-medium"><div class="card-body compact"><h3 class="card-title text-base"><code>web-ui</code> <code>PIPELINE_WS_URL</code> points to <code>localhost</code></h3><p class="file-ref">docker-compose.yml:131</p><p class="text-sm text-base-content/70 mt-1"><strong>Problem:</strong> <code>ws://localhost:3002/ws</code> inside container.</p><p class="text-sm text-base-content/70"><strong>Fix:</strong> Use <code>ws://audio-pipeline:3002/ws</code>.</p></div></div>
+
+    <div class="card card-border bg-base-100 finding-card sev-medium"><div class="card-body compact"><h3 class="card-title text-base"><code>web-ui</code> <code>JSON.parse</code> without try/catch</h3><p class="file-ref">web-ui/index.html:353</p><p class="text-sm text-base-content/70 mt-1"><strong>Problem:</strong> <code>JSON.parse(e.data)</code> unwrapped.</p><p class="text-sm text-base-content/70"><strong>Fix:</strong> Wrap in try/catch.</p></div></div>
+
+    <div class="card card-border bg-base-100 finding-card sev-medium"><div class="card-body compact"><h3 class="card-title text-base"><code>web-ui/main.py</code> injects <code>BUILD_ID</code> raw into HTML</h3><p class="file-ref">web-ui/main.py:21</p><p class="text-sm text-base-content/70 mt-1"><strong>Problem:</strong> Env value substituted directly into HTML string.</p><p class="text-sm text-base-content/70"><strong>Fix:</strong> HTML-escape replacement or use a template engine.</p></div></div>
+
+    <div class="card card-border bg-base-100 finding-card sev-medium"><div class="card-body compact"><h3 class="card-title text-base"><code>SpeakerMatcherConfig.cache_size</code> unused</h3><p class="file-ref">audio-pipeline/src/config.rs:81,185,259</p><p class="text-sm text-base-content/70 mt-1"><strong>Problem:</strong> Config field referenced only in tests.</p><p class="text-sm text-base-content/70"><strong>Fix:</strong> Implement cache or remove field.</p></div></div>
+
+    <div class="card card-border bg-base-100 finding-card sev-medium"><div class="card-body compact"><h3 class="card-title text-base"><code>SpeakerMatcher::accumulate</code> dead parameter</h3><p class="file-ref">audio-pipeline/src/speaker/mod.rs:15-22</p><p class="text-sm text-base-content/70 mt-1"><strong>Problem:</strong> <code>_old_embedding</code> kept but unused.</p><p class="text-sm text-base-content/70"><strong>Fix:</strong> Remove it or use it.</p></div></div>
+
+    <div class="card card-border bg-base-100 finding-card sev-medium"><div class="card-body compact"><h3 class="card-title text-base">Segment padding hardcoded</h3><p class="file-ref">audio-pipeline/src/session/mod.rs:169</p><p class="text-sm text-base-content/70 mt-1"><strong>Problem:</strong> 0.2 s padding hardcoded.</p><p class="text-sm text-base-content/70"><strong>Fix:</strong> Move to config.</p></div></div>
+
+    <div class="card card-border bg-base-100 finding-card sev-medium"><div class="card-body compact"><h3 class="card-title text-base">Purge interval hardcoded</h3><p class="file-ref">ai-memory/src/main.rs:29-37</p><p class="text-sm text-base-content/70 mt-1"><strong>Problem:</strong> 3600 s hardcoded.</p><p class="text-sm text-base-content/70"><strong>Fix:</strong> Expose via config/env.</p></div></div>
+
+    <div class="card card-border bg-base-100 finding-card sev-medium"><div class="card-body compact"><h3 class="card-title text-base">Trace latency logged in nanoseconds</h3><p class="file-ref">ai-memory/src/router.rs:27</p><p class="text-sm text-base-content/70 mt-1"><strong>Problem:</strong> <code>LatencyUnit::Nanos</code>.</p><p class="text-sm text-base-content/70"><strong>Fix:</strong> Use millis.</p></div></div>
+
+    <div class="card card-border bg-base-100 finding-card sev-medium"><div class="card-body compact"><h3 class="card-title text-base">Agent module-level prompt read crashes import</h3><p class="file-ref">agent/main.py:28-30</p><p class="text-sm text-base-content/70 mt-1"><strong>Problem:</strong> <code>open(PROMPT_FILE)</code> at import time.</p><p class="text-sm text-base-content/70"><strong>Fix:</strong> Load inside FastAPI lifespan with try/except.</p></div></div>
+
+    <div class="card card-border bg-base-100 finding-card sev-medium"><div class="card-body compact"><h3 class="card-title text-base">Agent sends OpenAI-only params to every provider</h3><p class="file-ref">agent/main.py:447-451,421-424</p><p class="text-sm text-base-content/70 mt-1"><strong>Problem:</strong> <code>reasoning_effort</code> / <code>thinking</code> / <code>reasoning_content</code> sent regardless of provider.</p><p class="text-sm text-base-content/70"><strong>Fix:</strong> Gate behind provider detection or env flag.</p></div></div>
+
+    <div class="card card-border bg-base-100 finding-card sev-medium"><div class="card-body compact"><h3 class="card-title text-base"><code>test_qwen_voice_clone.sh</code> builds JSON via heredoc</h3><p class="file-ref">scripts/test_qwen_voice_clone.sh:123-131,165-175,177-186</p><p class="text-sm text-base-content/70 mt-1"><strong>Problem:</strong> Unescaped prompt/ref_text inserted into JSON body.</p><p class="text-sm text-base-content/70"><strong>Fix:</strong> Use <code>jq</code> or proper JSON encoding.</p></div></div>
+
+    <div class="card card-border bg-base-100 finding-card sev-medium"><div class="card-body compact"><h3 class="card-title text-base"><code>test_qwen_voice_clone.sh</code> delete path not URL-encoded</h3><p class="file-ref">scripts/test_qwen_voice_clone.sh:112</p><p class="text-sm text-base-content/70 mt-1"><strong>Problem:</strong> <code>VOICE_NAME</code> inserted directly into URL path.</p><p class="text-sm text-base-content/70"><strong>Fix:</strong> URL-encode <code>VOICE_NAME</code>.</p></div></div>
+
+    <div class="card card-border bg-base-100 finding-card sev-medium"><div class="card-body compact"><h3 class="card-title text-base">No similarity index on <code>voice_embeddings</code></h3><p class="file-ref">ai-memory/src/store/mod.rs:306-313,1101-1126</p><p class="text-sm text-base-content/70 mt-1"><strong>Problem:</strong> Only <code>speaker_id</code> indexed; <code>ORDER BY embedding <=> $1::vector</code> scans full table.</p><p class="text-sm text-base-content/70"><strong>Fix:</strong> Add HNSW index on <code>embedding vector_cosine_ops</code>.</p></div></div>
+
+    <div class="card card-border bg-base-100 finding-card sev-medium"><div class="card-body compact"><h3 class="card-title text-base"><code>ai-memory</code> migration silently loses legacy facts</h3><p class="file-ref">ai-memory/src/store/mod.rs:447-455</p><p class="text-sm text-base-content/70 mt-1"><strong>Problem:</strong> <code>ON CONFLICT DO NOTHING</code> drops duplicates.</p><p class="text-sm text-base-content/70"><strong>Fix:</strong> Review and either update or warn.</p></div></div>
+
+    <div class="card card-border bg-base-100 finding-card sev-medium"><div class="card-body compact"><h3 class="card-title text-base"><code>ort</code> pinned to pre-release</h3><p class="file-ref">audio-pipeline/Cargo.toml:29</p><p class="text-sm text-base-content/70 mt-1"><strong>Problem:</strong> <code>ort = "=2.0.0-rc.10"</code>.</p><p class="text-sm text-base-content/70"><strong>Fix:</strong> Pin stable release when available.</p></div></div>
+
+    <div class="card card-border bg-base-100 finding-card sev-medium"><div class="card-body compact"><h3 class="card-title text-base"><code>/config</code> accepts any string for <code>reasoning_effort</code></h3><p class="file-ref">agent/main.py:496-504</p><p class="text-sm text-base-content/70 mt-1"><strong>Problem:</strong> No enum validation.</p><p class="text-sm text-base-content/70"><strong>Fix:</strong> Validate <code>low</code>/<code>medium</code>/<code>high</code>/<code>max</code>.</p></div></div>
+
+    <div class="card card-border bg-base-100 finding-card sev-medium"><div class="card-body compact"><h3 class="card-title text-base"><code>web-ui</code> effort slider returns -1</h3><p class="file-ref">web-ui/index.html:166</p><p class="text-sm text-base-content/70 mt-1"><strong>Problem:</strong> <code>EFFORT_MAP.indexOf(cfg.reasoning_effort)</code> returns -1 for unknown values.</p><p class="text-sm text-base-content/70"><strong>Fix:</strong> Fallback to default index.</p></div></div>
+
+  </div>
+</section>
+
+<!-- LOW -->
+<section>
+  <h2 class="text-xl font-bold mb-3 flex items-center gap-2"><span class="badge badge-success">Low</span></h2>
+  <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+
+    <div class="card card-border bg-base-100 finding-card sev-low"><div class="card-body compact"><h3 class="card-title text-base">Duplicate e2e test scripts</h3><p class="file-ref">scripts/e2e_wav_test.py, scripts/e2e_stream_test.py</p><p class="text-sm text-base-content/70 mt-1">Nearly identical. Delete one or extract shared logic.</p></div></div>
+
+    <div class="card card-border bg-base-100 finding-card sev-low"><div class="card-body compact"><h3 class="card-title text-base"><code>agent_voice.py</code> unused / hardcoded</h3><p class="file-ref">speaker-id-py/agent_voice.py</p><p class="text-sm text-base-content/70 mt-1">Hardcoded private IP and model. Remove or env-var it.</p></div></div>
+
+    <div class="card card-border bg-base-100 finding-card sev-low"><div class="card-body compact"><h3 class="card-title text-base">Inconsistent logging across Python services</h3><p class="file-ref">agent/main.py, speaker-id-py/main.py</p><p class="text-sm text-base-content/70 mt-1"><code>logging</code> vs <code>print</code>. Standardize on <code>logging</code>.</p></div></div>
+
+    <div class="card card-border bg-base-100 finding-card sev-low"><div class="card-body compact"><h3 class="card-title text-base">Inconsistent device handling</h3><p class="file-ref">speaker-id-py/*.py</p><p class="text-sm text-base-content/70 mt-1">Training supports CUDA/MPS/CPU; service/eval scripts differ. Centralize helper.</p></div></div>
+
+    <div class="card card-border bg-base-100 finding-card sev-low"><div class="card-body compact"><h3 class="card-title text-base">Requirements split incomplete</h3><p class="file-ref">speaker-id-py/requirements.txt, requirements-training.txt</p><p class="text-sm text-base-content/70 mt-1">Missing <code>soundfile</code>, <code>openai</code>, <code>speechbrain</code>, <code>wespeaker</code>. Add extras or lock files.</p></div></div>
+
+    <div class="card card-border bg-base-100 finding-card sev-low"><div class="card-body compact"><h3 class="card-title text-base">Per-service <code>Cargo.lock</code> files</h3><p class="file-ref">audio-pipeline/Cargo.lock, ai-memory/Cargo.lock</p><p class="text-sm text-base-content/70 mt-1">Duplicates root lockfile. Delete; rely on workspace <code>Cargo.lock</code>.</p></div></div>
+
+    <div class="card card-border bg-base-100 finding-card sev-low"><div class="card-body compact"><h3 class="card-title text-base">Workspace deps declared but not used</h3><p class="file-ref">Cargo.toml</p><p class="text-sm text-base-content/70 mt-1"><code>workspace.dependencies</code> exists but members specify their own versions. Use <code>workspace = true</code>.</p></div></div>
+
+    <div class="card card-border bg-base-100 finding-card sev-low"><div class="card-body compact"><h3 class="card-title text-base">Base images not pinned by digest</h3><p class="file-ref">all Dockerfiles</p><p class="text-sm text-base-content/70 mt-1"><code>rust:1.85-bookworm</code>, <code>python:3.11-slim</code>, etc. Pin by digest.</p></div></div>
+
+    <div class="card card-border bg-base-100 finding-card sev-low"><div class="card-body compact"><h3 class="card-title text-base">Containers run as root</h3><p class="file-ref">all Dockerfiles</p><p class="text-sm text-base-content/70 mt-1">Add non-root <code>USER</code>.</p></div></div>
+
+    <div class="card card-border bg-base-100 finding-card sev-low"><div class="card-body compact"><h3 class="card-title text-base"><code>silero_vad.onnx</code> downloaded without checksum</h3><p class="file-ref">audio-pipeline/Dockerfile:19-20</p><p class="text-sm text-base-content/70 mt-1">Verify SHA-256 after download.</p></div></div>
+
+    <div class="card card-border bg-base-100 finding-card sev-low"><div class="card-body compact"><h3 class="card-title text-base">VAD segment end includes silence trigger frame</h3><p class="file-ref">audio-pipeline/src/vad/mock.rs:93-99, audio-pipeline/src/vad/silero.rs:172-183</p><p class="text-sm text-base-content/70 mt-1">Use <code>chunk_start</code> as end.</p></div></div>
+
+    <div class="card card-border bg-base-100 finding-card sev-low"><div class="card-body compact"><h3 class="card-title text-base">Turn ordering tie-break undefined</h3><p class="file-ref">ai-memory/src/store/mod.rs:585-597, ai-memory/tests/store_test.rs:277-305</p><p class="text-sm text-base-content/70 mt-1"><code>ORDER BY created_at DESC</code> with no secondary key. Order by <code>id DESC</code> or distinct timestamps.</p></div></div>
+
+    <div class="card card-border bg-base-100 finding-card sev-low"><div class="card-body compact"><h3 class="card-title text-base">No Silero VAD tests</h3><p class="file-ref">audio-pipeline/src/vad/silero.rs</p><p class="text-sm text-base-content/70 mt-1">Add model-load and partial-frame tests.</p></div></div>
+
+    <div class="card card-border bg-base-100 finding-card sev-low"><div class="card-body compact"><h3 class="card-title text-base"><code>websocket_integration.rs</code> doesn't test interrupt/echo</h3><p class="file-ref">audio-pipeline/tests/websocket_integration.rs</p><p class="text-sm text-base-content/70 mt-1">Add test verifying TTS interruption and no echo.</p></div></div>
+
+    <div class="card card-border bg-base-100 finding-card sev-low"><div class="card-body compact"><h3 class="card-title text-base">Agent default <code>SESSION_TIMEOUT</code> inconsistent</h3><p class="file-ref">agent/main.py:21, docker-compose.yml:67</p><p class="text-sm text-base-content/70 mt-1">60 s vs 1800 s. Align or remove default.</p></div></div>
+
+    <div class="card card-border bg-base-100 finding-card sev-low"><div class="card-body compact"><h3 class="card-title text-base"><code>audio-pipeline/src/main.rs</code> ignores <code>.env</code> load errors</h3><p class="file-ref">audio-pipeline/src/main.rs:19</p><p class="text-sm text-base-content/70 mt-1"><code>.ok()</code> swallows load errors. Warn on non-NotFound errors.</p></div></div>
+
+    <div class="card card-border bg-base-100 finding-card sev-low"><div class="card-body compact"><h3 class="card-title text-base"><code>ai-memory/src/main.rs</code> env parse warnings before tracing</h3><p class="file-ref">ai-memory/src/main.rs:29-37</p><p class="text-sm text-base-content/70 mt-1"><code>eprintln!</code> before tracing init. Buffer or defer logs.</p></div></div>
+
+    <div class="card card-border bg-base-100 finding-card sev-low"><div class="card-body compact"><h3 class="card-title text-base"><code>ai-memory/.env.example</code> quotes in <code>LOG_DIRECTORY</code></h3><p class="file-ref">ai-memory/.env.example:5</p><p class="text-sm text-base-content/70 mt-1"><code>LOG_DIRECTORY="logs"</code> includes literal quotes. Remove quotes.</p></div></div>
+
+    <div class="card card-border bg-base-100 finding-card sev-low"><div class="card-body compact"><h3 class="card-title text-base">Health response leaks internal URLs</h3><p class="file-ref">audio-pipeline/src/router.rs:24-30</p><p class="text-sm text-base-content/70 mt-1">Returns <code>whisper_url</code> and <code>speaker_id_url</code>. Remove or restrict.</p></div></div>
+
+  </div>
+</section>
+
+</main>
+
+<footer class="text-center text-xs text-base-content/40 py-6">
+  voice-stack comprehensive review · 64 findings
+</footer>
+
+</body>
+</html>

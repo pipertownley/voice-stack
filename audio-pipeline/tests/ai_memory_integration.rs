@@ -8,7 +8,8 @@ use reqwest::Client;
 #[tokio::test]
 async fn test_ai_memory_speaker_lifecycle() {
     let url = env::var("AI_MEMORY_TEST_URL").unwrap_or_else(|_| "http://127.0.0.1:3000".into());
-    let agent_id = env::var("AI_MEMORY_TEST_AGENT_ID").unwrap_or_else(|_| "audio-pipeline-test".into());
+    let agent_id =
+        env::var("AI_MEMORY_TEST_AGENT_ID").unwrap_or_else(|_| "audio-pipeline-test".into());
 
     let probe = Client::new()
         .get(format!("{url}/health"))
@@ -29,7 +30,7 @@ async fn test_ai_memory_speaker_lifecycle() {
 
     let client = AiMemoryClient::new(Client::new(), config);
 
-    let embedding: Vec<f32> = (0..256).map(|i| i as f32 / 256.0).collect();
+    let embedding: Vec<f32> = (0..256u16).map(|i| f32::from(i) / 256.0).collect();
 
     let speaker_id = client
         .enroll_agent("test-agent", &embedding)

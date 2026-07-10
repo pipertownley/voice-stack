@@ -51,19 +51,16 @@ async fn main() -> anyhow::Result<()> {
         ))
     };
 
-    let speaker_matcher: Arc<dyn audio_pipeline::speaker::SpeakerMatcher> = if settings.dev.use_mocks
-    {
-        Arc::new(MockSpeakerMatcher::new())
-    } else {
-        let ai_memory = AiMemoryClient::new(
-            http.clone(),
-            settings.ai_memory.clone(),
-        );
-        Arc::new(AiMemorySpeakerMatcher::new(
-            settings.speaker_matcher.clone(),
-            ai_memory,
-        ))
-    };
+    let speaker_matcher: Arc<dyn audio_pipeline::speaker::SpeakerMatcher> =
+        if settings.dev.use_mocks {
+            Arc::new(MockSpeakerMatcher::new())
+        } else {
+            let ai_memory = AiMemoryClient::new(http.clone(), settings.ai_memory.clone());
+            Arc::new(AiMemorySpeakerMatcher::new(
+                settings.speaker_matcher.clone(),
+                ai_memory,
+            ))
+        };
 
     let state = AppState::new(
         settings.clone(),

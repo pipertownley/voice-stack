@@ -2,9 +2,11 @@ import asyncio
 import json
 import logging
 import os
-from collections import defaultdict
+from collections import OrderedDict, defaultdict
+from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 from fastapi import FastAPI
@@ -23,6 +25,7 @@ PIPELINE_URL = os.environ.get("PIPELINE_URL", "http://audio-pipeline:3002")
 PROMPT_FILE = os.environ.get("AGENT_PROMPT_FILE", "")
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://192.168.1.118:11434")
 EMBED_MODEL = os.environ.get("EMBED_MODEL", "nomic-embed-text")
+EMBED_CACHE_SIZE = int(os.environ.get("AGENT_EMBED_CACHE_SIZE", "1000"))
 
 SYSTEM_PROMPT = ""
 if PROMPT_FILE:
@@ -34,26 +37,38 @@ client = AsyncOpenAI(base_url=LLM_URL, api_key=LLM_API_KEY) if LLM_URL and LLM_A
 thinking_enabled = os.environ.get("THINKING_ENABLED", "true").lower() == "true"
 reasoning_effort = os.environ.get("REASONING_EFFORT", "high")
 
-app = FastAPI(title="agent")
-
 conversations: dict[str, list[dict]] = defaultdict(list)
 session_timers: dict[str, asyncio.Task] = {}
 
 _http: httpx.AsyncClient | None = None
-_embed_cache: dict[str, list[float]] = {}
+_embed_cache: OrderedDict[str, list[float]] = OrderedDict()
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    global _http
+    _http = httpx.AsyncClient(timeout=httpx.Timeout(10.0))
+    logger.info("agent http client started")
+    yield
+    if _http is not None:
+        await _http.aclose()
+        _http = None
+        logger.info("agent http client closed")
+
+
+app = FastAPI(title="agent", lifespan=lifespan)
 
 
 def get_http() -> httpx.AsyncClient:
-    global _http
     if _http is None:
-        _http = httpx.AsyncClient(timeout=httpx.Timeout(10.0))
+        raise RuntimeError("http client not initialized")
     return _http
 
 
 async def embed_text(text: str) -> list[float]:
-    cached = _embed_cache.get(text)
-    if cached is not None:
-        return cached
+    if text in _embed_cache:
+        _embed_cache.move_to_end(text)
+        return _embed_cache[text]
     http = get_http()
     r = await http.post(
         f"{OLLAMA_URL}/api/embeddings",
@@ -63,6 +78,8 @@ async def embed_text(text: str) -> list[float]:
     r.raise_for_status()
     embedding: list[float] = r.json()["embedding"]
     _embed_cache[text] = embedding
+    if len(_embed_cache) > EMBED_CACHE_SIZE:
+        _embed_cache.popitem(last=False)
     return embedding
 
 
@@ -81,7 +98,7 @@ async def remember_fact(key: str, content: Any, category: str = "general", speak
     http = get_http()
     try:
         r = await http.post(
-            f"{AI_MEMORY_URL}/speakers/{speaker_id}/memories",
+            f"{AI_MEMORY_URL}/speakers/{quote(speaker_id, safe='')}/memories",
             json={"key": key, "content": content, "category": category, "embedding": embedding},
             headers={"X-Agent-Id": "agent"},
         )
@@ -99,7 +116,7 @@ async def recall_fact(query: str, speaker_id: str | None = None) -> str:
     http = get_http()
     try:
         r = await http.post(
-            f"{AI_MEMORY_URL}/speakers/{speaker_id}/memories/search",
+            f"{AI_MEMORY_URL}/speakers/{quote(speaker_id, safe='')}/memories/search",
             json={"query_embedding": embedding, "limit": 5},
             headers={"X-Agent-Id": "agent"},
         )
@@ -111,7 +128,9 @@ async def recall_fact(query: str, speaker_id: str | None = None) -> str:
         for m in items:
             val = m["content"]
             val_str = val if isinstance(val, str) else json.dumps(val)
-            lines.append(f"{m['key']}: {val_str} [{m.get('category','general')}] (relevance: {1 - m['distance']:.2f})")
+            distance = m.get('distance', 1.0)
+            relevance = max(0.0, 1.0 - distance)
+            lines.append(f"{m['key']}: {val_str} [{m.get('category','general')}] (relevance: {relevance:.2f})")
         return "\n".join(lines)
     except Exception as e:
         logger.warning("recall_fact failed: %s", e)
@@ -131,7 +150,12 @@ async def recall_all_facts(speaker_id: str | None = None) -> str:
         items = r.json()
         if not items:
             return "no memories stored"
-        lines = [f"{m['key']}: {json.dumps(m['content']) if not isinstance(m['content'], str) else m['content']} [{m.get('category','general')}]" for m in items]
+        lines = []
+        for m in items:
+            key = m.get('key', 'unknown')
+            content = m.get('content', '')
+            content_str = content if isinstance(content, str) else json.dumps(content)
+            lines.append(f"{key}: {content_str} [{m.get('category','general')}]")
         return "\n".join(lines)
     except Exception as e:
         logger.warning("recall_all_facts failed: %s", e)
@@ -145,7 +169,7 @@ async def recall_conversation(query: str, speaker_id: str | None = None) -> str:
     http = get_http()
     try:
         r = await http.post(
-            f"{AI_MEMORY_URL}/speakers/{speaker_id}/turns/search",
+            f"{AI_MEMORY_URL}/speakers/{quote(speaker_id, safe='')}/turns/search",
             json={"query_embedding": embedding, "limit": 10},
             headers={"X-Agent-Id": "agent"},
         )
@@ -212,7 +236,7 @@ async def save_conversation_turns(turns: list[dict]):
                 "embeddings": embeddings,
             }
             r = await http.post(
-                f"{AI_MEMORY_URL}/speakers/{sid}/turns",
+                f"{AI_MEMORY_URL}/speakers/{quote(sid, safe='')}/turns",
                 json=payload,
                 headers={"X-Agent-Id": "agent"},
             )
@@ -226,7 +250,7 @@ async def load_conversation(speaker_id: str) -> str:
     http = get_http()
     try:
         r = await http.get(
-            f"{AI_MEMORY_URL}/speakers/{speaker_id}/turns",
+            f"{AI_MEMORY_URL}/speakers/{quote(speaker_id, safe='')}/turns",
             params={"limit": 50},
             headers={"X-Agent-Id": "agent"},
         )
@@ -380,10 +404,10 @@ TOOLS = [FACT_TOOL, RECALL_TOOL, RECALL_ALL_TOOL, RECALL_CONVERSATION_TOOL, SET_
 def make_tool_map(speaker_id: str | None) -> dict:
     return {
         "remember_fact": lambda args: remember_fact(args.get("key",""), args.get("content",""), args.get("category","general"), speaker_id),
-        "recall_fact": lambda args: recall_fact(args["query"], speaker_id),
+        "recall_fact": lambda args: recall_fact(args.get("query", ""), speaker_id),
         "recall_all_facts": lambda args: recall_all_facts(speaker_id),
-        "recall_conversation": lambda args: recall_conversation(args["query"], speaker_id),
-        "set_speaker_name": lambda args: set_speaker_name(args["name"], speaker_id),
+        "recall_conversation": lambda args: recall_conversation(args.get("query", ""), speaker_id),
+        "set_speaker_name": lambda args: set_speaker_name(args.get("name", ""), speaker_id),
     }
 
 

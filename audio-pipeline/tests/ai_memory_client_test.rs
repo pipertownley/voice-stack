@@ -5,15 +5,24 @@ use audio_pipeline::config::AiMemoryConfig;
 use axum::extract::Path;
 use axum::routing::{post, put};
 use axum::{Json, Router};
+use serde::Deserialize;
 use serde_json::json;
 use tokio::net::TcpListener;
+
+type EmbeddingRecord = (uuid::Uuid, Vec<f32>);
+type MemoryRecord = (uuid::Uuid, String, serde_json::Value, String);
+
+#[derive(Deserialize)]
+struct EmbeddingBody {
+    embedding: Vec<f32>,
+}
 
 struct MockAiMemory {
     search_results: Vec<serde_json::Value>,
     created_speaker_id: uuid::Uuid,
     speaker_name_set: Arc<tokio::sync::Mutex<Option<(uuid::Uuid, String)>>>,
-    embedding_inserted: Arc<tokio::sync::Mutex<Vec<(uuid::Uuid, Vec<f32>)>>>,
-    memory_upserted: Arc<tokio::sync::Mutex<Vec<(uuid::Uuid, String, serde_json::Value, String)>>>,
+    embedding_inserted: Arc<tokio::sync::Mutex<Vec<EmbeddingRecord>>>,
+    memory_upserted: Arc<tokio::sync::Mutex<Vec<MemoryRecord>>>,
 }
 
 async fn spawn_mock_server(mock: MockAiMemory) -> (u16, tokio::task::JoinHandle<()>) {
@@ -24,66 +33,78 @@ async fn spawn_mock_server(mock: MockAiMemory) -> (u16, tokio::task::JoinHandle<
     let mem_upserted = mock.memory_upserted;
 
     let app = Router::new()
-        .route("/embeddings/search", post({
-            let search = search.clone();
-            move |Json(_body): Json<serde_json::Value>| {
+        .route(
+            "/embeddings/search",
+            post({
                 let search = search.clone();
-                async move {
-                    let results = search.lock().await.clone();
-                    Json(results)
+                move |Json(_body): Json<serde_json::Value>| {
+                    let search = search.clone();
+                    async move {
+                        let results = search.lock().await.clone();
+                        Json(results)
+                    }
                 }
-            }
-        }))
-        .route("/speakers/user", post({
-            let id = speaker_id;
-            move || async move { Json(json!({"speaker_id": id})) }
-        }))
-        .route("/speakers", post({
-            let id = speaker_id;
-            move |Json(_body): Json<serde_json::Value>| async move {
-                Json(json!({"speaker_id": id}))
-            }
-        }))
-        .route("/speakers/{speaker_id}/embeddings", post({
-            let emb = emb_inserted.clone();
-            move |Path(speaker_id): Path<uuid::Uuid>, Json(body): Json<serde_json::Value>| {
-                let emb = emb.clone();
-                async move {
-                    let vec: Vec<f32> = body["embedding"]
-                        .as_array()
-                        .unwrap()
-                        .iter()
-                        .map(|v| v.as_f64().unwrap() as f32)
-                        .collect();
-                    emb.lock().await.push((speaker_id, vec));
-                    Json(json!({"ok": true}))
+            }),
+        )
+        .route(
+            "/speakers/user",
+            post({
+                let id = speaker_id;
+                move || async move { Json(json!({"speaker_id": id})) }
+            }),
+        )
+        .route(
+            "/speakers",
+            post({
+                let id = speaker_id;
+                move |Json(_body): Json<serde_json::Value>| async move {
+                    Json(json!({"speaker_id": id}))
                 }
-            }
-        }))
-        .route("/speakers/{speaker_id}/name", put({
-            let ns = name_set.clone();
-            move |Path(speaker_id): Path<uuid::Uuid>, Json(body): Json<serde_json::Value>| {
-                let ns = ns.clone();
-                async move {
-                    let name = body["name"].as_str().unwrap().to_string();
-                    *ns.lock().await = Some((speaker_id, name));
-                    Json(json!({"ok": true}))
+            }),
+        )
+        .route(
+            "/speakers/{speaker_id}/embeddings",
+            post({
+                let emb = emb_inserted.clone();
+                move |Path(speaker_id): Path<uuid::Uuid>, Json(body): Json<EmbeddingBody>| {
+                    let emb = emb.clone();
+                    async move {
+                        emb.lock().await.push((speaker_id, body.embedding));
+                        Json(json!({"ok": true}))
+                    }
                 }
-            }
-        }))
-        .route("/speakers/{speaker_id}/memories", post({
-            let mem = mem_upserted.clone();
-            move |Path(speaker_id): Path<uuid::Uuid>, Json(body): Json<serde_json::Value>| {
-                let mem = mem.clone();
-                async move {
-                    let key = body["key"].as_str().unwrap().to_string();
-                    let content = body["content"].clone();
-                    let category = body["category"].as_str().unwrap_or("general").to_string();
-                    mem.lock().await.push((speaker_id, key, content, category));
-                    Json(json!({"ok": true}))
+            }),
+        )
+        .route(
+            "/speakers/{speaker_id}/name",
+            put({
+                let ns = name_set.clone();
+                move |Path(speaker_id): Path<uuid::Uuid>, Json(body): Json<serde_json::Value>| {
+                    let ns = ns.clone();
+                    async move {
+                        let name = body["name"].as_str().unwrap().to_string();
+                        *ns.lock().await = Some((speaker_id, name));
+                        Json(json!({"ok": true}))
+                    }
                 }
-            }
-        }));
+            }),
+        )
+        .route(
+            "/speakers/{speaker_id}/memories",
+            post({
+                let mem = mem_upserted.clone();
+                move |Path(speaker_id): Path<uuid::Uuid>, Json(body): Json<serde_json::Value>| {
+                    let mem = mem.clone();
+                    async move {
+                        let key = body["key"].as_str().unwrap().to_string();
+                        let content = body["content"].clone();
+                        let category = body["category"].as_str().unwrap_or("general").to_string();
+                        mem.lock().await.push((speaker_id, key, content, category));
+                        Json(json!({"ok": true}))
+                    }
+                }
+            }),
+        );
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -144,7 +165,10 @@ async fn test_identify_speaker_no_match_returns_none() {
     let (port, _server) = spawn_mock_server(mock).await;
     let client = client(port);
 
-    let result = client.identify_speaker(&vec![0.1; 256], None).await.unwrap();
+    let result = client
+        .identify_speaker(&vec![0.1; 256], None)
+        .await
+        .unwrap();
     assert!(result.is_none());
 }
 
@@ -187,7 +211,10 @@ async fn test_insert_embedding() {
     let client = client(port);
 
     let embedding = vec![0.3; 256];
-    client.insert_embedding(speaker_id, &embedding).await.unwrap();
+    client
+        .insert_embedding(speaker_id, &embedding)
+        .await
+        .unwrap();
 
     let inserted = emb_inserted.lock().await;
     assert_eq!(inserted.len(), 1);
@@ -233,7 +260,10 @@ async fn test_set_speaker_name() {
     client.set_speaker_name(speaker_id, "Piper").await.unwrap();
 
     let recorded = name_set.lock().await;
-    assert_eq!(recorded.as_ref().map(|(id, n)| (*id, n.as_str())), Some((speaker_id, "Piper".into())));
+    assert_eq!(
+        recorded.as_ref().map(|(id, n)| (*id, n.as_str())),
+        Some((speaker_id, "Piper"))
+    );
 }
 
 #[tokio::test]

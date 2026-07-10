@@ -108,6 +108,8 @@ services:
       UPSTREAM_URL: http://agent:3003
       TTS_URL: http://riptide.local:8000
       TTS_VOICE: "spanish_female_01"
+      TTS_MAX_NEW_TOKENS: "4096"
+      TTS_INITIAL_CODEC_CHUNK_FRAMES: "1"
       DEV_USE_MOCKS: "false"
       LOG_LEVEL: debug
     ports:

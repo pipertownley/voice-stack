@@ -1,0 +1,2693 @@
+`/Users/piper/Development/voice-stack/audio-pipeline/src/handler/websocket.rs`
+
+```rust
+1: use std::sync::Arc;
+2: use std::sync::atomic::{AtomicU64, Ordering};
+3: use std::time::Duration;
+4: 
+5: use axum::extract::State;
+6: use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+7: use axum::response::Response;
+8: use futures::stream::{SplitSink, SplitStream};
+9: use futures::{SinkExt, StreamExt};
+10: use serde_json::json;
+11: use tokio::sync::{Mutex, broadcast, mpsc};
+12: use tracing::{debug, error, info, warn};
+13: use uuid::Uuid;
+14: 
+15: use crate::session::{
+16:     AGENT_CHANNEL_CAPACITY, AUDIO_CHANNEL_CAPACITY, AudioEvent, PipelineEvent,
+17:     SEGMENT_CHANNEL_CAPACITY, SegmentWithAudio, TTS_CHANNEL_CAPACITY, WS_OUT_CHANNEL_CAPACITY,
+18:     agent_task, bytes_to_samples, segment_processor, vad_task,
+19: };
+20: use crate::state::AppState;
+21: use crate::upstream::SegmentResult;
+22: use crate::vad::mock::MockVad;
+23: use crate::vad::silero::SileroVad;
+24: 
+25: fn duration_ms(d: Duration) -> u64 {
+26:     u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
+27: }
+28: 
+29: async fn stream_tts(
+30:     text: String,
+31:     tts_client: crate::tts::TtsClient,
+32:     tts_tx: mpsc::Sender<Vec<u8>>,
+33:     event_tx: broadcast::Sender<PipelineEvent>,
+34: ) {
+35:     use futures::StreamExt;
+36: 
+37:     // TTS returns 24 kHz mono 16-bit PCM. Batch chunks up to ~0.2 s before
+38:     // forwarding so the browser gets reasonably-sized frames without adding
+39:     // much latency. The TTS server now emits the first chunk early, so a
+40:     // large pipeline buffer is no longer needed.
+41:     const SAMPLE_RATE: usize = 24000;
+42:     const BYTES_PER_SAMPLE: usize = 2;
+43:     const FLUSH_BYTES: usize = SAMPLE_RATE * BYTES_PER_SAMPLE / 5; // 0.2 s
+44: 
+45:     let tts_start = std::time::Instant::now();
+46: 
+47:     match tts_client.synthesize(&text).await {
+48:         Ok(mut stream) => {
+49:             let mut leftover: Option<u8> = None;
+50:             let mut buffer = Vec::with_capacity(FLUSH_BYTES);
+51:             let mut first = true;
+52:             let mut chunks = 0u64;
+53:             let mut total_bytes = 0u64;
+54:             let mut emit_first_byte = |bytes: usize| {
+55:                 if std::mem::take(&mut first) {
+56:                     let elapsed = duration_ms(tts_start.elapsed());
+57:                     debug!(elapsed_ms = elapsed, bytes, "tts first byte");
+58:                     let _ = event_tx.send(PipelineEvent::TtsFirstChunk {
+59:                         elapsed_ms: elapsed,
+60:                     });
+61:                 }
+62:             };
+63: 
+64:             loop {
+65:                 match stream.next().await {
+66:                     Some(Ok(chunk)) => {
+67:                         debug!(bytes = chunk.len(), "tts chunk received");
+68:                         chunks += 1;
+69:                         total_bytes += u64::try_from(chunk.len()).unwrap_or(u64::MAX);
+70: 
+71:                         let mut aligned = Vec::with_capacity(chunk.len() + 1);
+72:                         if let Some(lo) = leftover.take() {
+73:                             aligned.push(lo);
+74:                             aligned.extend_from_slice(&chunk);
+75:                         } else {
+76:                             aligned.extend_from_slice(&chunk);
+77:                         }
+78:                         if aligned.len() % 2 != 0 {
+79:                             leftover = Some(aligned.pop().unwrap());
+80:                         }
+81:                         if aligned.is_empty() {
+82:                             continue;
+83:                         }
+84:                         buffer.extend_from_slice(&aligned);
+85: 
+86:                         if buffer.len() >= FLUSH_BYTES {
+87:                             debug!(bytes = buffer.len(), "tts flushing buffer");
+88:                             emit_first_byte(buffer.len());
+89:                             if tts_tx.send(std::mem::take(&mut buffer)).await.is_err() {
+90:                                 break;
+91:                             }
+92:                         }
+93:                     }
+94:                     Some(Err(e)) => {
+95:                         error!(error = %e, "tts chunk read failed");
+96:                         break;
+97:                     }
+98:                     None => break,
+99:                 }
+100:             }
+101: 
+102:             // Flush any remainder, including a trailing odd byte.
+103:             if let Some(lo) = leftover.take() {
+104:                 buffer.push(lo);
+105:             }
+106:             if !buffer.is_empty() {
+107:                 debug!(bytes = buffer.len(), "tts flushing remainder");
+108:                 emit_first_byte(buffer.len());
+109:                 let _ = tts_tx.send(buffer).await;
+110:             }
+111:             info!(chunks, total_bytes, "tts stream ended");
+112:         }
+113:         Err(e) => error!(error = %e, "tts request failed"),
+114:     }
+115:     drop(tts_tx);
+116:     let _ = event_tx.send(PipelineEvent::TtsEnded);
+117: }
+118: 
+119: pub async fn websocket_handler(ws: WebSocketUpgrade, State(state): State<AppState>) -> Response {
+120:     ws.on_upgrade(move |socket| handle_socket(socket, state))
+121: }
+122: 
+123: fn create_vad(
+124:     state: &AppState,
+125:     session_id: Uuid,
+126:     sample_rate: u32,
+127: ) -> Option<Arc<Mutex<dyn crate::vad::Vad>>> {
+128:     if state.settings.dev.use_mocks {
+129:         Some(Arc::new(Mutex::new(MockVad::new(
+130:             state.settings.vad.threshold,
+131:             state.settings.vad.min_speech_duration_ms,
+132:             state.settings.vad.min_silence_duration_ms,
+133:             sample_rate,
+134:         ))))
+135:     } else {
+136:         match SileroVad::new(
+137:             &state.settings.vad.model_path,
+138:             state.settings.vad.threshold,
+139:             state.settings.vad.min_speech_duration_ms,
+140:             state.settings.vad.min_silence_duration_ms,
+141:             sample_rate,
+142:         ) {
+143:             Ok(vad) => Some(Arc::new(Mutex::new(vad))),
+144:             Err(e) => {
+145:                 error!(%session_id, error = %e, "failed to create Silero VAD; closing websocket");
+146:                 None
+147:             }
+148:         }
+149:     }
+150: }
+151: 
+152: async fn run_writer_task(
+153:     mut ws_sender: SplitSink<WebSocket, Message>,
+154:     mut rx: mpsc::Receiver<Message>,
+155: ) {
+156:     while let Some(msg) = rx.recv().await {
+157:         if ws_sender.send(msg).await.is_err() {
+158:             break;
+159:         }
+160:     }
+161: }
+162: 
+163: async fn send_tts_start(ws_out_tx: &mpsc::Sender<Message>, generation: u64) {
+164:     let _ = ws_out_tx
+165:         .send(Message::Text(r#"{"type":"interrupt"}"#.into()))
+166:         .await;
+167:     let _ = ws_out_tx
+168:         .send(Message::Text(
+169:             json!({"type":"tts_start","sample_rate":24000,"gen":generation})
+170:                 .to_string()
+171:                 .into(),
+172:         ))
+173:         .await;
+174: }
+175: 
+176: fn spawn_tts_pipeline(
+177:     text: String,
+178:     generation: u64,
+179:     gen_ctr: Arc<AtomicU64>,
+180:     ws_out_tx: &mpsc::Sender<Message>,
+181:     tts_client: crate::tts::TtsClient,
+182:     event_tx_for_tts: broadcast::Sender<PipelineEvent>,
+183: ) -> (tokio::task::JoinHandle<()>, tokio::task::JoinHandle<()>) {
+184:     let (tts_tx, tts_rx) = mpsc::channel::<Vec<u8>>(TTS_CHANNEL_CAPACITY);
+185:     let fwd_out = ws_out_tx.clone();
+186:     let fwd_handle = tokio::spawn(async move {
+187:         let mut rx: mpsc::Receiver<Vec<u8>> = tts_rx;
+188:         while let Some(chunk) = rx.recv().await {
+189:             if gen_ctr.load(Ordering::SeqCst) != generation {
+190:                 break;
+191:             }
+192:             if fwd_out.send(Message::Binary(chunk.into())).await.is_err() {
+193:                 break;
+194:             }
+195:         }
+196:     });
+197:     let tts_handle = tokio::spawn(async move {
+198:         stream_tts(text, tts_client, tts_tx, event_tx_for_tts).await;
+198:     });
+200:     (fwd_handle, tts_handle)
+201: }
+202: 
+203: async fn run_event_task(
+204:     mut event_rx: broadcast::Receiver<PipelineEvent>,
+205:     ws_out_tx: mpsc::Sender<Message>,
+206:     tts_client: crate::tts::TtsClient,
+207:     event_tx_for_tts: broadcast::Sender<PipelineEvent>,
+208: ) {
+209:     let mut tts_handle: Option<tokio::task::JoinHandle<()>> = None;
+210:     let mut fwd_handle: Option<tokio::task::JoinHandle<()>> = None;
+211:     let gen_ctr = Arc::new(AtomicU64::new(0));
+212:     let mut generation: u64 = 0;
+213: 
+214:     loop {
+215:         match event_rx.recv().await {
+216:             Ok(PipelineEvent::Interrupt) => {
+217:                 if let Some(h) = tts_handle.take() {
+218:                     h.abort();
+219:                 }
+220:                 if let Some(f) = fwd_handle.take() {
+221:                     f.abort();
+222:                 }
+223:                 let _ = ws_out_tx
+224:                     .send(Message::Text(r#"{"type":"interrupt"}"#.into()))
+225:                     .await;
+226:             }
+227:             Ok(PipelineEvent::Transcript(ev)) => {
+228:                 let json = serde_json::to_string(&ev).unwrap_or_default();
+229:                 let _ = ws_out_tx.send(Message::Text(json.into())).await;
+230:             }
+231:            Ok(PipelineEvent::AgentResponse {
+232:                 text,
+233:                 thinking,
+234:                 tool_calls,
+235:                 latency_ms,
+236:                 tts_first_ms,
+237:                 total_ms,
+238:             }) => {
+239:                 let resp_json = json!({
+240:                     "text": text,
+241:                     "thinking": thinking,
+242:                     "tool_calls": tool_calls,
+243:                     "latency_ms": latency_ms,
+244:                     "tts_first_ms": tts_first_ms,
+245:                     "total_ms": total_ms,
+246:                 });
+247:                 let _ = ws_out_tx
+248:                     .send(Message::Text(resp_json.to_string().into()))
+249:                     .await;
+250: 
+251:                 if !text.is_empty() {
+252:                     if let Some(h) = tts_handle.take() {
+253:                         h.abort();
+254:                     }
+255:                     if let Some(f) = fwd_handle.take() {
+256:                         f.abort();
+257:                     }
+258:                     generation += 1;
+259:                     gen_ctr.store(generation, Ordering::SeqCst);
+260:                     send_tts_start(&ws_out_tx, generation).await;
+261:                     let (fwd, tts) = spawn_tts_pipeline(
+262:                         text,
+263:                         generation,
+264:                         gen_ctr.clone(),
+265:                         &ws_out_tx,
+266:                         tts_client.clone(),
+267:                         event_tx_for_tts.clone(),
+268:                     );
+269:                    fwd_handle = Some(fwd);
+270:                     tts_handle = Some(tts);
+271:                 }
+272:             }
+273:             Ok(PipelineEvent::TtsFirstChunk { elapsed_ms }) => {
+274:                 let _ = ws_out_tx
+275:                     .send(Message::Text(
+276:                         json!({"type":"tts_first_byte","elapsed_ms":elapsed_ms})
+277:                             .to_string()
+278:                             .into(),
+279:                     ))
+280:                     .await;
+281:             }
+282:             Ok(PipelineEvent::TtsEnded) => {
+283:                 fwd_handle = None;
+284:                 tts_handle = None;
+285:                 let _ = ws_out_tx
+286:                     .send(Message::Text(r#"{"type":"tts_end"}"#.into()))
+287:                     .await;
+288:             }
+289:             Err(broadcast::error::RecvError::Lagged(n)) => {
+290:                warn!(skipped = n, "event task lagged");
+291:             }
+292:             Err(broadcast::error::RecvError::Closed) => break,
+293:         }
+294:     }
+295: 
+296:     if let Some(h) = tts_handle.take() {
+297:         h.abort();
+298:     }
+299:     if let Some(f) = fwd_handle.take() {
+300:         f.abort();
+301:     }
+302: }
+303: 
+304: async fn run_reader_loop(
+305:     mut ws_receiver: SplitStream<WebSocket>,
+306:     audio_tx: mpsc::Sender<AudioEvent>,
+307:     ws_out_tx: mpsc::Sender<Message>,
+308:     session_id: Uuid,
+309: ) {
+310:     loop {
+311:         let msg = {
+312:             use futures::StreamExt;
+313:             ws_receiver.next().await
+314:         };
+315:         match msg {
+316:             Some(Ok(Message::Binary(bytes))) => {
+317:                 const MAX_FRAME_BYTES: usize = 2_097_152;
+318:                 if bytes.len() > MAX_FRAME_BYTES {
+319:                     error!(%session_id, len = bytes.len(), "frame too large, dropping");
+320:                     continue;
+321:                 }
+322:                 if bytes.len() % 2 != 0 {
+323:                     warn!(%session_id, len = bytes.len(), "dropping odd-length audio frame");
+324:                     continue;
+325:                 }
+326:                 let samples = bytes_to_samples(&bytes);
+327:                 debug!(%session_id, len = samples.len(), "audio chunk received");
+328:                 if audio_tx.send(AudioEvent::Chunk(samples)).await.is_err() {
+329:                     break;
+330:                 }
+331:             }
+332:             Some(Ok(Message::Close(_))) => {
+333:                 info!(%session_id, "websocket close");
+334:                 let _ = audio_tx.send(AudioEvent::Close).await;
+335:                 break;
+336:             }
+337:            Some(Ok(Message::Ping(data))) => {
+338:                 let _ = ws_out_tx.send(Message::Pong(data)).await;
+339:             }
+340:             Some(Err(e)) => {
+341:                 error!(%session_id, error = %e, "websocket error");
+342:                 let _ = audio_tx.send(AudioEvent::Close).await;
+343:                 break;
+344:             }
+345:             None => {
+346:                 let _ = audio_tx.send(AudioEvent::Close).await;
+347:                 break;
+348:             }
+349:             _ => {}
+350:         }
+351:     }
+352: }
+353: 
+354: async fn handle_socket(socket: WebSocket, state: AppState) {
+355:     let session_id = Uuid::new_v4();
+356:     info!(%session_id, "websocket connected");
+357: 
+358:     let sample_rate = state.settings.vad.sample_rate;
+359:     let Some(vad) = create_vad(&state, session_id, sample_rate) else {
+360:         return;
+361:     };
+362: 
+363:     let (audio_tx, audio_rx) = mpsc::channel::<AudioEvent>(AUDIO_CHANNEL_CAPACITY);
+364:     let (segment_tx, segment_rx) = mpsc::channel::<SegmentWithAudio>(SEGMENT_CHANNEL_CAPACITY);
+365:     let (event_tx, _) = broadcast::channel(64);
+366:     let (agent_tx, agent_rx) = mpsc::channel::<SegmentResult>(AGENT_CHANNEL_CAPACITY);
+367:     let (ws_out_tx, ws_out_rx) = mpsc::channel::<Message>(WS_OUT_CHANNEL_CAPACITY);
+368:     let (vad_reset_tx, vad_reset_rx) = mpsc::unbounded_channel();
+369: 
+370:     tokio::spawn(vad_task(
+371:         audio_rx,
+372:         vad_reset_rx,
+373:         segment_tx,
+374:         vad,
+375:         sample_rate,
+376:         state.settings.session.ring_buffer_seconds,
+377:     ));
+378: 
+379:     tokio::spawn(segment_processor(
+380:         segment_rx,
+381:         agent_tx,
+382:         crate::session::SegmentContext {
+383:             event_tx: event_tx.clone(),
+384:             vad_reset_tx,
+385:             whisper: state.whisper.clone(),
+386:             speaker_id: state.speaker_id.clone(),
+387:             speaker_matcher: state.speaker_matcher.clone(),
+388:             sample_rate,
+389:             session_id,
+390:             min_duration_ms: state.settings.embedding.min_duration_ms,
+391:         },
+392:     ));
+393: 
+394:     tokio::spawn(agent_task(
+395:         agent_rx,
+396:         event_tx.clone(),
+397:         state.upstream.clone(),
+398:     ));
+399: 
+400:     let event_rx = event_tx.subscribe();
+401:     let (ws_sender, ws_receiver) = socket.split();
+402:     let tts_client =
+403:         crate::tts::TtsClient::new(state.http_client.clone(), state.settings.tts.clone());
+404: 
+405:     let writer_handle = tokio::spawn(run_writer_task(ws_sender, ws_out_rx));
+406:     let event_handle = tokio::spawn(run_event_task(
+407:         event_rx,
+408:         ws_out_tx.clone(),
+409:         tts_client,
+410:         event_tx.clone(),
+411:     ));
+412: 
+413:     let reader_tx = ws_out_tx.clone();
+414:     run_reader_loop(ws_receiver, audio_tx, reader_tx, session_id).await;
+415: 
+416:     drop(ws_out_tx);
+417:     let _ = event_handle.await;
+418:     let _ = writer_handle.await;
+419:     info!(%session_id, "websocket disconnected");
+420: }
+```
+
+(End of file - total 420 lines)
+
+`/Users/piper/Development/voice-stack/audio-pipeline/src/session/mod.rs`
+
+```rust
+1: use std::sync::Arc;
+2: 
+3: use serde::Serialize;
+4: use tokio::sync::{Mutex, broadcast, mpsc};
+5: use tracing::{debug, error, info, instrument, trace, warn};
+6: use uuid::Uuid;
+7: 
+8: use crate::ai_memory::SpeakerRole;
+9: use crate::speaker::SpeakerMatcher;
+10: use crate::speaker_id::SpeakerIdClient;
+11: use crate::upstream::{SegmentResult, ToolCall, UpstreamSender};
+12: use crate::vad::{Vad, VadSegment};
+13: use crate::whisper::WhisperClient;
+14: 
+15: mod sample_buffer;
+16: 
+17: use sample_buffer::SampleBuffer;
+18: 
+19: /// Bounded channel capacities for the audio pipeline.
+20: pub const AUDIO_CHANNEL_CAPACITY: usize = 64;
+21: pub const SEGMENT_CHANNEL_CAPACITY: usize = 32;
+22: pub const AGENT_CHANNEL_CAPACITY: usize = 32;
+23: pub const WS_OUT_CHANNEL_CAPACITY: usize = 128;
+24: pub const TTS_CHANNEL_CAPACITY: usize = 32;
+25: 
+26: #[derive(Debug, Clone, Serialize)]
+27: pub struct TranscriptEvent {
+28:     pub speaker_label: Option<String>,
+29:     pub text: String,
+30:     #[serde(skip_serializing_if = "Option::is_none")]
+31:     pub latency_ms: Option<u64>,
+32:     #[serde(skip_serializing_if = "Option::is_none")]
+33:     pub asr_ms: Option<u64>,
+34:     #[serde(skip_serializing_if = "Option::is_none")]
+35:     pub speaker_id_ms: Option<u64>,
+36:     #[serde(skip_serializing_if = "Option::is_none")]
+37:     pub speaker_match_ms: Option<u64>,
+38: }
+39: 
+40: #[derive(Debug, Clone)]
+41: pub enum PipelineEvent {
+42:     Interrupt,
+43:     Transcript(TranscriptEvent),
+44:     AgentResponse {
+45:         text: String,
+46:         thinking: Option<String>,
+47:         tool_calls: Option<Vec<ToolCall>>,
+48:         latency_ms: Option<u64>,
+49:         tts_first_ms: Option<u64>,
+50:         total_ms: Option<u64>,
+51:     },
+52:     TtsEnded,
+53:     TtsFirstChunk {
+54:         elapsed_ms: u64,
+55:     },
+56: }
+57: 
+58: #[derive(Debug)]
+59: pub struct SegmentWithAudio {
+60:     pub segment: VadSegment,
+61:     pub audio: Vec<i16>,
+62: }
+63: 
+64: pub enum AudioEvent {
+65:     Chunk(Vec<i16>),
+66:     Close,
+67: }
+68: 
+69: /// Shared context passed to the segment processor and per-segment handler.
+70: #[derive(Clone)]
+71: pub struct SegmentContext {
+72:     pub event_tx: broadcast::Sender<PipelineEvent>,
+73:     pub vad_reset_tx: mpsc::UnboundedSender<()>,
+74:     pub whisper: Arc<dyn WhisperClient>,
+75:     pub speaker_id: Arc<dyn SpeakerIdClient>,
+76:     pub speaker_matcher: Arc<dyn SpeakerMatcher>,
+77:     pub sample_rate: u32,
+78:     pub session_id: Uuid,
+79:     pub min_duration_ms: u64,
+80: }
+81: 
+82: #[must_use]
+83: pub fn bytes_to_samples(bytes: &[u8]) -> Vec<i16> {
+84:     bytes
+85:         .chunks_exact(2)
+86:         .map(|c| i16::from_le_bytes([c[0], c[1]]))
+87:         .collect()
+88: }
+89: 
+90: pub async fn vad_task(
+90:     mut audio_rx: mpsc::Receiver<AudioEvent>,
+91:     mut reset_rx: mpsc::UnboundedReceiver<()>,
+92:     segment_tx: mpsc::Sender<SegmentWithAudio>,
+93:     vad: Arc<Mutex<dyn Vad>>,
+94:     sample_rate: u32,
+95:     ring_buffer_seconds: u32,
+96: ) {
+97:     let mut buffer = SampleBuffer::new(sample_rate, ring_buffer_seconds);
+98: 
+99:     loop {
+100:         let event = tokio::select! {
+101:             Some(e) = audio_rx.recv() => e,
+102:             Some(()) = reset_rx.recv() => {
+103:                 let vad = vad.clone();
+104:                 if let Err(e) = tokio::task::spawn_blocking(move || {
+105:                     let mut vad = vad.blocking_lock();
+106:                     vad.reset_speech();
+107:                 })
+108:                 .await
+109:                 {
+110:                     warn!(error = %e, "vad reset task panicked");
+111:                 }
+112:                 continue;
+113:             }
+114:             else => break,
+115:         };
+116: 
+117:         match event {
+118:             AudioEvent::Chunk(samples) => {
+119:                 trace!(len = samples.len(), "vad received audio chunk");
+120:                 buffer.extend(&samples);
+121:                 let chunk_len = samples.len();
+122: 
+123:                 let segments = {
+124:                     let vad = vad.clone();
+125:                     tokio::task::spawn_blocking(move || {
+126:                         let mut vad = vad.blocking_lock();
+127:                         vad.process(&samples, sample_rate).unwrap_or_else(|e| {
+128:                             warn!(error = %e, "vad processing failed");
+129:                             Vec::new()
+130:                         })
+131:                     })
+132:                     .await
+133:                     .unwrap_or_else(|e| {
+134:                         warn!(error = %e, "vad processing task panicked");
+135:                         Vec::new()
+136:                     })
+137:                 };
+138: 
+139:                 debug!(
+140:                     num_samples = chunk_len,
+141:                     num_segments = segments.len(),
+142:                     "vad processed chunk"
+143:                 );
+144: 
+145:                 let mut last_end = 0usize;
+146:                 for segment in &segments {
+147:                     if let Some(audio) = buffer.get_range(segment.start_sample, segment.end_sample)
+148:                     {
+149:                         if segment_tx
+150:                             .send(SegmentWithAudio {
+151:                                 segment: *segment,
+152:                                 audio: audio.to_vec(),
+153:                             })
+154:                             .await
+155:                             .is_err()
+156:                         {
+157:                             break;
+158:                         }
+159:                         last_end = segment.end_sample;
+160:                     }
+161:                 }
+162: 
+163:                 if last_end > 0 {
+164:                     buffer.truncate_before(last_end);
+165:                 }
+166:             }
+167:             AudioEvent::Close => {
+168:                 info!("vad close requested");
+169:                 let final_segment = {
+170:                     let vad = vad.clone();
+171:                     tokio::task::spawn_blocking(move || {
+172:                         let mut vad = vad.blocking_lock();
+173:                         vad.flush()
+174:                     })
+175:                     .await
+176:                    .unwrap_or_else(|e| {
+177:                         warn!(error = %e, "vad flush task panicked");
+178:                         None
+179:                     })
+180:                 };
+181:                 if let Some(seg) = final_segment {
+182:                     if let Some(audio) = buffer.get_range(seg.start_sample, seg.end_sample) {
+183:                         let _ = segment_tx
+184:                             .send(SegmentWithAudio {
+185:                                 segment: seg,
+186:                                 audio: audio.to_vec(),
+187:                             })
+188:                             .await;
+189:                     }
+190:                 }
+191:                 break;
+192:             }
+193:         }
+194:     }
+195:     info!("vad task ended");
+196: }
+197: 
+198: #[instrument(skip_all, fields(session_id = %ctx.session_id))]
+199: pub async fn segment_processor(
+200:     mut segment_rx: mpsc::Receiver<SegmentWithAudio>,
+201:     agent_tx: mpsc::Sender<SegmentResult>,
+202:     ctx: SegmentContext,
+203: ) {
+204:     while let Some(seg) = segment_rx.recv().await {
+205:         if let Some(result) = process_one_segment(seg, &ctx).await {
+206:             if agent_tx.send(result).await.is_err() {
+207:                 debug!("agent channel closed, stopping segment processor");
+208:                 break;
+209:            }
+210:         }
+211:     }
+212:     info!("segment processor ended");
+213: }
+214: 
+215: /// Pad a segment with 200 ms of silence on each side for Whisper.
+216: fn pad_segment_audio(audio: &[i16], sample_rate: u32) -> Vec<i16> {
+217:     let pad_len = usize::try_from(u64::from(sample_rate) * 2 / 10).unwrap_or(usize::MAX);
+218:     let mut padded = Vec::with_capacity(pad_len * 2 + audio.len());
+219:     padded.resize(pad_len, 0i16);
+220:     padded.extend_from_slice(audio);
+221:    padded.resize(padded.len() + pad_len, 0i16);
+222:     padded
+223: }
+224: 
+225: /// Process a single VAD segment through transcription, speaker identification,
+226: /// and enrichment, emitting pipeline events along the way.
+227: ///
+228: /// Returns `None` when the segment should be skipped or an error occurs.
+229: async fn process_one_segment(seg: SegmentWithAudio, ctx: &SegmentContext) -> Option<SegmentResult> {
+230:     let duration_ms = u64::try_from(seg.audio.len())
+231:         .unwrap_or(u64::MAX)
+232:         .saturating_mul(1000)
+233:         / u64::from(ctx.sample_rate);
+234:     info!(
+235:         start_sample = seg.segment.start_sample,
+236:         end_sample = seg.segment.end_sample,
+237:         duration_ms,
+238:         "processing speech segment"
+239:     );
+240: 
+241:     let padded = pad_segment_audio(&seg.audio, ctx.sample_rate);
+242:     let seg_start_epoch_ms = chrono::Utc::now().timestamp_millis();
+243:     let seg_start = std::time::Instant::now();
+244: 
+245:     let (whisper_result, speaker_result) = tokio::join!(
+246:         async {
+247:             let t = std::time::Instant::now();
+248:             let r = ctx.whisper.transcribe(&padded, ctx.sample_rate).await;
+249:             (r, t.elapsed())
+250:         },
+251:         async {
+252:             let t = std::time::Instant::now();
+253:             let r = ctx.speaker_id.embed(&seg.audio).await;
+254:             (r, t.elapsed())
+255:         },
+256:     );
+257:     let (whisper_result, asr_ms) = (whisper_result.0, duration_ms_from(whisper_result.1));
+258:     let (speaker_result, speaker_id_ms) = (speaker_result.0, duration_ms_from(speaker_result.1));
+259: 
+260:     let transcript = match whisper_result {
+261:         Ok(t) => t,
+262:         Err(e) => {
+263:             error!(error = %e, "whisper transcription failed");
+264:             return None;
+265:         }
+266:     };
+267: 
+268:     if transcript.text.trim().is_empty() {
+269:         debug!("skipping empty transcript");
+270:         return None;
+271:     }
+272: 
+273:     let embedding = match speaker_result {
+274:         Ok(e) => e,
+275:         Err(err) => {
+276:             error!(error = %err, "speaker-id embedding failed");
+277:             return None;
+278:         }
+279:     };
+280: 
+281:     let match_start = std::time::Instant::now();
+282:     let speaker = match ctx.speaker_matcher.identify(&embedding).await {
+283:         Ok(s) => s,
+284:         Err(e) => {
+285:             error!(error = %e, "speaker matching failed");
+286:             return None;
+287:         }
+288:     };
+289: 
+290:     if speaker.role == SpeakerRole::Agent {
+291:         info!(speaker_id = %speaker.id, "dropping agent segment (echo)");
+292:         return None;
+293:     }
+294: 
+295:     // Single interrupt point: confirmed user speech
+296:     let _ = ctx.event_tx.send(PipelineEvent::Interrupt);
+297:     let _ = ctx.vad_reset_tx.send(());
+298: 
+299:     // Accumulate embedding if utterance is quality
+300:     if duration_ms >= ctx.min_duration_ms {
+301:         let _ = ctx
+302:             .speaker_matcher
+303:             .accumulate(
+304:                 speaker.id,
+305:                 speaker.role,
+306:                 speaker.label.clone(),
+307:                 &embedding,
+308:                 None,
+309:             )
+310:             .await;
+311:     }
+312: 
+313:    let segment_latency_ms = duration_ms_from(seg_start.elapsed());
+314:     let speaker_match_ms = duration_ms_from(match_start.elapsed());
+315: 
+316:     let _ = ctx
+317:         .event_tx
+318:         .send(PipelineEvent::Transcript(TranscriptEvent {
+319:             speaker_label: speaker.label.clone(),
+320:             text: transcript.text.clone(),
+321:             latency_ms: Some(segment_latency_ms),
+322:             asr_ms: Some(asr_ms),
+323:             speaker_id_ms: Some(speaker_id_ms),
+324:             speaker_match_ms: Some(speaker_match_ms),
+325:         }));
+326:     info!("transcript event sent");
+327: 
+328:     debug!(
+329:         total_ms = duration_ms_from(seg_start.elapsed()),
+330:         "segment processed"
+331:     );
+332: 
+333:     Some(SegmentResult::new(
+334:         ctx.session_id,
+335:         transcript,
+336:         speaker.id,
+337:         speaker.label,
+338:         seg_start_epoch_ms,
+339:         seg_start,
+340:     ))
+341: }
+342: 
+343: /// Convert a [`std::time::Duration`] to whole milliseconds, capping at `u64::MAX`.
+344: fn duration_ms_from(d: std::time::Duration) -> u64 {
+345:     u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
+346: }
+347: 
+348: pub async fn agent_task(
+349:     mut agent_rx: mpsc::Receiver<SegmentResult>,
+350:     event_tx: broadcast::Sender<PipelineEvent>,
+351:     upstream: Arc<dyn UpstreamSender>,
+352: ) {
+353:     while let Some(result) = agent_rx.recv().await {
+354:         let seg_start = result.seg_start;
+355:         let upstream_start = std::time::Instant::now();
+356:         match upstream.send(result).await {
+357:             Ok(Some(response)) => {
+358:                 let latency_ms = duration_ms_from(upstream_start.elapsed());
+359:                 let total_from_seg_ms = duration_ms_from(seg_start.elapsed());
+360:                 debug!(latency_ms, total_from_seg_ms, "agent response timing");
+361:                 info!(text = %response.text, "upstream returned response");
+362:                 let _ = event_tx.send(PipelineEvent::AgentResponse {
+363:                     text: response.text,
+364:                     thinking: response.thinking,
+365:                     tool_calls: response.tool_calls,
+366:                     latency_ms: Some(latency_ms),
+367:                     tts_first_ms: None,
+368:                     total_ms: Some(total_from_seg_ms),
+369:                 });
+370:             }
+371:             Ok(None) => {
+372:                 debug!(
+373:                     duration_ms = duration_ms_from(upstream_start.elapsed()),
+374:                     "upstream agent (no response)"
+375:                 );
+376:                 info!("no agent response");
+377:            }
+378:             Err(e) => {
+379:                 error!(error = %e, "upstream send failed");
+380:             }
+381:         }
+382:     }
+383:     info!("agent task ended");
+384: }
+385: 
+386: #[cfg(test)]
+387: mod tests {
+388:     use std::sync::Arc;
+389:     use std::time::Duration;
+390: 
+391:     use tokio::sync::{Mutex, mpsc};
+392:     use tokio::time::timeout;
+393:     use uuid::Uuid;
+394: 
+395:     use crate::speaker::MockSpeakerMatcher;
+396:     use crate::speaker_id::mock::MockSpeakerIdClient;
+397:     use crate::vad::mock::MockVad;
+398:     use crate::whisper::mock::MockWhisperClient;
+399: 
+400:     use super::*;
+401: 
+402:     fn square_wave(freq_hz: u32, duration_ms: u32, sample_rate: u32) -> Vec<i16> {
+403:         let num_samples = (usize::try_from(duration_ms).unwrap_or(usize::MAX)
+404:             * usize::try_from(sample_rate).unwrap_or(usize::MAX))
+405:             / 1000;
+406:         let period = (usize::try_from(sample_rate).unwrap_or(usize::MAX)
+407:             / usize::try_from(freq_hz).unwrap_or(usize::MAX))
+408:         .max(1);
+409:         let half_period = (period / 2).max(1);
+410:         (0..num_samples)
+411:             .map(|i| {
+412:                 if (i / half_period) % 2 == 0 {
+413:                     10000
+414:                 } else {
+415:                     -10000
+416:                 }
+417:             })
+418:             .collect()
+419:     }
+420: 
+421:     fn silence(duration_ms: u32, sample_rate: u32) -> Vec<i16> {
+422:         let num_samples = (usize::try_from(duration_ms).unwrap_or(usize::MAX)
+423:            * usize::try_from(sample_rate).unwrap_or(usize::MAX))
+424:             / 1000;
+425:         vec![0i16; num_samples]
+426:     }
+427: 
+428:     #[tokio::test]
+429:    async fn test_pipeline_sends_agent_response_via_event_channel() {
+430:         let sample_rate = 16000;
+431:         let mut audio = Vec::new();
+432:         audio.extend(silence(200, sample_rate));
+433:         audio.extend(square_wave(440, 1000, sample_rate));
+434:         audio.extend(silence(500, sample_rate));
+435: 
+436:         let (audio_tx, audio_rx) = mpsc::channel::<AudioEvent>(AUDIO_CHANNEL_CAPACITY);
+437:         let (segment_tx, segment_rx) = mpsc::channel::<SegmentWithAudio>(SEGMENT_CHANNEL_CAPACITY);
+438:         let (event_tx, _) = broadcast::channel(64);
+439:         let (agent_tx, mut agent_rx) = mpsc::channel::<SegmentResult>(AGENT_CHANNEL_CAPACITY);
+440: 
+441:         let whisper = Arc::new(MockWhisperClient::new("hello world"));
+442:         let speaker_id = Arc::new(MockSpeakerIdClient::new(vec![0.1, -0.2, 0.3]));
+443:         let speaker_matcher = Arc::new(MockSpeakerMatcher::new());
+444:         let vad = Arc::new(Mutex::new(MockVad::new(0.5, 200, 300, sample_rate)));
+445: 
+446:         // Spawn vad task
+447:         let (_vad_reset_tx, vad_reset_rx) = mpsc::unbounded_channel();
+448:         tokio::spawn(vad_task(
+449:             audio_rx,
+450:             vad_reset_rx,
+451:             segment_tx,
+452:             vad.clone(),
+453:             sample_rate,
+454:             30,
+455:         ));
+456: 
+457:         // Spawn segment processor
+458:         let session_id = Uuid::new_v4();
+459:         let event_tx_for_proc = event_tx.clone();
+460:         let (vad_reset_tx, _vad_reset_rx) = mpsc::unbounded_channel();
+461:         tokio::spawn(segment_processor(
+462:             segment_rx,
+463:             agent_tx,
+464:             SegmentContext {
+465:                 event_tx: event_tx_for_proc,
+466:                 vad_reset_tx,
+467:                 whisper,
+468:                 speaker_id,
+469:                 speaker_matcher,
+470:                 sample_rate,
+471:                 session_id,
+472:                min_duration_ms: 0, // accumulate all utterances in test
+473:             },
+474:         ));
+475: 
+476:         // Feed audio
+477:         audio_tx.send(AudioEvent::Chunk(audio)).await.unwrap();
+478:         audio_tx.send(AudioEvent::Close).await.unwrap();
+479: 
+480:         // Wait for agent result
+481:         let result = timeout(Duration::from_secs(2), agent_rx.recv())
+482:             .await
+483:             .expect("timed out waiting for upstream result")
+484:             .expect("agent channel closed");
+485: 
+486:         assert_eq!(result.transcript.text, "hello world");
+487:         assert!(!result.speaker_id.is_nil());
+488:     }
+489: }
+```
+
+(End of file - total 490 lines)
+
+`/Users/piper/Development/voice-stack/audio-pipeline/src/vad/silero.rs`
+
+```rust
+1: //! Silero VAD implementation.
+2: //!
+3: //! Adapted from the official Silero VAD Rust example:
+4: //! <https://github.com/snakers4/silero-vad/tree/master/examples/rust-example>
+5: //! Licensed under the MIT license.
+6: 
+7: use std::cmp;
+8: use std::mem;
+9: use std::path::Path;
+10: 
+11: use ndarray::{Array, Array1, Array2, ArrayD};
+12: use ort::session::Session;
+13: use ort::value::Value;
+14: 
+15: use super::{Vad, VadSegment};
+16: 
+17: const CONTEXT_SIZE_16K: usize = 64;
+18: const CONTEXT_SIZE_8K: usize = 32;
+19: const STATE_DIM: usize = 128;
+20: const STATE_LAYERS: usize = 2;
+21: const BATCH_SIZE: usize = 1;
+22: 
+23: /// ONNX-based Silero voice activity detector.
+24: pub struct SileroVad {
+25:     session: Session,
+26:     sample_rate: Array1<i64>,
+27:     /// LSTM hidden + cell state, shape [2, 1, 128].
+28:     state: ArrayD<f32>,
+29:     /// Trailing context prepended to the next frame.
+30:     context: Array1<f32>,
+31:     context_size: usize,
+32:     /// Configuration.
+33:     threshold: f32,
+34:     min_speech_samples: usize,
+35:     min_silence_samples: usize,
+36:     /// Number of samples processed in the current session.
+37:     sample_clock: usize,
+38:     /// Current speech start, if inside a speech region.
+39:     current_speech_start: Option<usize>,
+40:     /// Samples since the last speech frame.
+41:     silence_samples: usize,
+42:     /// Leftover samples from the previous chunk that did not fill a frame.
+43:     pending_samples: Vec<i16>,
+44: }
+45: 
+46: impl SileroVad {
+47:     /// Create a new Silero VAD from an ONNX model file.
+48:     ///
+49:     /// Only 16 kHz (and experimentally 8 kHz) input is supported by the model.
+50:     ///
+51:     /// # Errors
+52:     ///
+53:     /// Returns an error if the sample rate is unsupported, the ONNX model cannot
+54:     /// be loaded, or the internal state arrays cannot be constructed.
+55:     pub fn new(
+56:         model_path: impl AsRef<Path>,
+57:         threshold: f32,
+58:         min_speech_duration_ms: u64,
+59:         min_silence_duration_ms: u64,
+60:         sample_rate: u32,
+61:     ) -> anyhow::Result<Self> {
+62:         if sample_rate != 8000 && sample_rate != 16000 {
+63:             anyhow::bail!("SileroVAD only supports 8 kHz or 16 kHz sample rates");
+64:         }
+65: 
+66:         let session = Session::builder()?
+67:             .commit_from_file(model_path)
+68:             .map_err(|e| anyhow::anyhow!("failed to load Silero VAD model: {e}"))?;
+69: 
+70:         let context_size = if sample_rate == 16000 {
+71:             CONTEXT_SIZE_16K
+72:         } else {
+73:             CONTEXT_SIZE_8K
+74:         };
+75: 
+76:         let ms_to_samples = |ms: u64| {
+77:             usize::try_from((u128::from(ms) * u128::from(sample_rate)) / 1000).unwrap_or(usize::MAX)
+78:         };
+79: 
+80:         Ok(Self {
+81:             session,
+82:             sample_rate: Array::from_shape_vec([1], vec![i64::from(sample_rate)])
+83:                 .map_err(|e| anyhow::anyhow!("invalid sample_rate tensor shape: {e}"))?,
+84:             state: ArrayD::zeros([STATE_LAYERS, BATCH_SIZE, STATE_DIM].as_slice()),
+85:             context: Array1::<f32>::zeros(context_size),
+86:             context_size,
+87:             threshold,
+88:             min_speech_samples: ms_to_samples(min_speech_duration_ms),
+89:             min_silence_samples: ms_to_samples(min_silence_duration_ms),
+90:            sample_clock: 0,
+91:             current_speech_start: None,
+92:             silence_samples: 0,
+93:             pending_samples: Vec::new(),
+94:         })
+95:     }
+96: 
+97:     /// Reset internal state (e.g., on a new session).
+98:     pub fn reset(&mut self) {
+99:         self.state = ArrayD::zeros([STATE_LAYERS, BATCH_SIZE, STATE_DIM].as_slice());
+100:         self.context = Array1::<f32>::zeros(self.context_size);
+101:         self.sample_clock = 0;
+102:         self.current_speech_start = None;
+103:         self.silence_samples = 0;
+104:         self.pending_samples.clear();
+105:     }
+106: 
+107:     /// Run inference on a single frame and return the speech probability.
+108:     fn infer(&mut self, audio_frame: &[i16]) -> anyhow::Result<f32> {
+109:         let data: Vec<f32> = audio_frame
+110:             .iter()
+111:             .map(|s| f32::from(*s) / f32::from(i16::MAX))
+112:             .collect();
+113: 
+114:         let mut input_with_context = Vec::with_capacity(self.context_size + data.len());
+115:         input_with_context.extend_from_slice(self.context.as_slice().unwrap());
+116:         input_with_context.extend_from_slice(&data);
+117: 
+118:         let frame =
+119:             Array2::<f32>::from_shape_vec([1, input_with_context.len()], input_with_context)
+120:                 .map_err(|e| anyhow::anyhow!("invalid frame shape: {e}"))?;
+121: 
+122:         let frame_value = Value::from_array(frame)?;
+123:         let state_value = Value::from_array(mem::take(&mut self.state))?;
+124:         let sr_value = Value::from_array(self.sample_rate.clone())?;
+125: 
+126:         let outputs = self
+127:            .session
+128:             .run([
+129:                 (&frame_value).into(),
+130:                 (&state_value).into(),
+131:                 (&sr_value).into(),
+132:             ])
+133:             .map_err(|e| anyhow::anyhow!("ONNX inference failed: {e}"))?;
+134: 
+135:         // Extract updated state.
+136:         let (shape, state_data) = outputs["stateN"].try_extract_tensor::<f32>()?;
+137:         let shape_usize: Vec<usize> = shape
+138:             .as_ref()
+139:             .iter()
+140:             .map(|&d| usize::try_from(d).unwrap_or(0))
+141:             .collect();
+142:         self.state = ArrayD::from_shape_vec(shape_usize.as_slice(), state_data.to_vec())
+143:             .map_err(|e| anyhow::anyhow!("invalid state shape: {e}"))?;
+144: 
+145:         // Update context with the trailing samples from this frame.
+146:         if data.len() >= self.context_size {
+147:             self.context = Array1::from_vec(data[data.len() - self.context_size..].to_vec());
+148:         }
+149: 
+150:         let prob = *outputs["output"]
+151:             .try_extract_tensor::<f32>()
+152:             .map_err(|e| anyhow::anyhow!("failed to extract output: {e}"))?
+153:             .1
+154:             .first()
+155:             .ok_or_else(|| anyhow::anyhow!("empty VAD output"))?;
+156: 
+157:         Ok(prob)
+158:     }
+159: 
+160:     /// Process one frame and update the state machine, returning a completed segment if any.
+161:     fn process_frame(&mut self, frame: &[i16]) -> Option<VadSegment> {
+162:         let prob = match self.infer(frame) {
+163:             Ok(p) => p,
+164:             Err(e) => {
+165:                 tracing::warn!(error = %e, "Silero VAD inference failed; treating frame as silence");
+166:                 0.0
+167:             }
+168:         };
+169: 
+170:        let frame_len = frame.len();
+171:         let chunk_start = self.sample_clock;
+172:         let chunk_end = self.sample_clock + frame_len;
+173:         self.sample_clock = chunk_end;
+174: 
+175:         let is_speech = prob > self.threshold;
+176: 
+177:         tracing::trace!(chunk_start, chunk_end, prob, is_speech, "silero vad frame");
+178:         let max_amp = frame.iter().map(|s| s.abs()).max().unwrap_or(0);
+179:         tracing::debug!(chunk_start, prob, max_amp, is_speech, "vad frame detail");
+180: 
+181:         match (self.current_speech_start, is_speech) {
+182:             (None, true) => {
+183:                 self.current_speech_start = Some(chunk_start);
+184:                 self.silence_samples = 0;
+185:                 None
+186:             }
+187:            (Some(_), true) => {
+188:                 self.silence_samples = 0;
+189:                 None
+190:             }
+191:            (Some(start), false) => {
+192:                 self.silence_samples += frame_len;
+193:                 if self.silence_samples >= self.min_silence_samples {
+194:                     let end = cmp::min(chunk_end, chunk_start + self.silence_samples);
+195:                     if end.saturating_sub(start) >= self.min_speech_samples {
+196:                         let segment = VadSegment {
+197:                             start_sample: start,
+198:                             end_sample: end,
+199:                         };
+200:                         self.current_speech_start = None;
+201:                         self.silence_samples = 0;
+202:                         Some(segment)
+203:                     } else {
+204:                         self.current_speech_start = None;
+205:                         self.silence_samples = 0;
+206:                         None
+207:                     }
+208:                 } else {
+209:                     None
+210:                }
+211:             }
+212:             (None, false) => None,
+213:         }
+214:     }
+215: }
+216: 
+217: impl Vad for SileroVad {
+218:     fn flush(&mut self) -> Option<VadSegment> {
+219:         self.current_speech_start.map(|start| {
+220:             let end = self.sample_clock;
+221:             self.current_speech_start = None;
+222:             self.silence_samples = 0;
+223:             VadSegment {
+224:                 start_sample: start,
+225:                 end_sample: end,
+226:             }
+227:         })
+228:     }
+229: 
+230:     fn speech_ongoing(&self) -> bool {
+231:         self.current_speech_start.is_some()
+232:     }
+233: 
+234:     fn reset_speech(&mut self) {
+235:         self.current_speech_start = None;
+236:        self.silence_samples = 0;
+237:     }
+238: 
+239:     fn process(&mut self, samples: &[i16], sample_rate: u32) -> anyhow::Result<Vec<VadSegment>> {
+240:         if i64::from(sample_rate) != self.sample_rate[0] {
+241:            anyhow::bail!(
+242:                 "sample rate mismatch: model expects {}, got {}",
+243:                 self.sample_rate[0],
+244:                 sample_rate
+245:             );
+246:         }
+247: 
+248:         // Silero VAD expects 512-sample windows at 16 kHz (256 at 8 kHz).
+249:         let frame_size = if sample_rate == 16000 { 512 } else { 256 };
+250:         let mut completed = Vec::new();
+251: 
+252:         // Prepend any leftover partial frame from the previous chunk so we don't
+253:         // drop audio at chunk boundaries.
+254:        let mut combined = Vec::with_capacity(self.pending_samples.len() + samples.len());
+255:         combined.extend_from_slice(&self.pending_samples);
+256:         combined.extend_from_slice(samples);
+257:         self.pending_samples.clear();
+258: 
+259:         let mut frames = combined.chunks_exact(frame_size);
+260:         for frame in &mut frames {
+261:             if let Some(segment) = self.process_frame(frame) {
+262:                 completed.push(segment);
+263:             }
+264:         }
+265:         self.pending_samples.extend_from_slice(frames.remainder());
+266: 
+267:        Ok(completed)
+268:     }
+269: }
+```
+
+(End of file - total 269 lines)
+
+`/Users/piper/Development/voice-stack/audio-pipeline/src/upstream/http.rs`
+
+```rust
+1: use super::{AgentResponse, SegmentResult, UpstreamSender};
+2: use crate::config::UpstreamConfig;
+3: 
+4: pub struct HttpUpstreamSender {
+5:     client: reqwest::Client,
+6:     config: UpstreamConfig,
+7: }
+8: 
+9: impl HttpUpstreamSender {
+10:     #[must_use]
+11:     pub fn new(client: reqwest::Client, config: UpstreamConfig) -> Self {
+12:         Self { client, config }
+13:    }
+14: }
+15: 
+16: #[async_trait::async_trait]
+17: impl UpstreamSender for HttpUpstreamSender {
+18:     async fn send(&self, result: SegmentResult) -> anyhow::Result<Option<AgentResponse>> {
+19:         let mut request = self
+20:             .client
+21:             .post(&self.config.url)
+22:             .json(&result)
+23:             .timeout(std::time::Duration::from_millis(self.config.timeout_ms));
+24: 
+25:         if let Some(key) = &self.config.api_key {
+26:             request = request.bearer_auth(key);
+27:         }
+28: 
+29:         let response = request.send().await?;
+30:         let status = response.status();
+31:         if !status.is_success() {
+32:             let body = response.text().await.unwrap_or_default();
+33:             anyhow::bail!("upstream returned {status}: {body}");
+34:         }
+35: 
+36:         let body = response.text().await.unwrap_or_default();
+37:         if body.is_empty() {
+38:             return Ok(None);
+39:         }
+40: 
+41:         match serde_json::from_str::<AgentResponse>(&body) {
+42:             Ok(agent_resp) => Ok(Some(agent_resp)),
+43:            Err(_) => Ok(Some(AgentResponse {
+44:                 text: body,
+45:                 thinking: None,
+46:                 tool_calls: None,
+47:             })),
+48:         }
+49:     }
+50: }
+```
+
+(End of file - total 50 lines)
+
+`/Users/piper/Development/voice-stack/audio-pipeline/src/router.rs`
+
+```rust
+1: use axum::extract::State;
+2: use axum::http::StatusCode;
+3: use axum::response::IntoResponse;
+4: use axum::routing::{get, post};
+5: use axum::{Json, Router};
+6: use serde::Deserialize;
+7: use tower_http::trace::TraceLayer;
+8: 
+9: use crate::enrollment::{enroll_agent, user::enroll_user};
+10: use crate::handler::websocket::websocket_handler;
+11: use crate::state::AppState;
+12: 
+13: pub fn new(state: AppState) -> Router {
+14:     Router::new()
+15:         .route("/health", get(health))
+16:         .route("/ws", get(websocket_handler))
+17:         .route("/enroll/agent", post(enroll_agent))
+18:         .route("/enroll/user", post(enroll_user))
+19:         .route("/speakers/set-label", post(set_speaker_label))
+20:         .layer(TraceLayer::new_for_http())
+21:         .with_state(state)
+22: }
+23: 
+24: async fn health(State(state): State<AppState>) -> impl IntoResponse {
+25:     Json(serde_json::json!({
+26:         "status": "ok",
+27:         "whisper_url": state.settings.whisper.url,
+28:         "speaker_id_url": state.settings.speaker_id.url,
+29:     }))
+30: }
+31: 
+32: #[derive(Debug, Deserialize)]
+33: struct SetLabelRequest {
+34:     speaker_id: uuid::Uuid,
+35:     label: String,
+36: }
+37: 
+38: async fn set_speaker_label(
+39:     State(state): State<AppState>,
+40:     Json(req): Json<SetLabelRequest>,
+41: ) -> impl IntoResponse {
+42:     match state
+43:         .speaker_matcher
+44:         .set_label(req.speaker_id, &req.label)
+45:         .await
+46:     {
+47:         Ok(()) => (StatusCode::OK, Json(serde_json::json!({"ok": true}))),
+48:         Err(e) => {
+49:            tracing::error!(error = %e, "set speaker label failed");
+50:             (
+51:                 StatusCode::INTERNAL_SERVER_ERROR,
+52:                 Json(serde_json::json!({"error": "set speaker label failed"})),
+53:             )
+54:         }
+55:     }
+56: }
+```
+
+(End of file - total 56 lines)
+
+`/Users/piper/Development/voice-stack/audio-pipeline/src/speaker_id/http.rs`
+
+```rust
+1: use super::{EmbedResponse, SpeakerIdClient};
+2: use crate::config::SpeakerIdConfig;
+3: 
+4: pub struct HttpSpeakerIdClient {
+5:     client: reqwest::Client,
+6:     config: SpeakerIdConfig,
+7: }
+8: 
+9: impl HttpSpeakerIdClient {
+10:     #[must_use]
+11:     pub fn new(client: reqwest::Client, config: SpeakerIdConfig) -> Self {
+12:         Self { client, config }
+13:     }
+14: 
+15:     fn samples_to_bytes(samples: &[i16]) -> Vec<u8> {
+16:         let mut bytes = Vec::with_capacity(samples.len() * 2);
+17:         for sample in samples {
+18:             bytes.extend_from_slice(&sample.to_le_bytes());
+19:         }
+20:         bytes
+21:     }
+22: }
+23: 
+24: #[async_trait::async_trait]
+25: impl SpeakerIdClient for HttpSpeakerIdClient {
+26:     async fn embed(&self, samples: &[i16]) -> anyhow::Result<Vec<f32>> {
+27:         let pcm = Self::samples_to_bytes(samples);
+28: 
+29:         let response = self
+30:             .client
+31:             .post(&self.config.url)
+32:            .header("Content-Type", "audio/L16;rate=16000")
+33:             .body(pcm)
+34:             .timeout(std::time::Duration::from_millis(self.config.timeout_ms))
+35:             .send()
+36:             .await?;
+37: 
+38:         let status = response.status();
+39:         if !status.is_success() {
+40:             let body = response.text().await.unwrap_or_default();
+41:             anyhow::bail!("speaker-id returned {status}: {body}");
+42:        }
+43: 
+44:         let embed_response: EmbedResponse = response.json().await?;
+45:         Ok(embed_response.embedding)
+46:     }
+47: }
+```
+
+(End of file - total 47 lines)
+
+`/Users/piper/Development/voice-stack/audio-pipeline/src/tts/mod.rs`
+
+```rust
+1: use std::pin::Pin;
+2: 
+3: use bytes::Bytes;
+4: use futures::{Stream, StreamExt};
+5: use serde_json::json;
+6: 
+7: use crate::config::TtsConfig;
+8: 
+9: pub mod resample;
+10: 
+11: #[derive(Clone)]
+12: pub struct TtsClient {
+13:     client: reqwest::Client,
+14:     config: TtsConfig,
+15: }
+16: 
+17: impl TtsClient {
+18:     #[must_use]
+19:     pub fn new(client: reqwest::Client, config: TtsConfig) -> Self {
+20:         Self { client, config }
+21:     }
+22: 
+23:     /// Stream TTS audio for the given text. Returns 24 kHz PCM chunks.
+24:    ///
+25:     /// # Errors
+26:     ///
+27:     /// Returns an error if the HTTP request fails, the server returns a non-2xx
+28:     /// status, or the response stream cannot be created.
+29:     pub async fn synthesize(
+30:         &self,
+31:         text: &str,
+32:     ) -> anyhow::Result<Pin<Box<dyn Stream<Item = anyhow::Result<Bytes>> + Send>>> {
+33:         let mut request_body = json!({
+34:             "input": text,
+35:            "voice": self.config.voice,
+36:             "stream": true,
+37:             "response_format": "pcm",
+38:         });
+39:         if let Some(tokens) = self.config.max_new_tokens {
+40:             request_body["max_new_tokens"] = json!(tokens);
+41:         }
+42:         if let Some(frames) = self.config.initial_codec_chunk_frames {
+43:             request_body["initial_codec_chunk_frames"] = json!(frames);
+44:         }
+45: 
+46:         let response = self
+47:             .client
+48:             .post(format!("{}/v1/audio/speech", self.config.url))
+49:             .json(&request_body)
+50:             .timeout(std::time::Duration::from_millis(self.config.timeout_ms))
+51:             .send()
+52:             .await?;
+53: 
+54:         let status = response.status();
+55:         if !status.is_success() {
+56:             let body = response.text().await.unwrap_or_default();
+57:             anyhow::bail!("tts request failed: {status} {body}");
+58:         }
+59: 
+60:         let stream = response
+61:             .bytes_stream()
+62:             .map(|r| r.map_err(anyhow::Error::from));
+63:         Ok(Box::pin(stream))
+64:     }
+65: 
+66:     /// Synthesize and collect all audio into a single buffer.
+67:    ///
+68:     /// # Errors
+69:     ///
+70:     /// Returns an error if [`Self::synthesize`] fails or any streamed chunk
+71:     /// returns an error.
+72:     pub async fn synthesize_to_buffer(&self, text: &str) -> anyhow::Result<Vec<u8>> {
+73:         let mut stream = self.synthesize(text).await?;
+74:         let mut buffer = Vec::new();
+75:         while let Some(chunk) = stream.next().await {
+76:             buffer.extend_from_slice(&chunk?);
+77:         }
+78:         Ok(buffer)
+79:    }
+80: }
+```
+
+(End of file - total 80 lines)
+
+`/Users/piper/Development/voice-stack/audio-pipeline/src/config.rs`
+
+```rust
+1: use serde::Deserialize;
+2: 
+3: #[derive(Debug, Default, Deserialize, Clone)]
+4: #[serde(default)]
+5: pub struct Settings {
+6:     pub server: ServerConfig,
+7:     pub log: LogConfig,
+8:     pub vad: VadConfig,
+9:     pub whisper: WhisperConfig,
+10:     pub speaker_id: SpeakerIdConfig,
+11:     pub upstream: UpstreamConfig,
+12:     pub ai_memory: AiMemoryConfig,
+13:     pub speaker_matcher: SpeakerMatcherConfig,
+14:     pub tts: TtsConfig,
+15:     pub embedding: EmbeddingConfig,
+16:     pub session: SessionConfig,
+17:     pub dev: DevConfig,
+18: }
+19: 
+20: #[derive(Debug, Deserialize, Clone)]
+21: #[serde(default)]
+22: pub struct ServerConfig {
+23:     pub host: String,
+24:     pub port: u16,
+25: }
+26: 
+27: #[derive(Debug, Deserialize, Clone)]
+28: #[serde(default)]
+29: pub struct LogConfig {
+30:     pub level: String,
+31:     pub directory: Option<String>,
+32: }
+33: 
+34: #[derive(Debug, Deserialize, Clone)]
+35: #[serde(default)]
+36: pub struct VadConfig {
+37:     pub model_path: String,
+38:     pub sample_rate: u32,
+39:     pub threshold: f32,
+40:     pub min_speech_duration_ms: u64,
+41:     pub min_silence_duration_ms: u64,
+42: }
+43: 
+44: #[derive(Debug, Deserialize, Clone)]
+45: #[serde(default)]
+46: pub struct WhisperConfig {
+47:     pub url: String,
+48:     pub api_key: Option<String>,
+49:     pub model: String,
+50:     pub language: Option<String>,
+51:     pub timeout_ms: u64,
+52: }
+53: 
+54: #[derive(Debug, Deserialize, Clone)]
+55: #[serde(default)]
+56: pub struct SpeakerIdConfig {
+57:     pub url: String,
+58:     pub timeout_ms: u64,
+59: }
+60: 
+61: #[derive(Debug, Deserialize, Clone)]
+62: #[serde(default)]
+63: pub struct UpstreamConfig {
+64:     pub url: String,
+65:     pub timeout_ms: u64,
+66:     pub api_key: Option<String>,
+67: }
+68: 
+69: #[derive(Debug, Deserialize, Clone)]
+70: #[serde(default)]
+71: pub struct AiMemoryConfig {
+72:     pub url: String,
+73:     pub agent_id: String,
+74:     pub timeout_ms: u64,
+75: }
+76: 
+77: #[derive(Debug, Deserialize, Clone)]
+78: #[serde(default)]
+79: pub struct SpeakerMatcherConfig {
+80:     pub match_threshold: f64,
+81:     pub cache_size: usize,
+82: }
+83: 
+84: #[derive(Debug, Deserialize, Clone)]
+85: #[serde(default)]
+86: pub struct TtsConfig {
+87:     pub url: String,
+88:     pub timeout_ms: u64,
+89:     pub voice: String,
+90:     pub max_new_tokens: Option<u32>,
+91:     pub initial_codec_chunk_frames: Option<u32>,
+92: }
+93: 
+94: #[derive(Debug, Deserialize, Clone)]
+95: #[serde(default)]
+96: pub struct EmbeddingConfig {
+97:     pub min_duration_ms: u64,
+98: }
+99: 
+100: #[derive(Debug, Deserialize, Clone)]
+101: #[serde(default)]
+102: pub struct SessionConfig {
+103:     pub ring_buffer_seconds: u32,
+104: }
+105: 
+106: #[derive(Debug, Default, Deserialize, Clone)]
+107: #[serde(default)]
+108: pub struct DevConfig {
+109:     pub use_mocks: bool,
+110: }
+111: 
+112: impl Default for ServerConfig {
+113:     fn default() -> Self {
+114:         Self {
+115:             host: "127.0.0.1".into(),
+116:             port: 3000,
+117:         }
+118:     }
+119: }
+120: 
+121: impl Default for LogConfig {
+122:     fn default() -> Self {
+123:         Self {
+124:             level: "info".into(),
+125:             directory: None,
+126:         }
+127:     }
+128: }
+129: 
+130: impl Default for VadConfig {
+131:     fn default() -> Self {
+132:         Self {
+133:             model_path: "silero_vad.onnx".into(),
+134:             sample_rate: 16000,
+135:             threshold: 0.5,
+136:             min_speech_duration_ms: 250,
+137:             min_silence_duration_ms: 500,
+138:         }
+139:     }
+140: }
+141: 
+142: impl Default for WhisperConfig {
+143:     fn default() -> Self {
+144:         Self {
+145:             url: "http://127.0.0.1:9000/v1".into(),
+146:             api_key: None,
+147:             model: "whisper-1".into(),
+148:             language: None,
+149:             timeout_ms: 30000,
+150:         }
+151:    }
+152: }
+153: 
+154: impl Default for SpeakerIdConfig {
+155:     fn default() -> Self {
+156:         Self {
+157:            url: "http://127.0.0.1:3001/embed".into(),
+158:             timeout_ms: 10000,
+159:         }
+160:     }
+161: }
+162: 
+163: impl Default for UpstreamConfig {
+164:     fn default() -> Self {
+165:         Self {
+166:             url: "http://127.0.0.1:3002".into(),
+167:             timeout_ms: 10000,
+168:             api_key: None,
+169:         }
+170:     }
+171: }
+172: 
+173: impl Default for AiMemoryConfig {
+174:     fn default() -> Self {
+175:         Self {
+176:             url: "http://127.0.0.1:3000".into(),
+177:             agent_id: "audio-pipeline".into(),
+178:             timeout_ms: 10000,
+179:         }
+180:     }
+181: }
+182: 
+183: impl Default for SpeakerMatcherConfig {
+184:     fn default() -> Self {
+185:         Self {
+186:             match_threshold: 0.5,
+187:             cache_size: 32,
+188:        }
+189:     }
+190: }
+191: 
+192: impl Default for TtsConfig {
+193:     fn default() -> Self {
+194:         Self {
+195:             url: "http://127.0.0.1:8000".into(),
+196:             timeout_ms: 60000,
+197:             voice: "casual_female".into(),
+198:             max_new_tokens: None,
+199:             initial_codec_chunk_frames: None,
+200:         }
+201:     }
+202: }
+203: 
+204: impl Default for EmbeddingConfig {
+205:     fn default() -> Self {
+206:         Self {
+207:             min_duration_ms: 1000,
+208:        }
+209:    }
+210: }
+211: 
+212: impl Default for SessionConfig {
+213:     fn default() -> Self {
+214:        Self {
+215:             ring_buffer_seconds: 30,
+216:         }
+217:     }
+218: }
+219: 
+220: impl Settings {
+221:     /// Load settings from `CONFIG_PATH` (default `config.toml`) and merge
+222:     /// environment variable overrides.
+223:    ///
+224:     /// # Errors
+225:     ///
+226:     /// Returns an error if the configuration file exists but cannot be read or
+227:     /// parsed.
+228:     pub fn load() -> anyhow::Result<Self> {
+229:         let config_path = std::env::var("CONFIG_PATH").unwrap_or_else(|_| "config.toml".into());
+230: 
+231:         let mut settings: Self = match std::fs::read_to_string(&config_path) {
+232:             Ok(content) => toml::from_str(&content)?,
+233:             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Settings::default(),
+234:             Err(e) => return Err(e.into()),
+235:         };
+236: 
+237:        settings.merge_env();
+238:         Ok(settings)
+239:     }
+240: 
+241:     fn merge_env(&mut self) {
+242:         from_env(&mut self.server.host, "SERVER_HOST");
+243:         from_env(&mut self.server.port, "SERVER_PORT");
+244:         from_env(&mut self.log.level, "LOG_LEVEL");
+245:         if let Ok(val) = std::env::var("LOG_DIRECTORY") {
+246:             self.log.directory = if val.is_empty() { None } else { Some(val) };
+247:         }
+248:         from_env(&mut self.vad.model_path, "VAD_MODEL_PATH");
+249:         from_env(&mut self.vad.sample_rate, "VAD_SAMPLE_RATE");
+250:        from_env(&mut self.vad.threshold, "VAD_THRESHOLD");
+251:         from_env(&mut self.whisper.url, "WHISPER_URL");
+252:         if let Ok(val) = std::env::var("WHISPER_API_KEY") {
+253:             self.whisper.api_key = if val.is_empty() { None } else { Some(val) };
+254:         }
+255:         from_env(&mut self.whisper.model, "WHISPER_MODEL");
+256:         from_env(&mut self.whisper.timeout_ms, "WHISPER_TIMEOUT_MS");
+257:         from_env(&mut self.speaker_id.url, "SPEAKER_ID_URL");
+258:        from_env(&mut self.speaker_id.timeout_ms, "SPEAKER_ID_TIMEOUT_MS");
+259:        from_env(&mut self.upstream.url, "UPSTREAM_URL");
+260:         from_env(&mut self.upstream.timeout_ms, "UPSTREAM_TIMEOUT_MS");
+261:         from_env(&mut self.ai_memory.url, "AI_MEMORY_URL");
+262:        from_env(&mut self.ai_memory.agent_id, "AI_MEMORY_AGENT_ID");
+263:         from_env(&mut self.ai_memory.timeout_ms, "AI_MEMORY_TIMEOUT_MS");
+264:         from_env(
+265:             &mut self.speaker_matcher.match_threshold,
+266:             "SPEAKER_MATCH_THRESHOLD",
+267:         );
+268:         from_env(
+269:             &mut self.speaker_matcher.cache_size,
+270:             "SPEAKER_MATCH_CACHE_SIZE",
+271:         );
+272:        from_env(&mut self.tts.url, "TTS_URL");
+273:         from_env(&mut self.tts.timeout_ms, "TTS_TIMEOUT_MS");
+274:         from_env(&mut self.tts.voice, "TTS_VOICE");
+275:         from_env_option(&mut self.tts.max_new_tokens, "TTS_MAX_NEW_TOKENS");
+276:         from_env_option(
+277:             &mut self.tts.initial_codec_chunk_frames,
+278:             "TTS_INITIAL_CODEC_CHUNK_FRAMES",
+279:         );
+280:         from_env(
+281:             &mut self.embedding.min_duration_ms,
+282:             "EMBEDDING_MIN_DURATION_MS",
+283:         );
+284:         from_env(
+285:             &mut self.session.ring_buffer_seconds,
+286:             "SESSION_RING_BUFFER_SECONDS",
+287:        );
+288:         from_env(&mut self.dev.use_mocks, "DEV_USE_MOCKS");
+289:     }
+290: }
+291: 
+292: fn from_env<T: std::str::FromStr>(field: &mut T, name: &str) {
+293:     if let Ok(val) = std::env::var(name) {
+294:         if let Ok(parsed) = val.parse() {
+295:             *field = parsed;
+296:         } else {
+297:            eprintln!("warning: ignoring invalid {name}: {val}");
+298:        }
+299:     }
+300: }
+301: 
+302: fn from_env_option<T: std::str::FromStr>(field: &mut Option<T>, name: &str) {
+303:     if let Ok(val) = std::env::var(name) {
+304:         if val.is_empty() {
+305:            *field = None;
+306:         } else if let Ok(parsed) = val.parse() {
+307:             *field = Some(parsed);
+308:         } else {
+309:             eprintln!("warning: ignoring invalid {name}: {val}");
+310:        }
+311:     }
+312: }
+```
+
+(End of file - total 312 lines)
+
+`/Users/piper/Development/voice-stack/audio-pipeline/src/error.rs`
+
+```rust
+1: use axum::Json;
+2: use axum::http::StatusCode;
+3: use axum::response::{IntoResponse, Response};
+4: use serde_json::json;
+5: use thiserror::Error;
+6: 
+7: pub type AppResult<T> = std::result::Result<T, AppError>;
+8: 
+9: #[derive(Debug, Error)]
+10: pub enum AppError {
+11:     #[error("bad request: {0}")]
+12:     BadRequest(String),
+13: 
+14:     #[error("internal error: {0}")]
+15:     Internal(#[from] anyhow::Error),
+16: 
+17:     #[error("upstream error: {0}")]
+18:     Upstream(String),
+19: 
+20:    #[error("session closed")]
+21:     SessionClosed,
+22: 
+23:     #[error("inference timeout")]
+24:     Timeout,
+25: }
+26: 
+27: impl IntoResponse for AppError {
+28:     fn into_response(self) -> Response {
+29:        let (status, message) = match &self {
+30:             AppError::BadRequest(msg) => (StatusCode::BAD_REQUEST, msg.clone()),
+31:             AppError::Internal(err) => {
+32:                 tracing::error!(error = %err, "internal error");
+33:                 (
+34:                     StatusCode::INTERNAL_SERVER_ERROR,
+35:                     "internal server error".into(),
+36:                 )
+37:             }
+38:             AppError::Upstream(msg) => (StatusCode::BAD_GATEWAY, msg.clone()),
+39:             AppError::SessionClosed => (StatusCode::GONE, "session closed".into()),
+40:            AppError::Timeout => (StatusCode::GATEWAY_TIMEOUT, "inference timeout".into()),
+41:         };
+42: 
+43:         let body = Json(json!({ "error": message }));
+44:         (status, body).into_response()
+45:    }
+46: }
+```
+
+(End of file - total 46 lines)
+
+`/Users/piper/Development/voice-stack/audio-pipeline/src/speaker/mod.rs`
+
+```rust
+1: use async_trait::async_trait;
+2: use tracing::{debug, info};
+3: use uuid::Uuid;
+4: 
+5: use crate::ai_memory::{AiMemoryClient, SpeakerRole};
+6: use crate::config::SpeakerMatcherConfig;
+7: 
+8: #[derive(Debug, Clone, PartialEq)]
+9: pub struct SpeakerMatch {
+10:     pub id: Uuid,
+11:     pub role: SpeakerRole,
+12:     pub label: Option<String>,
+13: }
+14: 
+15: #[async_trait]
+16: pub trait SpeakerMatcher: Send + Sync {
+17:     async fn identify(&self, embedding: &[f32]) -> anyhow::Result<SpeakerMatch>;
+18: 
+19:     async fn accumulate(
+20:         &self,
+21:         speaker_id: Uuid,
+22:         _role: SpeakerRole,
+23:        _label: Option<String>,
+24:         embedding: &[f32],
+25:         _old_embedding: Option<&[f32]>,
+26:     ) -> anyhow::Result<()>;
+27: 
+28:     async fn enroll_agent(&self, embedding: &[f32], label: &str) -> anyhow::Result<Uuid>;
+29: 
+30:     async fn enroll_user(&self, embedding: &[f32], label: &str) -> anyhow::Result<Uuid>;
+31: 
+32:     async fn set_label(&self, id: Uuid, label: &str) -> anyhow::Result<()>;
+33: }
+34: 
+35: pub struct AiMemorySpeakerMatcher {
+36:     config: SpeakerMatcherConfig,
+37:     ai_memory: AiMemoryClient,
+38: }
+39: 
+40: impl AiMemorySpeakerMatcher {
+41:     #[must_use]
+42:     pub fn new(config: SpeakerMatcherConfig, ai_memory: AiMemoryClient) -> Self {
+43:        Self { config, ai_memory }
+44:    }
+45: }
+46: 
+47: #[async_trait]
+48: impl SpeakerMatcher for AiMemorySpeakerMatcher {
+49:     async fn identify(&self, embedding: &[f32]) -> anyhow::Result<SpeakerMatch> {
+50:         let result = self
+51:             .ai_memory
+52:             .identify_speaker(embedding, Some(self.config.match_threshold))
+53:             .await?;
+54: 
+55:         if let Some(m) = result {
+56:             let role = match m.speaker_role.as_str() {
+57:                 "agent" => SpeakerRole::Agent,
+58:                 _ => SpeakerRole::User,
+59:             };
+60:             let label = m.speaker_name.clone();
+61:             debug!(
+62:                 speaker_id = %m.speaker_id,
+63:                 ?label,
+64:                 distance = m.distance,
+65:                 "speaker matched via pool search"
+66:            );
+67:             Ok(SpeakerMatch {
+68:                 id: m.speaker_id,
+69:                 role,
+70:                 label,
+71:             })
+72:         } else {
+73:             let id = self.ai_memory.create_user_speaker(embedding).await?;
+74:             info!(speaker_id = %id, "enrolled new user speaker");
+75:             Ok(SpeakerMatch {
+76:                 id,
+77:                 role: SpeakerRole::User,
+78:                label: None,
+79:            })
+80:        }
+81:    }
+82: 
+83:     /// No longer averages. Just inserts the fresh embedding into the speaker's pool.
+84:    async fn accumulate(
+85:         &self,
+86:         speaker_id: Uuid,
+87:         _role: SpeakerRole,
+88:         _label: Option<String>,
+89:         embedding: &[f32],
+90:         _old_embedding: Option<&[f32]>,
+91:     ) -> anyhow::Result<()> {
+92:         self.ai_memory
+93:             .insert_embedding(speaker_id, embedding)
+94:             .await?;
+95:         debug!(speaker_id = %speaker_id, "accumulated embedding into pool");
+96:         Ok(())
+97:    }
+98: 
+99:     async fn enroll_agent(&self, embedding: &[f32], label: &str) -> anyhow::Result<Uuid> {
+100:         let id = self.ai_memory.enroll_agent(label, embedding).await?;
+101:        info!(speaker_id = %id, label, "enrolled agent speaker");
+102:         Ok(id)
+103:    }
+104: 
+105:     async fn enroll_user(&self, embedding: &[f32], label: &str) -> anyhow::Result<Uuid> {
+106:         let id = self.ai_memory.create_user_speaker(embedding).await?;
+107:         self.ai_memory.set_speaker_name(id, label).await?;
+108:         info!(speaker_id = %id, label, "enrolled user speaker");
+109:         Ok(id)
+110:    }
+111: 
+112:     async fn set_label(&self, id: Uuid, label: &str) -> anyhow::Result<()> {
+113:         self.ai_memory.set_speaker_name(id, label).await?;
+114:         self.ai_memory
+115:            .upsert_memory(
+116:                 id,
+117:                 "user_name",
+118:                 serde_json::Value::String(label.into()),
+119:                 "identity",
+120:            )
+121:             .await?;
+122:         info!(speaker_id = %id, label, "updated speaker label + stored user_name fact");
+123:         Ok(())
+124:    }
+125: }
+126: 
+127: pub struct MockSpeakerMatcher {
+128:     next_id: std::sync::Mutex<Uuid>,
+129: }
+130: 
+131: impl MockSpeakerMatcher {
+132:     #[must_use]
+133:     pub fn new() -> Self {
+134:        Self {
+135:             next_id: std::sync::Mutex::new(Uuid::nil()),
+136:        }
+137:    }
+138: 
+139:     fn next_id(&self) -> Uuid {
+140:         let mut id = self.next_id.lock().unwrap();
+141:         *id = Uuid::from_u128(id.as_u128() + 1);
+142:         *id
+143:    }
+144: }
+145: 
+146: impl Default for MockSpeakerMatcher {
+147:     fn default() -> Self {
+148:        Self::new()
+149:    }
+150: }
+151: 
+152: #[async_trait]
+153: impl SpeakerMatcher for MockSpeakerMatcher {
+154:     async fn identify(&self, _embedding: &[f32]) -> anyhow::Result<SpeakerMatch> {
+155:         Ok(SpeakerMatch {
+156:             id: self.next_id(),
+157:             role: SpeakerRole::User,
+158:             label: None,
+159:        })
+160:    }
+161: 
+162:     async fn accumulate(
+163:         &self,
+164:         _speaker_id: Uuid,
+165:         _role: SpeakerRole,
+166:         _label: Option<String>,
+167:         _embedding: &[f32],
+168:         _old_embedding: Option<&[f32]>,
+169:    ) -> anyhow::Result<()> {
+170:        Ok(())
+171:    }
+172: 
+173:     async fn enroll_agent(&self, _embedding: &[f32], _label: &str) -> anyhow::Result<Uuid> {
+174:         Ok(self.next_id())
+175:    }
+176: 
+177:     async fn enroll_user(&self, _embedding: &[f32], _label: &str) -> anyhow::Result<Uuid> {
+178:        Ok(self.next_id())
+179:    }
+180: 
+181:     async fn set_label(&self, _id: Uuid, _label: &str) -> anyhow::Result<()> {
+182:         Ok(())
+183:    }
+184: }
+```
+
+(End of file - total 184 lines)
+
+`/Users/piper/Development/voice-stack/audio-pipeline/src/main.rs`
+
+```rust
+1: use std::sync::Arc;
+2: 
+3: use audio_pipeline::ai_memory::AiMemoryClient;
+4: use audio_pipeline::config::Settings;
+5: use audio_pipeline::router;
+6: use audio_pipeline::server;
+7: use audio_pipeline::speaker::{AiMemorySpeakerMatcher, MockSpeakerMatcher};
+8: use audio_pipeline::speaker_id::http::HttpSpeakerIdClient;
+9: use audio_pipeline::speaker_id::mock::MockSpeakerIdClient;
+10: use audio_pipeline::state::AppState;
+11: use audio_pipeline::telemetry;
+12: use audio_pipeline::upstream::http::HttpUpstreamSender;
+13: use audio_pipeline::upstream::mock::MockUpstreamSender;
+14: use audio_pipeline::whisper::mock::MockWhisperClient;
+15: use audio_pipeline::whisper::openai::OpenAiWhisperClient;
+16: 
+17: #[tokio::main]
+18: async fn main() -> anyhow::Result<()> {
+19:    dotenvy::dotenv().ok();
+20:     let settings = Settings::load()?;
+21: 
+22:     let _telemetry_guard = telemetry::init(&settings.log.level, settings.log.directory.as_deref())?;
+23: 
+24:     let http = reqwest::Client::new();
+25: 
+26:     let whisper: Arc<dyn audio_pipeline::whisper::WhisperClient> = if settings.dev.use_mocks {
+27:         Arc::new(MockWhisperClient::new("hello from mock whisper"))
+28:     } else {
+29:         Arc::new(OpenAiWhisperClient::new(
+30:             http.clone(),
+31:             settings.whisper.clone(),
+32:         ))
+33:    };
+34: 
+35:     let speaker_id: Arc<dyn audio_pipeline::speaker_id::SpeakerIdClient> = if settings.dev.use_mocks
+36:     {
+37:         Arc::new(MockSpeakerIdClient::new(vec![0.1; 128]))
+38:     } else {
+39:         Arc::new(HttpSpeakerIdClient::new(
+40:             http.clone(),
+41:             settings.speaker_id.clone(),
+42:         ))
+43:     };
+44: 
+45:    let upstream: Arc<dyn audio_pipeline::upstream::UpstreamSender> = if settings.dev.use_mocks {
+46:         Arc::new(MockUpstreamSender::new())
+47:     } else {
+48:         Arc::new(HttpUpstreamSender::new(
+49:             http.clone(),
+50:             settings.upstream.clone(),
+51:        ))
+52:    };
+53: 
+54:     let speaker_matcher: Arc<dyn audio_pipeline::speaker::SpeakerMatcher> =
+55:         if settings.dev.use_mocks {
+56:             Arc::new(MockSpeakerMatcher::new())
+57:         } else {
+58:             let ai_memory = AiMemoryClient::new(http.clone(), settings.ai_memory.clone());
+59:             Arc::new(AiMemorySpeakerMatcher::new(
+60:                 settings.speaker_matcher.clone(),
+61:                 ai_memory,
+62:            ))
+63:        };
+64: 
+65:    let state = AppState::new(
+66:         settings.clone(),
+67:         http,
+68:         whisper,
+69:         speaker_id,
+70:         speaker_matcher,
+71:         upstream,
+72:    );
+73:     let app = router::new(state);
+74: 
+75:    server::serve(app, &settings.server.host, settings.server.port).await?;
+76: 
+77:     Ok(())
+78: }
+```
+
+(End of file - total 78 lines)
+
+`/Users/piper/Development/voice-stack/audio-pipeline/src/session/sample_buffer.rs`
+
+```rust
+1: /// A rolling buffer of 16-bit PCM samples indexed by session sample offset.
+2: pub struct SampleBuffer {
+3:     samples: Vec<i16>,
+4:     /// Sample offset of `samples[0]` in the session.
+5:     base: usize,
+6:     capacity: usize,
+7: }
+8: 
+9: impl SampleBuffer {
+10:     pub fn new(sample_rate: u32, max_seconds: u32) -> Self {
+11:         let capacity = (sample_rate * max_seconds) as usize;
+12:         Self {
+13:             samples: Vec::with_capacity(capacity),
+14:             base: 0,
+15:            capacity,
+16:        }
+17:    }
+18: 
+19:     /// Append new samples at the end of the buffer.
+20:     pub fn extend(&mut self, samples: &[i16]) {
+21:         self.samples.extend_from_slice(samples);
+22:         self.enforce_capacity();
+23:    }
+24: 
+25:     /// Return a contiguous slice for the given absolute sample range.
+26:     pub fn get_range(&self, start: usize, end: usize) -> Option<&[i16]> {
+27:        let rel_start = start.checked_sub(self.base)?;
+28:        let rel_end = end.checked_sub(self.base)?;
+29:         if rel_end > self.samples.len() {
+30:             return None;
+31:        }
+32:         Some(&self.samples[rel_start..rel_end])
+33:    }
+34: 
+35:     /// Drop all samples before `sample_offset`.
+36:     pub fn truncate_before(&mut self, sample_offset: usize) {
+37:         let rel = sample_offset.saturating_sub(self.base);
+38:        if rel == 0 {
+39:             return;
+40:        }
+41:        if rel >= self.samples.len() {
+42:             self.samples.clear();
+43:             self.base = sample_offset;
+44:            return;
+45:        }
+46:        self.samples.drain(..rel);
+47:        self.base = sample_offset;
+48:    }
+49: 
+50:     fn enforce_capacity(&mut self) {
+51:         if self.samples.len() > self.capacity {
+52:             let excess = self.samples.len() - self.capacity;
+53:             self.samples.drain(..excess);
+54:             self.base += excess;
+55:        }
+56:    }
+57: }
+58: 
+59: #[cfg(test)]
+60: mod tests {
+61:     use super::*;
+62: 
+63:     #[test]
+64:     fn test_buffer_indexing_and_truncation() {
+65:         let mut buf = SampleBuffer::new(16000, 1);
+66:        buf.extend(&[1i16, 2, 3, 4, 5, 6]);
+67:         assert_eq!(buf.base, 0);
+68:         assert_eq!(buf.get_range(0, 3), Some(&[1i16, 2, 3][..]));
+69: 
+70:        buf.truncate_before(2);
+71:         assert_eq!(buf.base, 2);
+72:         assert_eq!(buf.get_range(2, 5), Some(&[3i16, 4, 5][..]));
+73:        assert_eq!(buf.get_range(0, 2), None);
+74:    }
+75: 
+76:    #[test]
+77:     fn test_buffer_capacity() {
+78:         let mut buf = SampleBuffer::new(10, 1);
+79:         buf.extend(&[1i16, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+80:         assert_eq!(buf.samples.len(), 10);
+81:         assert_eq!(buf.base, 2);
+82:         assert_eq!(buf.get_range(2, 5), Some(&[3i16, 4, 5][..]));
+83:    }
+84: }
+```
+
+(End of file - total 84 lines)
+
+`/Users/piper/Development/voice-stack/audio-pipeline/src/tts/resample.rs`
+
+```rust
+1: /// Simple linear-interpolation resampler for mono 16-bit PCM.
+2: /// Good enough for speaker embedding input; use a dedicated library if audio quality matters.
+3: #[must_use]
+4: pub fn resample_i16(samples: &[i16], from_rate: u32, to_rate: u32) -> Vec<i16> {
+5:     if from_rate == to_rate {
+6:        return samples.to_vec();
+7:    }
+8: 
+9:     // Compute output length with integer math to avoid lossy floating-point casts.
+10:     let out_len = (u64::try_from(samples.len()).unwrap_or(u64::MAX) * u64::from(to_rate)
+11:         / u64::from(from_rate))
+12:     .try_into()
+13:     .unwrap_or(usize::MAX)
+14:     .max(1);
+15: 
+16:     (0..out_len)
+17:         .map(|i| {
+18:             // Equivalent to `i * from_rate / to_rate`, split into index and fraction.
+19:             let out_pos = u64::try_from(i).unwrap_or(u64::MAX);
+20:             let in_num = out_pos * u64::from(from_rate);
+21:             let in_idx = in_num / u64::from(to_rate);
+22:             let frac = f64::from(u32::try_from(in_num % u64::from(to_rate)).unwrap_or_default())
+23:                 / f64::from(to_rate);
+24: 
+25:             let idx = usize::try_from(in_idx).unwrap_or(usize::MAX);
+26:             let s0 = f64::from(samples.get(idx).copied().unwrap_or(0));
+27:             let s1 = f64::from(samples.get(idx + 1).copied().unwrap_or(0));
+28: 
+29:             let v = s0 + frac * (s1 - s0);
+30:             if v >= f64::from(i16::MAX) {
+31:                i16::MAX
+32:            } else if v <= f64::from(i16::MIN) {
+33:                 i16::MIN
+34:            } else {
+35:                // Safe: value is clamped to the i16 range above.
+36:                 unsafe { v.to_int_unchecked::<i16>() }
+37:            }
+38:        })
+39:        .collect()
+40: }
+41: 
+42: #[cfg(test)]
+43: mod tests {
+44:     use super::*;
+45: 
+46:     #[test]
+47:     fn test_resample_24_to_16() {
+48:        let samples: Vec<i16> = (0..24000)
+49:             .map(|i| i16::try_from(i).unwrap_or(0).wrapping_mul(10))
+50:            .collect();
+51:         let resampled = resample_i16(&samples, 24000, 16000);
+52:         let expected_len =
+53:             usize::try_from(u64::try_from(samples.len()).unwrap_or(u64::MAX) * 16000 / 24000)
+54:                 .unwrap();
+55:        assert!(
+56:             resampled.len().abs_diff(expected_len) <= 1,
+57:             "resampled length {} is far from expected {}",
+58:             resampled.len(),
+59:             expected_len
+60:        );
+61:    }
+62: }
+```
+
+(End of file - total 62 lines)
+
+`/Users/piper/Development/voice-stack/audio-pipeline/src/whisper/openai.rs`
+
+```rust
+1: use std::io::Cursor;
+2: 
+3: use hound::{WavSpec, WavWriter};
+4: use reqwest::multipart::{Form, Part};
+5: use serde::Deserialize;
+6: 
+7: use super::{Transcript, WhisperClient};
+8: use crate::config::WhisperConfig;
+9: 
+10: pub struct OpenAiWhisperClient {
+11:     client: reqwest::Client,
+12:     config: WhisperConfig,
+13: }
+14: 
+15: impl OpenAiWhisperClient {
+16:     #[must_use]
+17:    pub fn new(client: reqwest::Client, config: WhisperConfig) -> Self {
+18:         Self { client, config }
+19:    }
+20: 
+21:     fn encode_wav(samples: &[i16], sample_rate: u32) -> anyhow::Result<Vec<u8>> {
+22:         let spec = WavSpec {
+23:             channels: 1,
+24:             sample_rate,
+25:             bits_per_sample: 16,
+26:             sample_format: hound::SampleFormat::Int,
+27:        };
+28:         let mut buf = Cursor::new(Vec::new());
+29:         let mut writer = WavWriter::new(&mut buf, spec)?;
+30:        for sample in samples {
+31:             writer.write_sample(*sample)?;
+32:        }
+33:         writer.finalize()?;
+34:         Ok(buf.into_inner())
+35:    }
+36: }
+37: 
+38: #[async_trait::async_trait]
+39: impl WhisperClient for OpenAiWhisperClient {
+40:     async fn transcribe(&self, samples: &[i16], sample_rate: u32) -> anyhow::Result<Transcript> {
+41:        let wav = Self::encode_wav(samples, sample_rate)?;
+42:         let part = Part::bytes(wav)
+43:             .file_name("segment.wav")
+44:             .mime_str("audio/wav")?;
+45: 
+46:         let mut form = Form::new()
+47:             .text("model", self.config.model.clone())
+48:             .text("response_format", "verbose_json")
+49:             .part("file", part);
+50: 
+51:        if let Some(lang) = &self.config.language {
+52:             form = form.text("language", lang.clone());
+53:        }
+54: 
+55:         let mut request = self
+56:             .client
+57:             .post(format!("{}/audio/transcriptions", self.config.url))
+58:             .multipart(form)
+59:             .timeout(std::time::Duration::from_millis(self.config.timeout_ms));
+60: 
+61:        if let Some(key) = &self.config.api_key {
+62:             request = request.bearer_auth(key);
+63:        }
+64: 
+65:         let response = request.send().await?;
+66:         let status = response.status();
+67:         if !status.is_success() {
+68:            let body = response.text().await.unwrap_or_default();
+69:             anyhow::bail!("whisper returned {status}: {body}");
+70:        }
+71: 
+72:         let verbose: VerboseTranscriptionResponse = response.json().await?;
+73:         Ok(Transcript { text: verbose.text })
+74:    }
+75: }
+76: 
+77: #[derive(Debug, Deserialize)]
+78: struct VerboseTranscriptionResponse {
+79:     text: String,
+80: }
+81: 
+82: #[cfg(test)]
+83: mod tests {
+84:     use super::*;
+85: 
+86:    #[test]
+87:     fn test_encode_wav_produces_valid_header() {
+88:         let samples: Vec<i16> = (0..16000)
+89:             .map(|i| i16::try_from(i % 256).unwrap_or(0) - 128)
+90:            .collect();
+91:        let wav = OpenAiWhisperClient::encode_wav(&samples, 16000).unwrap();
+92:         assert!(&wav[0..4] == b"RIFF");
+93:         assert!(&wav[8..12] == b"WAVE");
+94:         assert!(wav.len() > 44);
+95:    }
+96: 
+97:    #[test]
+98:     fn test_encode_wav_empty() {
+99:         let samples: Vec<i16> = vec![];
+100:         let wav = OpenAiWhisperClient::encode_wav(&samples, 24000).unwrap();
+101:         assert!(&wav[0..4] == b"RIFF");
+102:    }
+103: 
+104:     #[test]
+105:     fn test_encode_wav_sample_rate_preserved() {
+106:         let samples: Vec<i16> = vec![0i16; 16000];
+107:         let wav = OpenAiWhisperClient::encode_wav(&samples, 44100).unwrap();
+108:         let sample_rate = u32::from_le_bytes([wav[24], wav[25], wav[26], wav[27]]);
+109:         assert_eq!(sample_rate, 44100);
+110:    }
+111: }
+```
+
+(End of file - total 111 lines)
+
+`/Users/piper/Development/voice-stack/audio-pipeline/src/enrollment/user.rs`
+
+```rust
+1: use axum::Json;
+2: use axum::body::Bytes;
+3: use axum::extract::State;
+4: use axum::http::{HeaderMap, StatusCode};
+5: use axum::response::IntoResponse;
+6: use serde::Serialize;
+7: use serde_json::json;
+8: use tracing::info;
+9: 
+10: use crate::state::AppState;
+11: 
+12: #[derive(Debug, Serialize)]
+13: pub struct EnrollUserResponse {
+14:     pub speaker_id: uuid::Uuid,
+15: }
+16: 
+17: pub async fn enroll_user(
+18:     State(state): State<AppState>,
+19:     headers: HeaderMap,
+20:     body: Bytes,
+21: ) -> impl IntoResponse {
+22:     let label = headers
+23:         .get("x-speaker-label")
+24:        .and_then(|v| v.to_str().ok())
+25:         .unwrap_or("user");
+26: 
+27:     if body.len() % 2 != 0 {
+28:         return (
+29:             StatusCode::BAD_REQUEST,
+30:             Json(serde_json::json!({"error": "PCM data length must be even"})),
+31:        );
+32:    }
+33: 
+34:     let samples: Vec<i16> = body
+35:         .chunks_exact(2)
+36:         .map(|c| i16::from_le_bytes([c[0], c[1]]))
+37:        .collect();
+38: 
+39:     let embedding = match state.speaker_id.embed(&samples).await {
+40:         Ok(emb) => emb,
+41:         Err(e) => {
+42:            tracing::error!(error = %e, "speaker-id embedding failed during enrollment");
+43:             return (
+44:                 StatusCode::BAD_GATEWAY,
+45:                 Json(serde_json::json!({"error": "speaker-id embedding failed"})),
+46:            );
+47:        }
+48:    };
+49: 
+50:    let speaker_id = match state.speaker_matcher.enroll_user(&embedding, label).await {
+51:        Ok(id) => id,
+52:         Err(e) => {
+53:            tracing::error!(error = %e, "speaker enrollment failed");
+54:             return (
+55:                 StatusCode::INTERNAL_SERVER_ERROR,
+56:                 Json(serde_json::json!({"error": "speaker enrollment failed"})),
+57:            );
+58:        }
+59:    };
+60: 
+61:    info!(speaker_id = %speaker_id, label, "user enrolled from PCM");
+62: 
+63:    (StatusCode::OK, Json(json!({ "speaker_id": speaker_id })))
+64: }
+```
+
+(End of file - total 64 lines)
+
+`/Users/piper/Development/voice-stack/audio-pipeline/Cargo.toml`
+
+```toml
+1: [package]
+2: name = "audio-pipeline"
+3: version = "0.1.0"
+4: edition = "2024"
+5: rust-version = "1.85"
+6: description = "Real-time audio pipeline with VAD, Whisper ASR, and speaker-id"
+7: 
+8: [lints]
+9: workspace = true
+10: 
+11: [dependencies]
+12: anyhow = "1.0"
+13: async-trait = "0.1"
+14: axum = { version = "0.8", features = ["ws"] }
+15: bytes = "1.10"
+16: dotenvy = "0.15"
+17: futures = "0.3"
+18: hound = "3.5"
+19: reqwest = { version = "0.12", features = ["json", "multipart", "stream"] }
+20: serde = { version = "1.0", features = ["derive"] }
+21: serde_json = "1.0"
+22: thiserror = "2.0"
+23: tokio = { version = "1.44", features = ["full"] }
+24: tokio-stream = "0.1"
+25: tokio-util = "0.7"
+26: toml = "0.8"
+27: ort = { version = "=2.0.0-rc.10", features = ["ndarray"] }
+28: ndarray = "0.16"
+29: tower = "0.5"
+30: tower-http = { version = "0.6", features = ["trace"] }
+31: tracing = "0.1"
+32: tracing-appender = "0.2"
+33: tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+34: uuid = { version = "1.16", features = ["v4", "serde"] }
+35: chrono = { version = "0.4", features = ["serde"] }
+36: 
+37: [dev-dependencies]
+38: tokio-tungstenite = "0.26"
+```
+
+(End of file - total 38 lines)
+
+`/Users/piper/Development/voice-stack/audio-pipeline/Dockerfile`
+
+```dockerfile
+1: FROM rust:1.85-bookworm AS builder
+2: WORKDIR /app
+3: 
+4: # Cache dependencies first.
+5: COPY Cargo.toml .
+6: COPY Cargo.lock .
+7: COPY ai-memory/Cargo.toml ai-memory/Cargo.toml
+8: COPY audio-pipeline/Cargo.toml audio-pipeline/Cargo.toml
+9: RUN for crate in ai-memory audio-pipeline; do \
+10:       mkdir -p $crate/src && \
+11:       echo 'fn main() {}' > $crate/src/main.rs && \
+12:       touch $crate/src/lib.rs; \
+13:     done
+14: RUN cargo build --release -p audio-pipeline
+15: 
+16: # Build the real application.
+17: COPY audio-pipeline/src audio-pipeline/src
+18: COPY audio-pipeline/config.toml audio-pipeline/config.toml
+19: RUN curl -L -f -o audio-pipeline/silero_vad.onnx \
+20:       https://huggingface.co/runanywhere/silero-vad-v5/resolve/main/silero_vad.onnx \
+21:     && test -s audio-pipeline/silero_vad.onnx \
+22:     && test "$(stat -c %s audio-pipeline/silero_vad.onnx)" -gt 1000000
+23: RUN find audio-pipeline/src -type f -exec touch {} +
+24: RUN cargo build --release -p audio-pipeline
+25: 
+26: FROM debian:bookworm-slim AS runtime
+27: RUN apt-get update \
+28:     && apt-get install -y --no-install-recommends ca-certificates \
+29:     && rm -rf /var/lib/apt/lists/*
+30: WORKDIR /app
+31: COPY --from=builder /app/target/release/audio-pipeline /usr/local/bin/
+32: COPY --from=builder /app/audio-pipeline/config.toml ./config.toml
+33: COPY --from=builder /app/audio-pipeline/silero_vad.onnx ./silero_vad.onnx
+34: EXPOSE 3002
+35: CMD ["audio-pipeline"]
+```
+
+(End of file - total 35 lines)
+
+`/Users/piper/Development/voice-stack/docker-compose.yml`
+
+```yaml
+1: services:
+2:   postgres:
+3:     image: pgvector/pgvector:pg17
+4:     environment:
+5:       POSTGRES_USER: ${POSTGRES_USER:-postgres}
+6:       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+7:       POSTGRES_DB: ${POSTGRES_DB:-ai_memory}
+8:       DATABASE_URL: ${DATABASE_URL}
+9:    volumes:
+10:       - postgres_data:/var/lib/postgresql/data
+11:     ports:
+12:       - "5432:5432"
+13:     healthcheck:
+14:       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-ai_memory}"]
+15:       interval: 5s
+16:       timeout: 5s
+17:       retries: 5
+18: 
+19:   ai-memory:
+20:     build:
+21:       context: .
+22:       dockerfile: ai-memory/Dockerfile
+23:     environment:
+24:       SERVER_HOST: 0.0.0.0
+25:       SERVER_PORT: "3000"
+26:       DATABASE_URL: ${DATABASE_URL}
+27:       LOG_LEVEL: info
+28:     ports:
+29:       - "3000:3000"
+30:     depends_on:
+31:       postgres:
+32:         condition: service_healthy
+33:     healthcheck:
+34:       test: ["CMD-SHELL", "curl -f http://localhost:3000/health || exit 1"]
+35:       interval: 5s
+36:       timeout: 5s
+37:       retries: 10
+38: 
+39:   speaker-id:
+40:     build:
+41:       context: ./speaker-id-py
+42:       dockerfile: Dockerfile
+43:     environment:
+44:       DEVICE: cpu
+45:     ports:
+46:       - "3001:3001"
+47:     depends_on:
+48:       ai-memory:
+49:         condition: service_healthy
+50:     healthcheck:
+51:       test: ["CMD-SHELL", "curl -f http://localhost:3001/health || exit 1"]
+52:       interval: 5s
+53:       timeout: 5s
+54:       retries: 10
+55: 
+56: 
+57:   agent:
+58:     build:
+59:       context: ./agent
+60:       dockerfile: Dockerfile
+61:     environment:
+62:       LLM_URL: https://api.deepseek.com
+63:       LLM_API_KEY: ${LLM_API_KEY}
+64:       LLM_MODEL: deepseek-v4-flash
+65:       AI_MEMORY_URL: http://ai-memory:3000
+66:       PIPELINE_URL: http://audio-pipeline:3002
+67:       AGENT_SESSION_TIMEOUT_SECS: "1800"
+68:       AGENT_PROMPT_FILE: /app/prompt.txt
+69:       THINKING_ENABLED: "true"
+70:       REASONING_EFFORT: high
+71:       OLLAMA_URL: http://riptide.local:11434
+72:       EMBED_MODEL: nomic-embed-text
+73:     volumes:
+74:       - ./agent/prompt.txt:/app/prompt.txt:ro
+75:     ports:
+76:       - "3003:3003"
+77:     depends_on:
+78:       ai-memory:
+79:         condition: service_healthy
+80:       speaker-id:
+81:         condition: service_healthy
+82:     extra_hosts:
+83:       - "riptide.local:192.168.1.240"
+84:     healthcheck:
+85:       test: ["CMD-SHELL", "curl -f http://localhost:3003/health || exit 1"]
+86:       interval: 5s
+87:       timeout: 5s
+88:       retries: 10
+89: 
+90:   audio-pipeline:
+91:     build:
+92:       context: .
+93:       dockerfile: audio-pipeline/Dockerfile
+94:     environment:
+95:       SERVER_HOST: 0.0.0.0
+96:       SERVER_PORT: "3002"
+97:       WHISPER_URL: http://riptide.local:9000/v1
+98:       WHISPER_API_KEY: whisper-local
+99:       WHISPER_MODEL: "large-v3-turbo"
+100:       SPEAKER_ID_URL: http://speaker-id:3001/embed
+101:       AI_MEMORY_URL: http://ai-memory:3000
+102:       AI_MEMORY_AGENT_ID: audio-pipeline
+103:       SPEAKER_EMBEDDING_DIMENSIONS: "256"
+104:       SPEAKER_MATCH_THRESHOLD: "0.4"
+105:       EMBEDDING_MIN_DURATION_MS: "1000"
+106:       EMBEDDING_POOL_MIN_SIZE: "3"
+107:       EMBEDDING_POOL_WINDOW_DAYS: "30"
+108:       UPSTREAM_URL: http://agent:3003
+109:       TTS_URL: http://riptide.local:8000
+110:       TTS_VOICE: "spanish_female_01"
+111:       TTS_MAX_NEW_TOKENS: "4096"
+112:       TTS_INITIAL_CODEC_CHUNK_FRAMES: "1"
+113:       DEV_USE_MOCKS: "false"
+114:       LOG_LEVEL: debug
+115:     ports:
+116:       - "3002:3002"
+117:     depends_on:
+118:       ai-memory:
+119:         condition: service_healthy
+120:       speaker-id:
+121:         condition: service_healthy
+122:       agent:
+123:         condition: service_healthy
+124:     extra_hosts:
+125:       - "riptide.local:192.168.1.240"
+126:       - "host.docker.internal:host-gateway"
+127: 
+128:   web-ui:
+129:     build:
+130:       context: ./web-ui
+131:       dockerfile: Dockerfile
+132:     environment:
+133:       PIPELINE_WS_URL: ws://localhost:3002/ws
+134:       BUILD_ID: "20260627-16"
+135:     ports:
+136:       - "8080:8080"
+137:     depends_on:
+138:       audio-pipeline:
+139:         condition: service_started
+140: 
+141: volumes:
+142:   postgres_data:
+```
+
+(End of file - total 142 lines)

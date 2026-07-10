@@ -1,7 +1,7 @@
 //! Silero VAD implementation.
 //!
 //! Adapted from the official Silero VAD Rust example:
-//! https://github.com/snakers4/silero-vad/tree/master/examples/rust-example
+//! <https://github.com/snakers4/silero-vad/tree/master/examples/rust-example>
 //! Licensed under the MIT license.
 
 use std::cmp;
@@ -39,12 +39,19 @@ pub struct SileroVad {
     current_speech_start: Option<usize>,
     /// Samples since the last speech frame.
     silence_samples: usize,
+    /// Leftover samples from the previous chunk that did not fill a frame.
+    pending_samples: Vec<i16>,
 }
 
 impl SileroVad {
     /// Create a new Silero VAD from an ONNX model file.
     ///
     /// Only 16 kHz (and experimentally 8 kHz) input is supported by the model.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the sample rate is unsupported, the ONNX model cannot
+    /// be loaded, or the internal state arrays cannot be constructed.
     pub fn new(
         model_path: impl AsRef<Path>,
         threshold: f32,
@@ -66,11 +73,14 @@ impl SileroVad {
             CONTEXT_SIZE_8K
         };
 
-        let ms_to_samples = |ms: u64| (ms as u32 * sample_rate / 1000) as usize;
+        let ms_to_samples = |ms: u64| {
+            usize::try_from((u128::from(ms) * u128::from(sample_rate)) / 1000).unwrap_or(usize::MAX)
+        };
 
         Ok(Self {
             session,
-            sample_rate: Array::from_shape_vec([1], vec![sample_rate as i64]).unwrap(),
+            sample_rate: Array::from_shape_vec([1], vec![i64::from(sample_rate)])
+                .map_err(|e| anyhow::anyhow!("invalid sample_rate tensor shape: {e}"))?,
             state: ArrayD::zeros([STATE_LAYERS, BATCH_SIZE, STATE_DIM].as_slice()),
             context: Array1::<f32>::zeros(context_size),
             context_size,
@@ -80,6 +90,7 @@ impl SileroVad {
             sample_clock: 0,
             current_speech_start: None,
             silence_samples: 0,
+            pending_samples: Vec::new(),
         })
     }
 
@@ -90,13 +101,14 @@ impl SileroVad {
         self.sample_clock = 0;
         self.current_speech_start = None;
         self.silence_samples = 0;
+        self.pending_samples.clear();
     }
 
     /// Run inference on a single frame and return the speech probability.
     fn infer(&mut self, audio_frame: &[i16]) -> anyhow::Result<f32> {
         let data: Vec<f32> = audio_frame
             .iter()
-            .map(|s| (*s as f32) / (i16::MAX as f32))
+            .map(|s| f32::from(*s) / f32::from(i16::MAX))
             .collect();
 
         let mut input_with_context = Vec::with_capacity(self.context_size + data.len());
@@ -113,12 +125,20 @@ impl SileroVad {
 
         let outputs = self
             .session
-            .run([(&frame_value).into(), (&state_value).into(), (&sr_value).into()])
+            .run([
+                (&frame_value).into(),
+                (&state_value).into(),
+                (&sr_value).into(),
+            ])
             .map_err(|e| anyhow::anyhow!("ONNX inference failed: {e}"))?;
 
         // Extract updated state.
         let (shape, state_data) = outputs["stateN"].try_extract_tensor::<f32>()?;
-        let shape_usize: Vec<usize> = shape.as_ref().iter().map(|&d| d as usize).collect();
+        let shape_usize: Vec<usize> = shape
+            .as_ref()
+            .iter()
+            .map(|&d| usize::try_from(d).unwrap_or(0))
+            .collect();
         self.state = ArrayD::from_shape_vec(shape_usize.as_slice(), state_data.to_vec())
             .map_err(|e| anyhow::anyhow!("invalid state shape: {e}"))?;
 
@@ -173,7 +193,10 @@ impl SileroVad {
                 if self.silence_samples >= self.min_silence_samples {
                     let end = cmp::min(chunk_end, chunk_start + self.silence_samples);
                     if end.saturating_sub(start) >= self.min_speech_samples {
-                        let segment = VadSegment { start_sample: start, end_sample: end };
+                        let segment = VadSegment {
+                            start_sample: start,
+                            end_sample: end,
+                        };
                         self.current_speech_start = None;
                         self.silence_samples = 0;
                         Some(segment)
@@ -197,7 +220,10 @@ impl Vad for SileroVad {
             let end = self.sample_clock;
             self.current_speech_start = None;
             self.silence_samples = 0;
-            VadSegment { start_sample: start, end_sample: end }
+            VadSegment {
+                start_sample: start,
+                end_sample: end,
+            }
         })
     }
 
@@ -211,7 +237,7 @@ impl Vad for SileroVad {
     }
 
     fn process(&mut self, samples: &[i16], sample_rate: u32) -> anyhow::Result<Vec<VadSegment>> {
-        if sample_rate != self.sample_rate[0] as u32 {
+        if i64::from(sample_rate) != self.sample_rate[0] {
             anyhow::bail!(
                 "sample rate mismatch: model expects {}, got {}",
                 self.sample_rate[0],
@@ -223,20 +249,21 @@ impl Vad for SileroVad {
         let frame_size = if sample_rate == 16000 { 512 } else { 256 };
         let mut completed = Vec::new();
 
-        for frame in samples.chunks(frame_size) {
-            if frame.len() < frame_size {
-                // Buffer partial frame for next call. For simplicity, drop trailing
-                // incomplete frames; the session ring buffer keeps the raw audio, so
-                // the missed tail will be re-processed when more audio arrives.
-                break;
-            }
+        // Prepend any leftover partial frame from the previous chunk so we don't
+        // drop audio at chunk boundaries.
+        let mut combined = Vec::with_capacity(self.pending_samples.len() + samples.len());
+        combined.extend_from_slice(&self.pending_samples);
+        combined.extend_from_slice(samples);
+        self.pending_samples.clear();
+
+        let mut frames = combined.chunks_exact(frame_size);
+        for frame in &mut frames {
             if let Some(segment) = self.process_frame(frame) {
                 completed.push(segment);
             }
         }
+        self.pending_samples.extend_from_slice(frames.remainder());
 
         Ok(completed)
     }
 }
-
-

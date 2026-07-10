@@ -97,13 +97,12 @@ class SpeakerEmbeddingCNN(nn.Module):
 def mel_spectrogram(waveform, sr=16000, max_len=48000):
     if waveform.dim() == 2:
         waveform = waveform.mean(dim=0)
-    waveform = waveform.cpu()
     if waveform.size(0) > max_len:
         waveform = waveform[:max_len]
     else:
         waveform = F.pad(waveform, (0, max_len - waveform.size(0)))
-    mel_spec = torchaudio.transforms.MelSpectrogram(sample_rate=sr, n_mels=64)(
-        waveform
-    )
+    mel_spec = torchaudio.transforms.MelSpectrogram(sample_rate=sr, n_mels=64).to(
+        waveform.device
+    )(waveform)
     mel_spec = torch.log(mel_spec + 1e-9)
     return mel_spec.unsqueeze(0)

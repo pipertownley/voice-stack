@@ -39,8 +39,18 @@ async fn set_speaker_label(
     State(state): State<AppState>,
     Json(req): Json<SetLabelRequest>,
 ) -> impl IntoResponse {
-    match state.speaker_matcher.set_label(req.speaker_id, &req.label).await {
+    match state
+        .speaker_matcher
+        .set_label(req.speaker_id, &req.label)
+        .await
+    {
         Ok(()) => (StatusCode::OK, Json(serde_json::json!({"ok": true}))),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({"error": e.to_string()}))),
+        Err(e) => {
+            tracing::error!(error = %e, "set speaker label failed");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({"error": "set speaker label failed"})),
+            )
+        }
     }
 }

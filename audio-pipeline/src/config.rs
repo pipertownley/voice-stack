@@ -87,6 +87,8 @@ pub struct TtsConfig {
     pub url: String,
     pub timeout_ms: u64,
     pub voice: String,
+    pub max_new_tokens: Option<u32>,
+    pub initial_codec_chunk_frames: Option<u32>,
 }
 
 #[derive(Debug, Deserialize, Clone)]
@@ -193,6 +195,8 @@ impl Default for TtsConfig {
             url: "http://127.0.0.1:8000".into(),
             timeout_ms: 60000,
             voice: "casual_female".into(),
+            max_new_tokens: None,
+            initial_codec_chunk_frames: None,
         }
     }
 }
@@ -214,6 +218,13 @@ impl Default for SessionConfig {
 }
 
 impl Settings {
+    /// Load settings from `CONFIG_PATH` (default `config.toml`) and merge
+    /// environment variable overrides.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the configuration file exists but cannot be read or
+    /// parsed.
     pub fn load() -> anyhow::Result<Self> {
         let config_path = std::env::var("CONFIG_PATH").unwrap_or_else(|_| "config.toml".into());
 
@@ -250,13 +261,30 @@ impl Settings {
         from_env(&mut self.ai_memory.url, "AI_MEMORY_URL");
         from_env(&mut self.ai_memory.agent_id, "AI_MEMORY_AGENT_ID");
         from_env(&mut self.ai_memory.timeout_ms, "AI_MEMORY_TIMEOUT_MS");
-        from_env(&mut self.speaker_matcher.match_threshold, "SPEAKER_MATCH_THRESHOLD");
-        from_env(&mut self.speaker_matcher.cache_size, "SPEAKER_MATCH_CACHE_SIZE");
+        from_env(
+            &mut self.speaker_matcher.match_threshold,
+            "SPEAKER_MATCH_THRESHOLD",
+        );
+        from_env(
+            &mut self.speaker_matcher.cache_size,
+            "SPEAKER_MATCH_CACHE_SIZE",
+        );
         from_env(&mut self.tts.url, "TTS_URL");
         from_env(&mut self.tts.timeout_ms, "TTS_TIMEOUT_MS");
         from_env(&mut self.tts.voice, "TTS_VOICE");
-        from_env(&mut self.embedding.min_duration_ms, "EMBEDDING_MIN_DURATION_MS");
-        from_env(&mut self.session.ring_buffer_seconds, "SESSION_RING_BUFFER_SECONDS");
+        from_env_option(&mut self.tts.max_new_tokens, "TTS_MAX_NEW_TOKENS");
+        from_env_option(
+            &mut self.tts.initial_codec_chunk_frames,
+            "TTS_INITIAL_CODEC_CHUNK_FRAMES",
+        );
+        from_env(
+            &mut self.embedding.min_duration_ms,
+            "EMBEDDING_MIN_DURATION_MS",
+        );
+        from_env(
+            &mut self.session.ring_buffer_seconds,
+            "SESSION_RING_BUFFER_SECONDS",
+        );
         from_env(&mut self.dev.use_mocks, "DEV_USE_MOCKS");
     }
 }
@@ -265,6 +293,18 @@ fn from_env<T: std::str::FromStr>(field: &mut T, name: &str) {
     if let Ok(val) = std::env::var(name) {
         if let Ok(parsed) = val.parse() {
             *field = parsed;
+        } else {
+            eprintln!("warning: ignoring invalid {name}: {val}");
+        }
+    }
+}
+
+fn from_env_option<T: std::str::FromStr>(field: &mut Option<T>, name: &str) {
+    if let Ok(val) = std::env::var(name) {
+        if val.is_empty() {
+            *field = None;
+        } else if let Ok(parsed) = val.parse() {
+            *field = Some(parsed);
         } else {
             eprintln!("warning: ignoring invalid {name}: {val}");
         }

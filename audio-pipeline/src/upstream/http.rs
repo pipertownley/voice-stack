@@ -7,6 +7,7 @@ pub struct HttpUpstreamSender {
 }
 
 impl HttpUpstreamSender {
+    #[must_use]
     pub fn new(client: reqwest::Client, config: UpstreamConfig) -> Self {
         Self { client, config }
     }

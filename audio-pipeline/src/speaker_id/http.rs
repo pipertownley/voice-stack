@@ -7,6 +7,7 @@ pub struct HttpSpeakerIdClient {
 }
 
 impl HttpSpeakerIdClient {
+    #[must_use]
     pub fn new(client: reqwest::Client, config: SpeakerIdConfig) -> Self {
         Self { client, config }
     }

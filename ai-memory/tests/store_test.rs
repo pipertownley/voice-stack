@@ -3,9 +3,9 @@ use std::time::Duration;
 use ai_memory::store::{ConversationTurn, PostgresStorage, StorageBackend};
 use serde_json::json;
 use testcontainers::{
+    ContainerAsync, GenericImage, ImageExt,
     core::{IntoContainerPort, WaitFor},
     runners::AsyncRunner,
-    ContainerAsync, GenericImage, ImageExt,
 };
 
 async fn setup() -> (ContainerAsync<GenericImage>, PostgresStorage) {
@@ -43,10 +43,7 @@ async fn setup() -> (ContainerAsync<GenericImage>, PostgresStorage) {
 async fn test_upsert_and_get_speaker() {
     let (_container, storage) = setup().await;
 
-    let id = storage
-        .upsert_speaker("test-agent", "agent")
-        .await
-        .unwrap();
+    let id = storage.upsert_speaker("test-agent", "agent").await.unwrap();
     assert!(!id.is_nil());
 
     let speaker = storage.get_speaker(id).await.unwrap().unwrap();
@@ -62,10 +59,7 @@ async fn test_upsert_and_get_speaker() {
 async fn test_get_speaker_not_found() {
     let (_container, storage) = setup().await;
 
-    let result = storage
-        .get_speaker(uuid::Uuid::new_v4())
-        .await
-        .unwrap();
+    let result = storage.get_speaker(uuid::Uuid::new_v4()).await.unwrap();
     assert!(result.is_none());
 }
 
@@ -85,10 +79,7 @@ async fn test_create_user_speaker() {
 async fn test_set_speaker_name() {
     let (_container, storage) = setup().await;
 
-    let id = storage
-        .upsert_speaker("old-name", "user")
-        .await
-        .unwrap();
+    let id = storage.upsert_speaker("old-name", "user").await.unwrap();
 
     storage.set_speaker_name(id, "new-name").await.unwrap();
 
@@ -115,20 +106,11 @@ async fn test_insert_and_search_embeddings() {
     let emb_a: Vec<f32> = vec![1.0; 256];
     let emb_b: Vec<f32> = vec![-1.0; 256];
 
-    storage
-        .insert_embedding(speaker_a, &emb_a)
-        .await
-        .unwrap();
-    storage
-        .insert_embedding(speaker_b, &emb_b)
-        .await
-        .unwrap();
+    storage.insert_embedding(speaker_a, &emb_a).await.unwrap();
+    storage.insert_embedding(speaker_b, &emb_b).await.unwrap();
 
     // Search with emb_a — should match alice first
-    let results = storage
-        .search_embeddings(&emb_a, 10, None)
-        .await
-        .unwrap();
+    let results = storage.search_embeddings(&emb_a, 10, None).await.unwrap();
     assert_eq!(results.len(), 2);
     assert_eq!(results[0].speaker_id, speaker_a);
     assert!(results[0].distance < results[1].distance);
@@ -192,7 +174,11 @@ async fn test_upsert_get_list_memories() {
         .unwrap();
 
     // Get single
-    let mem = storage.get_memory(speaker, "user_name").await.unwrap().unwrap();
+    let mem = storage
+        .get_memory(speaker, "user_name")
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(mem.key, "user_name");
     assert_eq!(mem.category, "identity");
 
@@ -213,7 +199,11 @@ async fn test_upsert_get_list_memories() {
         .upsert_memory(speaker, "user_name", json!("Bob"), "identity", None)
         .await
         .unwrap();
-    let updated = storage.get_memory(speaker, "user_name").await.unwrap().unwrap();
+    let updated = storage
+        .get_memory(speaker, "user_name")
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(updated.content, json!("Bob"));
 }
 
@@ -223,10 +213,7 @@ async fn test_get_memory_not_found() {
 
     let speaker = storage.upsert_speaker("alice", "user").await.unwrap();
 
-    let result = storage
-        .get_memory(speaker, "nonexistent")
-        .await
-        .unwrap();
+    let result = storage.get_memory(speaker, "nonexistent").await.unwrap();
     assert!(result.is_none());
 }
 
@@ -263,10 +250,7 @@ async fn test_save_and_load_conversation_turns() {
         .await
         .unwrap();
 
-    let loaded = storage
-        .load_conversation_turns(speaker, 100)
-        .await
-        .unwrap();
+    let loaded = storage.load_conversation_turns(speaker, 100).await.unwrap();
     assert_eq!(loaded.len(), 2);
     assert_eq!(loaded[0].text, "hello");
     assert_eq!(loaded[1].text, "hi there");
@@ -296,10 +280,7 @@ async fn test_load_conversation_turns_limit() {
             .unwrap();
     }
 
-    let loaded = storage
-        .load_conversation_turns(speaker, 3)
-        .await
-        .unwrap();
+    let loaded = storage.load_conversation_turns(speaker, 3).await.unwrap();
     assert_eq!(loaded.len(), 3);
     assert_eq!(loaded[0].text, "msg-2");
     assert_eq!(loaded.last().unwrap().text, "msg-4");
@@ -313,7 +294,7 @@ async fn test_facts_to_memories_migration() {
 
     // Create the legacy speaker_facts table directly
     sqlx::query(
-        r#"
+        r"
         CREATE TABLE IF NOT EXISTS speaker_facts (
             id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
             speaker_id UUID NOT NULL,
@@ -322,26 +303,28 @@ async fn test_facts_to_memories_migration() {
             created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
             UNIQUE (speaker_id, key)
         )
-        "#,
+        ",
     )
     .execute(storage.pool())
     .await
     .unwrap();
 
-    sqlx::query(
-        "INSERT INTO speaker_facts (speaker_id, key, value) VALUES ($1, $2, $3)",
-    )
-    .bind(speaker)
-    .bind("some-key")
-    .bind("some-value")
-    .execute(storage.pool())
-    .await
-    .unwrap();
+    sqlx::query("INSERT INTO speaker_facts (speaker_id, key, value) VALUES ($1, $2, $3)")
+        .bind(speaker)
+        .bind("some-key")
+        .bind("some-value")
+        .execute(storage.pool())
+        .await
+        .unwrap();
 
     // Re-initialize to trigger migration
     storage.initialize().await.unwrap();
 
-    let mem = storage.get_memory(speaker, "some-key").await.unwrap().unwrap();
+    let mem = storage
+        .get_memory(speaker, "some-key")
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(mem.category, "general");
     assert_eq!(mem.content, json!("some-value"));
 
@@ -364,11 +347,23 @@ async fn test_search_memories_by_embedding() {
     let emb_name: Vec<f32> = vec![0.5; 768];
 
     storage
-        .upsert_memory(speaker, "food", json!("likes pickles"), "preference", Some(&emb_food))
+        .upsert_memory(
+            speaker,
+            "food",
+            json!("likes pickles"),
+            "preference",
+            Some(&emb_food),
+        )
         .await
         .unwrap();
     storage
-        .upsert_memory(speaker, "user_name", json!("Alice"), "identity", Some(&emb_name))
+        .upsert_memory(
+            speaker,
+            "user_name",
+            json!("Alice"),
+            "identity",
+            Some(&emb_name),
+        )
         .await
         .unwrap();
 

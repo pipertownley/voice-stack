@@ -2,17 +2,25 @@ use std::env;
 use std::time::Duration;
 
 use audio_pipeline::config::WhisperConfig;
-use audio_pipeline::whisper::openai::OpenAiWhisperClient;
 use audio_pipeline::whisper::WhisperClient;
+use audio_pipeline::whisper::openai::OpenAiWhisperClient;
 use reqwest::Client;
 
-fn sine_wave_samples(freq: f32, duration_secs: f32, sample_rate: u32) -> Vec<i16> {
-    let num_samples = (duration_secs * sample_rate as f32) as usize;
+fn square_wave_samples(freq_hz: u32, duration_ms: u32, sample_rate: u32) -> Vec<i16> {
+    let num_samples = (usize::try_from(duration_ms).unwrap_or(usize::MAX)
+        * usize::try_from(sample_rate).unwrap_or(usize::MAX))
+        / 1000;
+    let period = (usize::try_from(sample_rate).unwrap_or(usize::MAX)
+        / usize::try_from(freq_hz).unwrap_or(usize::MAX))
+    .max(1);
+    let half_period = (period / 2).max(1);
     (0..num_samples)
         .map(|i| {
-            let t = i as f32 / sample_rate as f32;
-            let sample = (2.0 * std::f32::consts::PI * freq * t).sin() * 10000.0;
-            sample as i16
+            if (i / half_period) % 2 == 0 {
+                10000
+            } else {
+                -10000
+            }
         })
         .collect()
 }
@@ -42,7 +50,7 @@ async fn test_docker_whisper_transcription() {
     };
 
     let client = OpenAiWhisperClient::new(Client::new(), config);
-    let samples = sine_wave_samples(440.0, 2.0, 16000);
+    let samples = square_wave_samples(440, 2000, 16000);
 
     let result = client.transcribe(&samples, 16000).await;
 

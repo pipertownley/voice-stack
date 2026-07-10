@@ -15,21 +15,33 @@ pub struct TtsClient {
 }
 
 impl TtsClient {
+    #[must_use]
     pub fn new(client: reqwest::Client, config: TtsConfig) -> Self {
         Self { client, config }
     }
 
     /// Stream TTS audio for the given text. Returns 24 kHz PCM chunks.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the HTTP request fails, the server returns a non-2xx
+    /// status, or the response stream cannot be created.
     pub async fn synthesize(
         &self,
         text: &str,
     ) -> anyhow::Result<Pin<Box<dyn Stream<Item = anyhow::Result<Bytes>> + Send>>> {
-        let request_body = json!({
+        let mut request_body = json!({
             "input": text,
             "voice": self.config.voice,
             "stream": true,
             "response_format": "pcm",
         });
+        if let Some(tokens) = self.config.max_new_tokens {
+            request_body["max_new_tokens"] = json!(tokens);
+        }
+        if let Some(frames) = self.config.initial_codec_chunk_frames {
+            request_body["initial_codec_chunk_frames"] = json!(frames);
+        }
 
         let response = self
             .client
@@ -45,11 +57,18 @@ impl TtsClient {
             anyhow::bail!("tts request failed: {status} {body}");
         }
 
-        let stream = response.bytes_stream().map(|r| r.map_err(anyhow::Error::from));
+        let stream = response
+            .bytes_stream()
+            .map(|r| r.map_err(anyhow::Error::from));
         Ok(Box::pin(stream))
     }
 
     /// Synthesize and collect all audio into a single buffer.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if [`Self::synthesize`] fails or any streamed chunk
+    /// returns an error.
     pub async fn synthesize_to_buffer(&self, text: &str) -> anyhow::Result<Vec<u8>> {
         let mut stream = self.synthesize(text).await?;
         let mut buffer = Vec::new();

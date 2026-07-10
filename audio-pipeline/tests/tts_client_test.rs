@@ -6,15 +6,18 @@ use futures::StreamExt;
 use tokio::net::TcpListener;
 
 async fn spawn_tts_server() -> (u16, tokio::task::JoinHandle<()>) {
-    let app = Router::new().route("/v1/audio/speech", post(|Json(_body): Json<serde_json::Value>| async move {
-        let pcm: Vec<u8> = (0..48000u16)
-            .flat_map(|i| (i as i16).to_le_bytes())
-            .collect();
-        axum::http::Response::builder()
-            .header("content-type", "audio/pcm")
-            .body(axum::body::Body::from(pcm))
-            .unwrap()
-    }));
+    let app = Router::new().route(
+        "/v1/audio/speech",
+        post(|Json(_body): Json<serde_json::Value>| async move {
+            let pcm: Vec<u8> = (0..48000u16)
+                .flat_map(|i| i16::try_from(i).unwrap_or(0).to_le_bytes())
+                .collect();
+            axum::http::Response::builder()
+                .header("content-type", "audio/pcm")
+                .body(axum::body::Body::from(pcm))
+                .unwrap()
+        }),
+    );
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -31,6 +34,7 @@ fn tts_client(port: u16) -> TtsClient {
             url: format!("http://127.0.0.1:{port}"),
             timeout_ms: 5000,
             voice: "test_voice".into(),
+            ..Default::default()
         },
     )
 }

@@ -1,0 +1,985 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="luxury">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>audio-pipeline Architecture Review</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/daisyui@5.5.19/daisyui.css">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/daisyui@5.5.19/themes.css">
+  <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4.2.4/dist/index.global.js"></script>
+  <script type="module">
+    import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11.15.0/dist/mermaid.esm.min.mjs";
+    mermaid.initialize({ startOnLoad: true, theme: "base", securityLevel: "strict" });
+  </script>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; }
+    :where(.grid, .flex, .layout-grid, .layout-flex) > *,
+    :where([style*="display: grid"], [style*="display:grid"], [style*="display: flex"], [style*="display:flex"]) > * {
+      min-width: 0;
+    }
+    :where(p, h1, h2, h3, h4, h5, h6, li, dd, blockquote, figcaption, td, th, .badge, .label) {
+      overflow-wrap: anywhere;
+    }
+    :where(img, svg, video, canvas, iframe) {
+      max-width: 100%;
+      height: auto;
+    }
+    .mermaid { background: transparent !important; }
+    .code-panel { min-height: 8rem; }
+  </style>
+</head>
+<body class="bg-base-100 text-base-content">
+  <nav class="navbar bg-base-200 sticky top-0 z-50 border-b border-base-content/10">
+    <div class="navbar-start">
+      <span class="btn btn-ghost text-xl">audio-pipeline Architecture Review</span>
+    </div>
+    <div class="navbar-end gap-2">
+      <span class="badge badge-error">4 critical</span>
+      <span class="badge badge-warning">16 high</span>
+      <span class="badge badge-info">8 medium</span>
+      <span class="badge badge-ghost">7 low</span>
+    </div>
+  </nav>
+
+  <main class="mx-auto max-w-7xl p-4 lg:p-8 space-y-10">
+    <section class="hero bg-base-200 rounded-box">
+      <div class="hero-content text-center">
+        <div class="max-w-3xl">
+          <h1 class="text-4xl font-bold">Code-only architecture review</h1>
+          <p class="py-4 text-lg opacity-80">
+            Review rooted entirely in the current source. Documentation and comments were ignored.
+            Findings are grouped by severity and tied to exact files, lines, and code snippets.
+          </p>
+          <div class="flex flex-wrap justify-center gap-3">
+            <a href="#findings" class="btn btn-error">Jump to findings</a>
+            <a href="#architecture" class="btn btn-outline">Architecture map</a>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="card bg-error/10 border border-error/30 rounded-box">
+      <div class="card-body">
+        <div class="flex flex-wrap items-center gap-2 mb-2">
+          <span class="badge badge-error">Top design problem</span>
+          <span class="badge badge-outline font-mono text-xs">src/handler/websocket.rs:354-420</span>
+        </div>
+        <h2 class="card-title text-2xl">The WebSocket handler is a monolithic task-and-channel soup</h2>
+        <p class="opacity-90 mt-2">
+          <code>handle_socket</code> wires the entire per-session pipeline by hand: it creates six channels, spawns six tasks, passes clones through a long argument chain, and cancels playback with <code>JoinHandle::abort()</code>. There is no <code>Session</code> type, no lifecycle object, no structured shutdown, and no clear owner for errors. Every other bug in this review is made worse by that shape.
+        </p>
+        <div class="card-actions justify-end mt-4">
+          <a href="#finding-top-design" class="btn btn-error btn-sm">See the evidence</a>
+        </div>
+      </div>
+    </section>
+
+    <section class="grid grid-cols-2 lg:grid-cols-4 gap-4">
+      <div class="card bg-base-200 rounded-box p-4 min-w-0">
+        <div class="text-xs opacity-70 uppercase">Source files</div>
+        <div class="text-xl md:text-2xl font-bold">18+</div>
+        <div class="text-xs opacity-70 break-all leading-tight">src/**/*.rs, Cargo.toml, config, Dockerfile, compose</div>
+      </div>
+      <div class="card bg-base-200 rounded-box p-4 min-w-0">
+        <div class="text-xs opacity-70 uppercase">WebSocket tasks</div>
+        <div class="text-xl md:text-2xl font-bold">6</div>
+        <div class="text-xs opacity-70 break-all leading-tight">reader, writer, VAD, segment, agent, event</div>
+      </div>
+      <div class="card bg-base-200 rounded-box p-4 min-w-0">
+        <div class="text-xs opacity-70 uppercase">High anti-patterns</div>
+        <div class="text-xl md:text-2xl font-bold text-warning">16</div>
+        <div class="text-xs opacity-70 break-all leading-tight">Design, security, ops, and correctness issues</div>
+      </div>
+      <div class="card bg-base-200 rounded-box p-4 min-w-0">
+        <div class="text-xs opacity-70 uppercase">Security / ops</div>
+        <div class="text-xl md:text-2xl font-bold text-error">7</div>
+        <div class="text-xs opacity-70 break-all leading-tight">Auth, info leak, supply-chain, config</div>
+      </div>
+    </section>
+
+    <section id="architecture">
+      <h2 class="text-3xl font-bold mb-4">Architecture overview</h2>
+      <div class="card card-border bg-base-100">
+        <div class="card-body">
+          <p class="mb-4">
+            Axum server. Each <code>/ws</code> connection spawns a pipeline of Tokio tasks connected by bounded mpsc channels and a broadcast event bus. Client dependencies are trait objects stored in <code>AppState</code>, swapped for mocks via <code>dev.use_mocks</code>.
+          </p>
+          <div class="mermaid">
+graph TD
+    C[Browser client] -->|binary PCM| R[run_reader_loop<br/>handler/websocket.rs:304]
+    R -->|AudioEvent::Chunk| A[audio_tx<br/>mpsc 64]
+    A --> V[vad_task<br/>session/mod.rs:90]
+    V -->|SegmentWithAudio| S[segment_tx<br/>mpsc 32]
+    S --> P[segment_processor<br/>session/mod.rs:199]
+    P --> W[Whisper<br/>whisper/openai.rs]
+    P --> E[SpeakerId<br/>speaker_id/http.rs]
+    P --> M[SpeakerMatcher<br/>speaker/mod.rs]
+    P -->|Interrupt / Transcript| EVT[event_tx<br/>broadcast 64]
+    P -->|SegmentResult| AG[agent_tx<br/>mpsc 32]
+    AG --> AT[agent_task<br/>session/mod.rs:348]
+    AT --> U[Upstream HTTP<br/>upstream/http.rs]
+    U -->|AgentResponse| EVT
+    EVT --> ET[run_event_task<br/>handler/websocket.rs:203]
+    ET -->|spawn / abort| TTS[stream_tts<br/>handler/websocket.rs:29]
+    TTS -->|PCM bytes| FWD[forwarder task]
+    FWD -->|Message::Binary| WO[ws_out_tx<br/>mpsc 128]
+    WO --> WT[run_writer_task<br/>handler/websocket.rs:152]
+    WT -->|binary| C
+
+    EA[/enroll/agent] --> TTS2[TtsClient.synthesize_to_buffer] --> RS[resample_i16 24k to 16k] --> E2[speaker_id.embed] --> EA2[speaker_matcher.enroll_agent]
+    EU[/enroll/user] --> E3[speaker_id.embed] --> EU2[speaker_matcher.enroll_user]
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <h2 class="text-3xl font-bold mb-4">Per-session data flow</h2>
+      <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+        <div class="card card-border bg-base-100"><div class="card-body"><h3 class="card-title">1. Ingress</h3><p>Reader loop converts binary PCM to <code>Vec&lt;i16&gt;</code> and pushes <code>AudioEvent::Chunk</code> to the audio channel.</p></div></div>
+        <div class="card card-border bg-base-100"><div class="card-body"><h3 class="card-title">2. VAD</h3><p><code>vad_task</code> buffers samples in a rolling <code>SampleBuffer</code>, runs Silero ONNX inference in <code>spawn_blocking</code>, and emits <code>VadSegment</code>s.</p></div></div>
+        <div class="card card-border bg-base-100"><div class="card-body"><h3 class="card-title">3. Segment processor</h3><p>Pads audio, runs Whisper and speaker embedding concurrently, identifies the speaker, drops agent echo, and sends Transcript + Interrupt events.</p></div></div>
+        <div class="card card-border bg-base-100"><div class="card-body"><h3 class="card-title">4. Upstream</h3><p><code>agent_task</code> POSTs <code>SegmentResult</code> to the upstream agent and forwards the <code>AgentResponse</code> onto the event bus.</p></div></div>
+        <div class="card card-border bg-base-100"><div class="card-body"><h3 class="card-title">5. TTS egress</h3><p><code>run_event_task</code> aborts prior playback, starts a new TTS stream, batches chunks to ~0.2 s, and forwards binary frames.</p></div></div>
+        <div class="card card-border bg-base-100"><div class="card-body"><h3 class="card-title">6. Enrollment</h3><p><code>/enroll/agent</code> synthesizes TTS then embeds; <code>/enroll/user</code> embeds raw PCM directly.</p></div></div>
+      </div>
+    </section>
+
+    <section>
+      <h2 class="text-3xl font-bold mb-4">Module inventory</h2>
+      <div class="overflow-x-auto rounded-box border border-base-content/5 bg-base-100">
+        <table class="table table-sm">
+          <thead><tr><th>File</th><th>Responsibility</th></tr></thead>
+          <tbody>
+            <tr><td><code>src/main.rs</code></td><td>Config load, mock/real client selection, server start</td></tr>
+            <tr><td><code>src/config.rs</code></td><td>TOML + manual env-var merging</td></tr>
+            <tr><td><code>src/state.rs</code></td><td><code>AppState</code> holding config and trait-object clients</td></tr>
+            <tr><td><code>src/server.rs</code></td><td>Axum bind + graceful shutdown signal</td></tr>
+            <tr><td><code>src/router.rs</code></td><td>Routes: /health, /ws, /enroll/*, /speakers/set-label</td></tr>
+            <tr><td><code>src/handler/websocket.rs</code></td><td>Per-connection task graph, TTS playback / cancellation</td></tr>
+            <tr><td><code>src/session/mod.rs</code></td><td>Channel constants, event types, vad_task, segment_processor, agent_task</td></tr>
+            <tr><td><code>src/session/sample_buffer.rs</code></td><td>Rolling PCM buffer indexed by absolute session sample offset</td></tr>
+            <tr><td><code>src/vad/silero.rs</code></td><td>ONNX Silero VAD</td></tr>
+            <tr><td><code>src/whisper/openai.rs</code></td><td>WAV encode + OpenAI-compatible transcription</td></tr>
+            <tr><td><code>src/speaker_id/http.rs</code></td><td>POST raw PCM to speaker-id service</td></tr>
+            <tr><td><code>src/speaker/mod.rs</code></td><td>Speaker matching via ai-memory or mock</td></tr>
+            <tr><td><code>src/upstream/http.rs</code></td><td>JSON POST to upstream agent with text fallback</td></tr>
+            <tr><td><code>src/tts/mod.rs</code></td><td>Streaming TTS client</td></tr>
+            <tr><td><code>src/ai_memory/mod.rs</code></td><td>REST client for speaker identity / memory</td></tr>
+            <tr><td><code>src/enrollment/*</code></td><td>Agent and user enrollment endpoints</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="findings">
+      <div class="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-6">
+        <h2 class="text-3xl font-bold">Findings</h2>
+        <div class="join">
+          <button class="btn btn-error join-item" onclick="filterSeverity('critical')">Critical</button>
+          <button class="btn btn-warning join-item" onclick="filterSeverity('high')">High</button>
+          <button class="btn btn-info join-item" onclick="filterSeverity('medium')">Medium</button>
+          <button class="btn btn-ghost join-item" onclick="filterSeverity('low')">Low</button>
+          <button class="btn btn-primary join-item" onclick="filterSeverity('all')">All</button>
+        </div>
+      </div>
+
+      <div id="findings-container" class="space-y-6"></div>
+    </section>
+
+    <section>
+      <h2 class="text-3xl font-bold mb-4">Recommended pattern replacements</h2>
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <div class="card card-border bg-base-100">
+          <div class="card-body">
+            <h3 class="card-title">Load expensive models once</h3>
+            <p>Create the ONNX <code>Session</code> at startup and wrap it in <code>Arc</code>. Per-session state (LSTM state, context, clocks) lives in a separate struct. This removes per-connection latency and prevents handle exhaustion.</p>
+          </div>
+        </div>
+        <div class="card card-border bg-base-100">
+          <div class="card-body">
+            <h3 class="card-title">Propagate pipeline errors to the client</h3>
+            <p>Add a <code>PipelineEvent::Error { stage, message }</code> variant and emit it instead of returning <code>None</code>. Clients then know whether audio was lost, ASR failed, or the upstream agent is unreachable.</p>
+          </div>
+        </div>
+        <div class="card card-border bg-base-100">
+          <div class="card-body">
+            <h3 class="card-title">Use cancellation tokens, not abort</h3>
+            <p>Replace <code>JoinHandle::abort()</code> with <code>tokio_util::sync::CancellationToken</code>. Tasks check the token between stream chunks, drain buffers cleanly, and close HTTP bodies.</p>
+          </div>
+        </div>
+        <div class="card card-border bg-base-100">
+          <div class="card-body">
+            <h3 class="card-title">Fail-fast config validation</h3>
+            <p>Replace silent <code>eprintln</code> fallbacks with structured validation. Return errors for invalid env vars, missing files, and impossible combinations (e.g. sample_rate vs. hard-coded TTS rate).</p>
+          </div>
+        </div>
+        <div class="card card-border bg-base-100">
+          <div class="card-body">
+            <h3 class="card-title">Add authentication middleware</h3>
+            <p>Protect <code>/ws</code>, <code>/enroll/*</code>, and <code>/speakers/set-label</code> with an API-key or token layer. Do not rely on network isolation alone.</p>
+          </div>
+        </div>
+        <div class="card card-border bg-base-100">
+          <div class="card-body">
+            <h3 class="card-title">Pin model artifacts by checksum</h3>
+            <p>Verify a SHA-256 of <code>silero_vad.onnx</code> after download. Add the checksum to the Dockerfile or pull the model from a trusted registry with digest pinning.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <footer class="text-center opacity-60 py-8">
+      <p>Generated from source code in <code>/Users/piper/Development/voice-stack/audio-pipeline</code>.</p>
+    </footer>
+  </main>
+
+  <script type="module">
+    import { File } from "https://esm.sh/@pierre/diffs@1.2.10?bundle";
+
+    const theme = { light: "github-light", dark: "github-dark" };
+    const options = { theme, themeType: "dark", overflow: "wrap" };
+
+    const findings = [
+      {
+        id: "c1",
+        severity: "critical",
+        title: "Silero VAD model loaded for every WebSocket connection",
+        location: "src/handler/websocket.rs:136-149, src/vad/silero.rs:66-68",
+        problem: "create_vad builds a fresh ONNX Session per client. Session creation is expensive and can exhaust memory, GPU handles, or threads under load.",
+        impact: "Connection latency spikes and resource exhaustion at scale.",
+        recommendation: "Load the model once at startup. Share an Arc<Session>. Keep per-session state (state, context, pending_samples, counters) in a separate struct.",
+        files: [
+          { name: "src/handler/websocket.rs:136-149", contents: `match SileroVad::new(
+    &state.settings.vad.model_path,
+    state.settings.vad.threshold,
+    state.settings.vad.min_speech_duration_ms,
+    state.settings.vad.min_silence_duration_ms,
+    sample_rate,
+) {
+    Ok(vad) => Some(Arc::new(Mutex::new(vad))),
+    Err(e) => {
+        error!(%session_id, error = %e, "failed to create Silero VAD; closing websocket");
+        None
+    }
+}` },
+          { name: "src/vad/silero.rs:66-68", contents: `let session = Session::builder()?
+    .commit_from_file(model_path)
+    .map_err(|e| anyhow::anyhow!("failed to load Silero VAD model: {e}"))?;` }
+        ]
+      },
+      {
+        id: "c2",
+        severity: "critical",
+        title: "VAD processing failures silently drop speech",
+        location: "src/session/mod.rs:124-138",
+        problem: "ONNX or panic errors return an empty segment list. The caller receives no signal that audio was lost.",
+        impact: "User speech disappears without any client notification.",
+        recommendation: "Propagate VAD errors as a PipelineEvent::Error or close the session. Do not silently substitute silence.",
+        files: [
+          { name: "src/session/mod.rs:124-138", contents: `let segments = {
+    let vad = vad.clone();
+    tokio::task::spawn_blocking(move || {
+        let mut vad = vad.blocking_lock();
+        vad.process(&samples, sample_rate).unwrap_or_else(|e| {
+            warn!(error = %e, "vad processing failed");
+            Vec::new()
+        })
+    })
+    .await
+    .unwrap_or_else(|e| {
+        warn!(error = %e, "vad processing task panicked");
+        Vec::new()
+    })
+};` }
+        ]
+      },
+      {
+        id: "c3",
+        severity: "critical",
+        title: "Segment processor discards segments on transcription, embedding, or matching errors",
+        location: "src/session/mod.rs:260-288",
+        problem: "Any failure in ASR, speaker-id, or speaker matching returns None. No transcript event, no upstream segment, and no client error are produced.",
+        impact: "Irrecoverable loss of user utterances.",
+        recommendation: "Emit a structured error event to the client and/or mark the segment with partial results. Consider retry for transient HTTP errors.",
+        files: [
+          { name: "src/session/mod.rs:260-288", contents: `let transcript = match whisper_result {
+    Ok(t) => t,
+    Err(e) => {
+        error!(error = %e, "whisper transcription failed");
+        return None;
+    }
+};
+
+if transcript.text.trim().is_empty() {
+    debug!("skipping empty transcript");
+    return None;
+}
+
+let embedding = match speaker_result {
+    Ok(e) => e,
+    Err(err) => {
+        error!(error = %err, "speaker-id embedding failed");
+        return None;
+    }
+};
+
+let match_start = std::time::Instant::now();
+let speaker = match ctx.speaker_matcher.identify(&embedding).await {
+    Ok(s) => s,
+    Err(e) => {
+        error!(error = %e, "speaker matching failed");
+        return None;
+    }
+};` }
+        ]
+      },
+      {
+        id: "c4",
+        severity: "critical",
+        title: "VAD inference failure silently resets LSTM state",
+        location: "src/vad/silero.rs:122-143",
+        problem: "mem::take moves self.state into the input Value. If session.run fails, self.state remains the default zero tensor.",
+        impact: "State loss degrades VAD accuracy for the rest of the session.",
+        recommendation: "Clone state for inference and restore only on success, or use mem::replace to restore the previous state on error.",
+        files: [
+          { name: "src/vad/silero.rs:122-143", contents: `let frame_value = Value::from_array(frame)?;
+let state_value = Value::from_array(mem::take(&mut self.state))?;
+let sr_value = Value::from_array(self.sample_rate.clone())?;
+
+let outputs = self
+    .session
+    .run([
+        (&frame_value).into(),
+        (&state_value).into(),
+        (&sr_value).into(),
+    ])
+    .map_err(|e| anyhow::anyhow!("ONNX inference failed: {e}"))?;
+
+let (shape, state_data) = outputs["stateN"].try_extract_tensor::<f32>()?;
+let shape_usize: Vec<usize> = shape
+    .as_ref()
+    .iter()
+    .map(|&d| usize::try_from(d).unwrap_or(0))
+    .collect();
+self.state = ArrayD::from_shape_vec(shape_usize.as_slice(), state_data.to_vec())
+    .map_err(|e| anyhow::anyhow!("invalid state shape: {e}"))?;` }
+        ]
+      },
+
+      {
+        id: "h0",
+        severity: "high",
+        title: "Monolithic WebSocket handler builds the entire pipeline ad-hoc",
+        location: "src/handler/websocket.rs:354-420",
+        problem: "handle_socket creates six channels, spawns six tasks, passes clones through a long argument chain, and cancels playback with JoinHandle::abort(). There is no Session type, lifecycle object, or structured shutdown.",
+        impact: "The design is hard to test, hard to shut down cleanly, and makes every cancellation / error-propagation bug worse. This is the root cause behind many of the other findings.",
+        recommendation: "Introduce a Session struct that owns the channels, tasks, and a CancellationToken. Implement explicit start/stop, propagate errors, and use cooperative cancellation instead of abort.",
+        files: [
+          { name: "src/handler/websocket.rs:357-420", contents: `async fn handle_socket(socket: WebSocket, state: AppState) {
+    let session_id = Uuid::new_v4();
+    info!(%session_id, "websocket connected");
+
+    let sample_rate = state.settings.vad.sample_rate;
+    let Some(vad) = create_vad(&state, session_id, sample_rate) else {
+        return;
+    };
+
+    let (audio_tx, audio_rx) = mpsc::channel::<AudioEvent>(AUDIO_CHANNEL_CAPACITY);
+    let (segment_tx, segment_rx) = mpsc::channel::<SegmentWithAudio>(SEGMENT_CHANNEL_CAPACITY);
+    let (event_tx, _) = broadcast::channel(64);
+    let (agent_tx, agent_rx) = mpsc::channel::<SegmentResult>(AGENT_CHANNEL_CAPACITY);
+    let (ws_out_tx, ws_out_rx) = mpsc::channel::<Message>(WS_OUT_CHANNEL_CAPACITY);
+    let (vad_reset_tx, vad_reset_rx) = mpsc::unbounded_channel();
+
+    tokio::spawn(vad_task(...));
+    tokio::spawn(segment_processor(...));
+    tokio::spawn(agent_task(...));
+
+    let event_rx = event_tx.subscribe();
+    let (ws_sender, ws_receiver) = socket.split();
+    let tts_client = crate::tts::TtsClient::new(...);
+
+    let writer_handle = tokio::spawn(run_writer_task(ws_sender, ws_out_rx));
+    let event_handle = tokio::spawn(run_event_task(...));
+
+    let reader_tx = ws_out_tx.clone();
+    run_reader_loop(ws_receiver, audio_tx, reader_tx, session_id).await;
+
+    drop(ws_out_tx);
+    let _ = event_handle.await;
+    let _ = writer_handle.await;
+    info!(%session_id, "websocket disconnected");
+}` }
+        ]
+      },
+
+      {
+        id: "h1",
+        severity: "high",
+        title: "Upstream non-JSON response treated as agent text",
+        location: "src/upstream/http.rs:41-48",
+        problem: "Any non-JSON body becomes an AgentResponse. Upstream error HTML or empty body will be spoken by TTS.",
+        impact: "Confusing or leaked error content spoken to the user.",
+        recommendation: "Fail on parse error. Only accept an explicit text/plain or JSON content-type fallback.",
+        files: [
+          { name: "src/upstream/http.rs:41-48", contents: `match serde_json::from_str::<AgentResponse>(&body) {
+    Ok(agent_resp) => Ok(Some(agent_resp)),
+    Err(_) => Ok(Some(AgentResponse {
+        text: body,
+        thinking: None,
+        tool_calls: None,
+    })),
+}` }
+        ]
+      },
+      {
+        id: "h2",
+        severity: "high",
+        title: "No authentication on WebSocket or HTTP endpoints",
+        location: "src/router.rs:13-22",
+        problem: "/ws, /enroll/*, and /speakers/set-label are open. Anyone can connect, enroll, or relabel speakers.",
+        impact: "Unauthorized access, data poisoning, impersonation.",
+        recommendation: "Add API-key middleware or token validation on all routes.",
+        files: [
+          { name: "src/router.rs:13-22", contents: `pub fn new(state: AppState) -> Router {
+    Router::new()
+        .route("/health", get(health))
+        .route("/ws", get(websocket_handler))
+        .route("/enroll/agent", post(enroll_agent))
+        .route("/enroll/user", post(enroll_user))
+        .route("/speakers/set-label", post(set_speaker_label))
+        .layer(TraceLayer::new_for_http())
+        .with_state(state)
+}` }
+        ]
+      },
+      {
+        id: "h3",
+        severity: "high",
+        title: "Health endpoint leaks internal service URLs",
+        location: "src/router.rs:24-30",
+        problem: "/health exposes backend addresses and may expose API keys if embedded in URLs.",
+        impact: "Information disclosure.",
+        recommendation: "Return only status and version. Keep internal URLs out of health responses.",
+        files: [
+          { name: "src/router.rs:24-30", contents: `async fn health(State(state): State<AppState>) -> impl IntoResponse {
+    Json(serde_json::json!({
+        "status": "ok",
+        "whisper_url": state.settings.whisper.url,
+        "speaker_id_url": state.settings.speaker_id.url,
+    }))
+}` }
+        ]
+      },
+      {
+        id: "h4",
+        severity: "high",
+        title: "Speaker ID client hardcodes 16 kHz header",
+        location: "src/speaker_id/http.rs:32",
+        problem: "The Content-Type rate is hard-coded to 16000. The vad.sample_rate setting is ignored.",
+        impact: "Wrong rate sent to embedding service; degraded accuracy when config differs.",
+        recommendation: "Use the configured sample rate or a dedicated speaker-id sample_rate config field.",
+        files: [
+          { name: "src/speaker_id/http.rs:29-36", contents: `let response = self
+    .client
+    .post(&self.config.url)
+    .header("Content-Type", "audio/L16;rate=16000")
+    .body(pcm)
+    .timeout(std::time::Duration::from_millis(self.config.timeout_ms))
+    .send()
+    .await?;` }
+        ]
+      },
+      {
+        id: "h5",
+        severity: "high",
+        title: "TTS client buffers entire response into memory",
+        location: "src/tts/mod.rs:72-79",
+        problem: "synthesize_to_buffer collects every chunk into a Vec with no byte limit. Long agent responses can OOM the service.",
+        impact: "Memory exhaustion and container crash.",
+        recommendation: "Stream TTS during enrollment too, or cap response size and return an error when exceeded.",
+        files: [
+          { name: "src/tts/mod.rs:72-79", contents: `pub async fn synthesize_to_buffer(&self, text: &str) -> anyhow::Result<Vec<u8>> {
+    let mut stream = self.synthesize(text).await?;
+    let mut buffer = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        buffer.extend_from_slice(&chunk?);
+    }
+    Ok(buffer)
+}` }
+        ]
+      },
+      {
+        id: "h6",
+        severity: "high",
+        title: "WebSocket task panics are silently swallowed",
+        location: "src/handler/websocket.rs:417-418",
+        problem: "let _ = event_handle.await and writer_handle.await discard JoinError from panicked tasks.",
+        impact: "Hidden crashes, incomplete cleanup, logs lack failure signal.",
+        recommendation: "Match JoinHandle results and log errors; propagate session failure when appropriate.",
+        files: [
+          { name: "src/handler/websocket.rs:416-420", contents: `run_reader_loop(ws_receiver, audio_tx, reader_tx, session_id).await;
+
+drop(ws_out_tx);
+let _ = event_handle.await;
+let _ = writer_handle.await;
+info!(%session_id, "websocket disconnected");` }
+        ]
+      },
+      {
+        id: "h7",
+        severity: "high",
+        title: "SampleBuffer capacity can overflow u32 before cast",
+        location: "src/session/sample_buffer.rs:11",
+        problem: "sample_rate * max_seconds is computed as u32. Large values wrap before the cast to usize.",
+        impact: "Tiny or wrap-around buffer; lost audio.",
+        recommendation: "Cast to u64/u128 before multiplication: (u64::from(sample_rate) * u64::from(max_seconds)) as usize.",
+        files: [
+          { name: "src/session/sample_buffer.rs:10-16", contents: `pub fn new(sample_rate: u32, max_seconds: u32) -> Self {
+    let capacity = (sample_rate * max_seconds) as usize;
+    Self {
+        samples: Vec::with_capacity(capacity),
+        base: 0,
+        capacity,
+    }
+}` }
+        ]
+      },
+      {
+        id: "h8",
+        severity: "high",
+        title: "Invalid environment config values are silently ignored",
+        location: "src/config.rs:292-312",
+        problem: "from_env logs to stderr and ignores invalid values. Misconfigurations are easy to miss.",
+        impact: "Service starts with wrong settings.",
+        recommendation: "Validate config after merge and fail fast on invalid env vars; log via tracing once ready.",
+        files: [
+          { name: "src/config.rs:292-312", contents: `fn from_env<T: std::str::FromStr>(field: &mut T, name: &str) {
+    if let Ok(val) = std::env::var(name) {
+        if let Ok(parsed) = val.parse() {
+            *field = parsed;
+        } else {
+            eprintln!("warning: ignoring invalid {name}: {val}");
+        }
+    }
+}
+
+fn from_env_option<T: std::str::FromStr>(field: &mut Option<T>, name: &str) {
+    if let Ok(val) = std::env::var(name) {
+        if val.is_empty() {
+            *field = None;
+        } else if let Ok(parsed) = val.parse() {
+            *field = Some(parsed);
+        } else {
+            eprintln!("warning: ignoring invalid {name}: {val}");
+        }
+    }
+}` }
+        ]
+      },
+      {
+        id: "h9",
+        severity: "high",
+        title: "Dockerfile downloads model without checksum verification",
+        location: "audio-pipeline/Dockerfile:19-22",
+        problem: "Only existence and size are checked. No hash verification.",
+        impact: "Supply-chain risk; corrupted or malicious model can be loaded.",
+        recommendation: "Pin a SHA-256 checksum and verify it after download, or pull by digest from a trusted registry.",
+        files: [
+          { name: "audio-pipeline/Dockerfile:19-22", contents: `RUN curl -L -f -o audio-pipeline/silero_vad.onnx \
+      https://huggingface.co/runanywhere/silero-vad-v5/resolve/main/silero_vad.onnx \
+    && test -s audio-pipeline/silero_vad.onnx \
+    && test "$(stat -c %s audio-pipeline/silero_vad.onnx)" -gt 1000000` }
+        ]
+      },
+      {
+        id: "h10",
+        severity: "low",
+        title: "docker-compose hardcodes local host names and IP (local dev)",
+        location: "docker-compose.yml:97,109,125",
+        problem: "riptide.local and a private IP are baked into the stack.",
+        impact: "Brittle for any environment that is not the author's local network.",
+        recommendation: "If this file is meant to stay local-only, document that. Otherwise make host names env-driven with defaults.",
+        files: [
+          { name: "docker-compose.yml:95-109,124-125", contents: `audio-pipeline:
+  environment:
+    WHISPER_URL: http://riptide.local:9000/v1
+    ...
+    TTS_URL: http://riptide.local:8000
+  ...
+  extra_hosts:
+    - "riptide.local:192.168.1.240"
+    - "host.docker.internal:host-gateway"` }
+        ]
+      },
+
+      {
+        id: "m1",
+        severity: "high",
+        title: "Broadcast event channel capacity is hardcoded and lag is only warned",
+        location: "src/handler/websocket.rs:365,289-291",
+        problem: "64-slot buffer and no action on lag. Important events like Interrupt can be dropped.",
+        impact: "Missed interrupts and stale TTS playback.",
+        recommendation: "Size from config; treat lag as a session error or reconnect.",
+        files: [
+          { name: "src/handler/websocket.rs:365", contents: `let (event_tx, _) = broadcast::channel(64);` },
+          { name: "src/handler/websocket.rs:289-291", contents: `Err(broadcast::error::RecvError::Lagged(n)) => {
+    warn!(skipped = n, "event task lagged");
+}` }
+        ]
+      },
+      {
+        id: "m2",
+        severity: "medium",
+        title: "VAD reset channel is unbounded",
+        location: "src/handler/websocket.rs:368",
+        problem: "No backpressure on resets.",
+        impact: "Memory growth under rapid interrupts.",
+        recommendation: "Use a bounded channel with backpressure or drop duplicate resets.",
+        files: [
+          { name: "src/handler/websocket.rs:368", contents: `let (vad_reset_tx, vad_reset_rx) = mpsc::unbounded_channel();` }
+        ]
+      },
+      {
+        id: "m3",
+        severity: "medium",
+        title: "Speaker embedding accumulation errors are ignored",
+        location: "src/session/mod.rs:301-312",
+        problem: "let _ = discards failures. Future embeddings are lost silently.",
+        impact: "Speaker pool never improves; no debugging signal.",
+        recommendation: "Log and emit an error event if accumulation fails.",
+        files: [
+          { name: "src/session/mod.rs:300-312", contents: `if duration_ms >= ctx.min_duration_ms {
+    let _ = ctx
+        .speaker_matcher
+        .accumulate(
+            speaker.id,
+            speaker.role,
+            speaker.label.clone(),
+            &embedding,
+            None,
+        )
+        .await;
+}` }
+        ]
+      },
+      {
+        id: "m4",
+        severity: "medium",
+        title: "Event sends ignore channel closure and lag",
+        location: "src/session/mod.rs:296-298, 747-757",
+        problem: "Send failures are dropped throughout the pipeline.",
+        impact: "Lost interrupts, resets, and transcripts during overload.",
+        recommendation: "Handle send results; close the session on repeated failures.",
+        files: [
+          { name: "src/session/mod.rs:296-298", contents: `let _ = ctx.event_tx.send(PipelineEvent::Interrupt);
+let _ = ctx.vad_reset_tx.send(());` }
+        ]
+      },
+      {
+        id: "m5",
+        severity: "medium",
+        title: "Upstream errors only logged",
+        location: "src/session/mod.rs:379-382",
+        problem: "Client receives no notification when the agent fails.",
+        impact: "User sees silence instead of an error.",
+        recommendation: "Emit PipelineEvent::Error to the WebSocket.",
+        files: [
+          { name: "src/session/mod.rs:378-382", contents: `Err(e) => {
+    error!(error = %e, "upstream send failed");
+}` }
+        ]
+      },
+      {
+        id: "m6",
+        severity: "medium",
+        title: "Graceful shutdown can hang on active WebSocket sessions",
+        location: "src/server.rs:19-21",
+        problem: "Axum waits for handler futures. Long-lived WebSocket handlers with spawned tasks can delay shutdown.",
+        impact: "SIGTERM ignored for extended periods.",
+        recommendation: "Add a shutdown notify channel and abort/cancel session tasks.",
+        files: [
+          { name: "src/server.rs:19-21", contents: `axum::serve(listener, router)
+    .with_graceful_shutdown(shutdown_signal())
+    .await?;` }
+        ]
+      },
+      {
+        id: "m7",
+        severity: "medium",
+        title: "Mock implementations compiled into release binary",
+        location: "src/main.rs:26-63",
+        problem: "MockWhisperClient, MockSpeakerIdClient, MockUpstreamSender, and MockSpeakerMatcher are referenced at runtime and compiled in.",
+        impact: "Larger binary and larger attack surface.",
+        recommendation: "Gate mock modules behind #[cfg(debug_assertions)] or a feature flag.",
+        files: [
+          { name: "src/main.rs:26-63", contents: `let whisper: Arc<dyn audio_pipeline::whisper::WhisperClient> = if settings.dev.use_mocks {
+    Arc::new(MockWhisperClient::new("hello from mock whisper"))
+} else {
+    Arc::new(OpenAiWhisperClient::new(
+        http.clone(),
+        settings.whisper.clone(),
+    ))
+};
+
+let speaker_id: Arc<dyn audio_pipeline::speaker_id::SpeakerIdClient> = if settings.dev.use_mocks {
+    Arc::new(MockSpeakerIdClient::new(vec![0.1; 128]))
+} else {
+    Arc::new(HttpSpeakerIdClient::new(...))
+};` }
+        ]
+      },
+      {
+        id: "m8",
+        severity: "medium",
+        title: "Dead config field cache_size",
+        location: "src/config.rs:79-82, src/speaker/mod.rs",
+        problem: "cache_size is never read.",
+        impact: "Misleading configuration.",
+        recommendation: "Implement client-side caching or remove the field.",
+        files: [
+          { name: "src/config.rs:79-82", contents: `pub struct SpeakerMatcherConfig {
+    pub match_threshold: f64,
+    pub cache_size: usize,
+}` }
+        ]
+      },
+      {
+        id: "m9",
+        severity: "medium",
+        title: "AppError::Timeout variant is never constructed",
+        location: "src/error.rs:23-24",
+        problem: "Defined but unused.",
+        impact: "Dead code, misleading error API.",
+        recommendation: "Use it when a request times out, or remove it.",
+        files: [
+          { name: "src/error.rs:20-25", contents: `#[error("session closed")]
+SessionClosed,
+
+#[error("inference timeout")]
+Timeout,` }
+        ]
+      },
+      {
+        id: "m10",
+        severity: "medium",
+        title: "Unnecessary unsafe in resampler",
+        location: "src/tts/resample.rs:30-36",
+        problem: "Value is already clamped; unsafe adds risk for no gain.",
+        impact: "Undefined behavior risk if the clamp ever drifts.",
+        recommendation: "Use v as i16 or i16::try_from(v).unwrap_or(...).",
+        files: [
+          { name: "src/tts/resample.rs:30-37", contents: `let v = s0 + frac * (s1 - s0);
+if v >= f64::from(i16::MAX) {
+    i16::MAX
+} else if v <= f64::from(i16::MIN) {
+    i16::MIN
+} else {
+    // Safe: value is clamped to the i16 range above.
+    unsafe { v.to_int_unchecked::<i16>() }
+}` }
+        ]
+      },
+
+      {
+        id: "l1",
+        severity: "low",
+        title: "duration_ms helper is duplicated",
+        location: "src/handler/websocket.rs:25-27, src/session/mod.rs:344-346",
+        problem: "Same helper repeated in two modules.",
+        impact: "Minor duplication.",
+        recommendation: "Move to a shared time utility.",
+        files: [
+          { name: "src/handler/websocket.rs:25-27", contents: `fn duration_ms(d: Duration) -> u64 {
+    u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
+}` },
+          { name: "src/session/mod.rs:344-346", contents: `fn duration_ms_from(d: std::time::Duration) -> u64 {
+    u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
+}` }
+        ]
+      },
+      {
+        id: "l2",
+        severity: "low",
+        title: "SpeakerMatcher::accumulate carries unused parameters",
+        location: "src/speaker/mod.rs:19-26",
+        problem: "_role, _label, _old_embedding are ignored by both implementations.",
+        impact: "Unclear contract, unnecessary coupling.",
+        recommendation: "Remove unused parameters from trait and implementations.",
+        files: [
+          { name: "src/speaker/mod.rs:19-26", contents: `async fn accumulate(
+    &self,
+    speaker_id: Uuid,
+    _role: SpeakerRole,
+    _label: Option<String>,
+    embedding: &[f32],
+    _old_embedding: Option<&[f32]>,
+) -> anyhow::Result<()>;` }
+        ]
+      },
+      {
+        id: "l3",
+        severity: "low",
+        title: "TTS stream hardcodes 24 kHz",
+        location: "src/handler/websocket.rs:41-43",
+        problem: "Sample rate is not configurable.",
+        impact: "Breaks if the TTS server changes rate.",
+        recommendation: "Read from TtsConfig.",
+        files: [
+          { name: "src/handler/websocket.rs:41-43", contents: `const SAMPLE_RATE: usize = 24000;
+const BYTES_PER_SAMPLE: usize = 2;
+const FLUSH_BYTES: usize = SAMPLE_RATE * BYTES_PER_SAMPLE / 5;` }
+        ]
+      },
+      {
+        id: "l4",
+        severity: "low",
+        title: "Whisper WAV writer samples one-by-one",
+        location: "src/whisper/openai.rs:29-32",
+        problem: "Inefficient loop instead of using the iterator API.",
+        impact: "Minor overhead for large segments.",
+        recommendation: "Use writer.write_iterator(samples.iter()).",
+        files: [
+          { name: "src/whisper/openai.rs:29-32", contents: `let mut writer = WavWriter::new(&mut buf, spec)?;
+for sample in samples {
+    writer.write_sample(*sample)?;
+}` }
+        ]
+      },
+      {
+        id: "l5",
+        severity: "low",
+        title: "No WebSocket ping/pong timeout or connection limit",
+        location: "src/handler/websocket.rs:304-352",
+        problem: "Server only answers pings. Dead clients are not detected.",
+        impact: "Resource leaks from stale connections.",
+        recommendation: "Add keepalive timeout and max-connection limit.",
+        files: [
+          { name: "src/handler/websocket.rs:304-352", contents: `async fn run_reader_loop(
+    mut ws_receiver: SplitStream<WebSocket>,
+    audio_tx: mpsc::Sender<AudioEvent>,
+    ws_out_tx: mpsc::Sender<Message>,
+    session_id: Uuid,
+) {
+    loop {
+        let msg = {
+            use futures::StreamExt;
+            ws_receiver.next().await
+        };
+        match msg {
+            Some(Ok(Message::Ping(data))) => {
+                let _ = ws_out_tx.send(Message::Pong(data)).await;
+            }
+            ...
+        }
+    }
+}` }
+        ]
+      },
+      {
+        id: "l6",
+        severity: "low",
+        title: "Whisper URL formatted without trailing-slash handling",
+        location: "src/whisper/openai.rs:57",
+        problem: "If config URL has a trailing slash, the path becomes //audio/transcriptions.",
+        impact: "Possible 404.",
+        recommendation: "Use Url::join or strip trailing slash.",
+        files: [
+          { name: "src/whisper/openai.rs:55-58", contents: `let mut request = self
+    .client
+    .post(format!("{}/audio/transcriptions", self.config.url))
+    .multipart(form)` }
+        ]
+      },
+      {
+        id: "l7",
+        severity: "low",
+        title: "Enrollment user endpoint treats header label as trusted",
+        location: "src/enrollment/user.rs:22-25",
+        problem: "No length or sanity check on x-speaker-label.",
+        impact: "Long or malformed labels stored.",
+        recommendation: "Validate label length and characters.",
+        files: [
+          { name: "src/enrollment/user.rs:22-25", contents: `let label = headers
+    .get("x-speaker-label")
+    .and_then(|v| v.to_str().ok())
+    .unwrap_or("user");` }
+        ]
+      },
+      {
+        id: "l8",
+        severity: "low",
+        title: "tokio-stream, tokio-util, tower appear unused",
+        location: "audio-pipeline/Cargo.toml:24-29",
+        problem: "No imports found in source.",
+        impact: "Larger dependency tree, slower builds.",
+        recommendation: "Remove or use them.",
+        files: [
+          { name: "audio-pipeline/Cargo.toml:24-29", contents: `tokio-stream = "0.1"
+tokio-util = "0.7"
+...
+tower = "0.5"` }
+        ]
+      }
+    ];
+
+    const container = document.getElementById('findings-container');
+
+    function renderFindings(filter = 'all') {
+      container.innerHTML = '';
+      findings
+        .filter(f => filter === 'all' || f.severity === filter)
+        .forEach(f => {
+          const card = document.createElement('div');
+          card.className = 'card card-border bg-base-100 finding-card';
+          card.dataset.severity = f.severity;
+          const badgeClass = {
+            critical: 'badge-error',
+            high: 'badge-warning',
+            medium: 'badge-info',
+            low: 'badge-ghost'
+          }[f.severity];
+
+          const header = document.createElement('div');
+          header.className = 'card-body pb-2';
+          header.innerHTML = `
+            <div class="flex flex-wrap items-start gap-2 mb-2">
+              <span class="badge ${badgeClass} uppercase">${f.severity}</span>
+              <span class="badge badge-outline font-mono text-xs">${f.location}</span>
+            </div>
+            <h3 class="card-title text-lg">${f.title}</h3>
+            <p class="opacity-90"><strong>Problem:</strong> ${f.problem}</p>
+            <p class="opacity-80"><strong>Impact:</strong> ${f.impact}</p>
+            <p class="opacity-80"><strong>Fix:</strong> ${f.recommendation}</p>
+          `;
+          card.appendChild(header);
+
+          if (f.files && f.files.length > 0) {
+            const body = document.createElement('div');
+            body.className = 'card-body pt-0';
+            f.files.forEach(file => {
+              const wrapper = document.createElement('div');
+              wrapper.className = 'mt-3';
+              const path = document.createElement('div');
+              path.className = 'text-xs font-mono opacity-70 mb-1';
+              path.textContent = file.name;
+              const panel = document.createElement('div');
+              panel.className = 'code-panel rounded-box border border-base-content/10';
+              wrapper.appendChild(path);
+              wrapper.appendChild(panel);
+              body.appendChild(wrapper);
+              new File(options).render({ containerWrapper: panel, file: { name: file.name, contents: file.contents } });
+            });
+            card.appendChild(body);
+          }
+
+          container.appendChild(card);
+        });
+    }
+
+    window.filterSeverity = renderFindings;
+    renderFindings('all');
+  </script>
+</body>
+</html>

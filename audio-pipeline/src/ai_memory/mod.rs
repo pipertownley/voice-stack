@@ -25,6 +25,7 @@ pub struct AiMemoryClient {
 }
 
 impl AiMemoryClient {
+    #[must_use]
     pub fn new(client: reqwest::Client, config: AiMemoryConfig) -> Self {
         Self { client, config }
     }
@@ -37,8 +38,14 @@ impl AiMemoryClient {
         self.config.agent_id.clone()
     }
 
-    /// Search voice_embeddings pool for the closest speaker match.
-    /// Returns the best match if distance < max_distance, else None.
+    /// Search `voice_embeddings` pool for the closest speaker match.
+    ///
+    /// Returns the best match if distance < `max_distance`, else `None`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the HTTP request fails, the server returns a non-2xx
+    /// status, or the response body cannot be deserialized.
     pub async fn identify_speaker(
         &self,
         embedding: &[f32],
@@ -69,10 +76,12 @@ impl AiMemoryClient {
     }
 
     /// Create a new user speaker (anonymous, no name) and insert first embedding.
-    pub async fn create_user_speaker(
-        &self,
-        embedding: &[f32],
-    ) -> anyhow::Result<Uuid> {
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the HTTP request fails, the server returns a non-2xx
+    /// status, or the `speaker_id` in the response is missing or invalid.
+    pub async fn create_user_speaker(&self, embedding: &[f32]) -> anyhow::Result<Uuid> {
         let response = self
             .client
             .post(self.url("/speakers/user"))
@@ -89,7 +98,8 @@ impl AiMemoryClient {
         }
 
         let v: serde_json::Value = response.json().await?;
-        let speaker_id: Uuid = v["speaker_id"].as_str()
+        let speaker_id: Uuid = v["speaker_id"]
+            .as_str()
             .ok_or_else(|| anyhow::anyhow!("missing speaker_id"))?
             .parse()?;
 
@@ -98,6 +108,11 @@ impl AiMemoryClient {
     }
 
     /// Add an embedding to a speaker's pool.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the HTTP request fails or the server returns a non-2xx
+    /// status.
     pub async fn insert_embedding(
         &self,
         speaker_id: Uuid,
@@ -121,11 +136,12 @@ impl AiMemoryClient {
     }
 
     /// Upsert an agent speaker and add embedding to pool.
-    pub async fn enroll_agent(
-        &self,
-        label: &str,
-        embedding: &[f32],
-    ) -> anyhow::Result<Uuid> {
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the HTTP request fails, the server returns a non-2xx
+    /// status, or the `speaker_id` in the response is missing or invalid.
+    pub async fn enroll_agent(&self, label: &str, embedding: &[f32]) -> anyhow::Result<Uuid> {
         let response = self
             .client
             .post(self.url("/speakers"))
@@ -142,7 +158,8 @@ impl AiMemoryClient {
         }
 
         let v: serde_json::Value = response.json().await?;
-        let speaker_id: Uuid = v["speaker_id"].as_str()
+        let speaker_id: Uuid = v["speaker_id"]
+            .as_str()
             .ok_or_else(|| anyhow::anyhow!("missing speaker_id"))?
             .parse()?;
 
@@ -151,11 +168,12 @@ impl AiMemoryClient {
     }
 
     /// Update speaker's display name.
-    pub async fn set_speaker_name(
-        &self,
-        speaker_id: Uuid,
-        name: &str,
-    ) -> anyhow::Result<()> {
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the HTTP request fails or the server returns a non-2xx
+    /// status.
+    pub async fn set_speaker_name(&self, speaker_id: Uuid, name: &str) -> anyhow::Result<()> {
         let response = self
             .client
             .put(self.url(&format!("/speakers/{speaker_id}/name")))
@@ -174,6 +192,11 @@ impl AiMemoryClient {
     }
 
     /// Store a fact about a speaker.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the HTTP request fails or the server returns a non-2xx
+    /// status.
     pub async fn upsert_memory(
         &self,
         speaker_id: Uuid,

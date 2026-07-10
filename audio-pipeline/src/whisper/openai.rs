@@ -13,6 +13,7 @@ pub struct OpenAiWhisperClient {
 }
 
 impl OpenAiWhisperClient {
+    #[must_use]
     pub fn new(client: reqwest::Client, config: WhisperConfig) -> Self {
         Self { client, config }
     }
@@ -69,9 +70,7 @@ impl WhisperClient for OpenAiWhisperClient {
         }
 
         let verbose: VerboseTranscriptionResponse = response.json().await?;
-        Ok(Transcript {
-            text: verbose.text,
-        })
+        Ok(Transcript { text: verbose.text })
     }
 }
 
@@ -86,7 +85,9 @@ mod tests {
 
     #[test]
     fn test_encode_wav_produces_valid_header() {
-        let samples: Vec<i16> = (0..16000).map(|i| i as i16 % 256 - 128).collect();
+        let samples: Vec<i16> = (0..16000)
+            .map(|i| i16::try_from(i % 256).unwrap_or(0) - 128)
+            .collect();
         let wav = OpenAiWhisperClient::encode_wav(&samples, 16000).unwrap();
         assert!(&wav[0..4] == b"RIFF");
         assert!(&wav[8..12] == b"WAVE");

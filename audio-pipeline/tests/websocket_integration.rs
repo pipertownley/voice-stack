@@ -7,8 +7,8 @@ use audio_pipeline::router;
 use audio_pipeline::speaker::MockSpeakerMatcher;
 use audio_pipeline::speaker_id::mock::MockSpeakerIdClient;
 use audio_pipeline::state::AppState;
-use audio_pipeline::upstream::mock::MockUpstreamSender;
 use audio_pipeline::upstream::SegmentResult;
+use audio_pipeline::upstream::mock::MockUpstreamSender;
 use audio_pipeline::whisper::mock::MockWhisperClient;
 use futures::SinkExt;
 use tokio::net::TcpListener;
@@ -16,19 +16,30 @@ use tokio::sync::mpsc;
 use tokio::time::timeout;
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 
-fn sine_wave_pcm(freq: f32, duration_secs: f32, sample_rate: u32) -> Vec<u8> {
-    let num_samples = (duration_secs * sample_rate as f32) as usize;
+fn square_wave_pcm(freq_hz: u32, duration_ms: u32, sample_rate: u32) -> Vec<u8> {
+    let num_samples = (usize::try_from(duration_ms).unwrap_or(usize::MAX)
+        * usize::try_from(sample_rate).unwrap_or(usize::MAX))
+        / 1000;
+    let period = (usize::try_from(sample_rate).unwrap_or(usize::MAX)
+        / usize::try_from(freq_hz).unwrap_or(usize::MAX))
+    .max(1);
+    let half_period = (period / 2).max(1);
     let mut bytes = Vec::with_capacity(num_samples * 2);
     for i in 0..num_samples {
-        let t = i as f32 / sample_rate as f32;
-        let sample = (2.0 * std::f32::consts::PI * freq * t).sin() * 10000.0;
-        bytes.extend_from_slice(&(sample as i16).to_le_bytes());
+        let sample: i16 = if (i / half_period) % 2 == 0 {
+            10000
+        } else {
+            -10000
+        };
+        bytes.extend_from_slice(&sample.to_le_bytes());
     }
     bytes
 }
 
-fn silence_pcm(duration_secs: f32, sample_rate: u32) -> Vec<u8> {
-    let num_samples = (duration_secs * sample_rate as f32) as usize;
+fn silence_pcm(duration_ms: u32, sample_rate: u32) -> Vec<u8> {
+    let num_samples = (usize::try_from(duration_ms).unwrap_or(usize::MAX)
+        * usize::try_from(sample_rate).unwrap_or(usize::MAX))
+        / 1000;
     vec![0u8; num_samples * 2]
 }
 
@@ -69,9 +80,9 @@ async fn test_websocket_audio_flow_reaches_upstream() {
     let (mut ws_stream, _) = connect_async(&url).await.expect("failed to connect");
 
     let mut audio = Vec::new();
-    audio.extend(silence_pcm(0.2, 16000));
-    audio.extend(sine_wave_pcm(440.0, 1.0, 16000));
-    audio.extend(silence_pcm(0.5, 16000));
+    audio.extend(silence_pcm(200, 16000));
+    audio.extend(square_wave_pcm(440, 1000, 16000));
+    audio.extend(silence_pcm(500, 16000));
 
     ws_stream
         .send(Message::Binary(audio.into()))

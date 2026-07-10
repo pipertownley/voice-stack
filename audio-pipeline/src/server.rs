@@ -5,6 +5,12 @@ use tokio::net::TcpListener;
 use tokio::signal;
 use tracing::info;
 
+/// Bind and serve the axum router on `host:port`.
+///
+/// # Errors
+///
+/// Returns an error if the address cannot be parsed, the TCP listener cannot be
+/// bound, or the axum server exits with an error.
 pub async fn serve(router: Router, host: &str, port: u16) -> anyhow::Result<()> {
     let addr: SocketAddr = format!("{host}:{port}").parse()?;
     let listener = TcpListener::bind(addr).await?;
@@ -36,8 +42,8 @@ async fn shutdown_signal() {
     let terminate = std::future::pending::<()>();
 
     tokio::select! {
-        _ = ctrl_c => {},
-        _ = terminate => {},
+        () = ctrl_c => {},
+        () = terminate => {},
     }
 
     info!("shutdown signal received");

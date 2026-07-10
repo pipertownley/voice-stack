@@ -1,15 +1,16 @@
 pub mod user;
 
+use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
-use axum::Json;
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use tracing::{error, info};
 
 use crate::state::AppState;
-use crate::tts::resample::resample_i16;
 use crate::tts::TtsClient;
+use crate::tts::resample::resample_i16;
 
 #[derive(Debug, Deserialize)]
 pub struct EnrollAgentRequest {
@@ -34,7 +35,10 @@ pub async fn enroll_agent(
         Ok(pcm) => pcm,
         Err(e) => {
             error!(error = %e, "tts synthesis failed");
-            return (StatusCode::BAD_GATEWAY, Json(serde_json::json!({"error": e.to_string()})));
+            return (
+                StatusCode::BAD_GATEWAY,
+                Json(serde_json::json!({"error": "tts synthesis failed"})),
+            );
         }
     };
 
@@ -49,22 +53,29 @@ pub async fn enroll_agent(
         Ok(emb) => emb,
         Err(e) => {
             error!(error = %e, "speaker-id embedding failed");
-            return (StatusCode::BAD_GATEWAY, Json(serde_json::json!({"error": e.to_string()})));
+            return (
+                StatusCode::BAD_GATEWAY,
+                Json(serde_json::json!({"error": "speaker-id embedding failed"})),
+            );
         }
     };
 
-    let speaker_id = match state.speaker_matcher.enroll_agent(&embedding, &req.label).await {
+    let speaker_id = match state
+        .speaker_matcher
+        .enroll_agent(&embedding, &req.label)
+        .await
+    {
         Ok(id) => id,
         Err(e) => {
             error!(error = %e, "speaker enrollment failed");
-            return (StatusCode::BAD_GATEWAY, Json(serde_json::json!({"error": e.to_string()})));
+            return (
+                StatusCode::BAD_GATEWAY,
+                Json(serde_json::json!({"error": "speaker enrollment failed"})),
+            );
         }
     };
 
     info!(speaker_id = %speaker_id, label = %req.label, "agent voice enrolled");
 
-    (
-        StatusCode::OK,
-        Json(serde_json::to_value(EnrollAgentResponse { speaker_id }).unwrap()),
-    )
+    (StatusCode::OK, Json(json!({ "speaker_id": speaker_id })))
 }
