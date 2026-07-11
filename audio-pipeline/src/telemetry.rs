@@ -5,7 +5,9 @@ use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::{EnvFilter, Layer};
 
-pub struct TracingGuard(#[allow(dead_code)] Option<WorkerGuard>);
+pub struct TracingGuard {
+    _guard: Option<WorkerGuard>,
+}
 
 /// Initialize tracing with the given level and optional log directory.
 ///
@@ -27,7 +29,9 @@ pub fn init(level: &str, directory: Option<&str>) -> anyhow::Result<TracingGuard
             .with_writer(non_blocking)
             .with_filter(env_filter);
         tracing_subscriber::registry().with(fmt_layer).try_init()?;
-        Ok(TracingGuard(Some(guard)))
+        Ok(TracingGuard {
+            _guard: Some(guard),
+        })
     } else {
         let fmt_layer = tracing_subscriber::fmt::layer()
             .with_target(true)
@@ -36,6 +40,6 @@ pub fn init(level: &str, directory: Option<&str>) -> anyhow::Result<TracingGuard
             .with_writer(std::io::stdout)
             .with_filter(env_filter);
         tracing_subscriber::registry().with(fmt_layer).try_init()?;
-        Ok(TracingGuard(None))
+        Ok(TracingGuard { _guard: None })
     }
 }

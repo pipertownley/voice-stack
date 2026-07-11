@@ -15,7 +15,6 @@ RUN cargo build --release -p audio-pipeline
 
 # Build the real application.
 COPY audio-pipeline/src audio-pipeline/src
-COPY audio-pipeline/config.toml audio-pipeline/config.toml
 RUN curl -L -f -o audio-pipeline/silero_vad.onnx \
       https://huggingface.co/runanywhere/silero-vad-v5/resolve/main/silero_vad.onnx \
     && test -s audio-pipeline/silero_vad.onnx \
@@ -29,7 +28,6 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY --from=builder /app/target/release/audio-pipeline /usr/local/bin/
-COPY --from=builder /app/audio-pipeline/config.toml ./config.toml
 COPY --from=builder /app/audio-pipeline/silero_vad.onnx ./silero_vad.onnx
 EXPOSE 3002
 CMD ["audio-pipeline"]

@@ -1,3 +1,4 @@
+pub mod actors;
 pub mod ai_memory;
 pub mod config;
 pub mod enrollment;

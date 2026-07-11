@@ -142,6 +142,12 @@ let micPaused = false;
 let ttsCtx = null;
 let ttsNextTime = null;
 let activeGen = 0;
+let ttsQueue = [];
+let ttsPlaybackStarted = false;
+let ttsEndReceived = false;
+let ttsScheduleTimer = null;
+const TTS_TARGET_BUFFER_MS = 150;
+const TTS_LEAD_MS = 80;
 let asrLatencies = [];
 let spkIdLatencies = [];
 let spkMatchLatencies = [];
@@ -373,7 +379,7 @@ async function startSession() {
           return;
         }
         if (msg.type === 'interrupt') { stopCurrentAudio(); return; }
-        if (msg.type === 'tts_start') { activeGen = msg.gen || 0; handleTtsStart(msg.sample_rate || 24000); return; }
+        if (msg.type === 'tts_start') { handleTtsStart(msg.sample_rate || 24000, msg.gen || 0); return; }
         if (msg.type === 'tts_end') { handleTtsEnd(); return; }
         if (msg.type === 'tts_first_byte') {
           if (msg.elapsed_ms != null) {
@@ -382,6 +388,26 @@ async function startSession() {
           }
           return;
         }
+        if (msg.type === 'user_transcript') {
+          if (msg.asr_ms != null) { asrLatencies.push(msg.asr_ms); }
+          if (msg.speaker_id_ms != null) { spkIdLatencies.push(msg.speaker_id_ms); }
+          if (msg.speaker_match_ms != null) { spkMatchLatencies.push(msg.speaker_match_ms); }
+          updateStats();
+          addTurn(msg.speaker_label || 'User', msg.text, false, null, null, msg.latency_ms);
+          return;
+        }
+        if (msg.type === 'agent_response') {
+          if (msg.latency_ms != null) { agentLatencies.push(msg.latency_ms); }
+          if (msg.total_ms != null) { totalLatencies.push(msg.total_ms); }
+          updateStats();
+          addTurn('Agent', msg.text, true, msg.thinking, msg.tool_calls, msg.latency_ms);
+          return;
+        }
+        if (msg.type === 'error') {
+          console.error('server error:', msg.source, msg.message);
+          return;
+        }
+        // Fallback for older implicit message shapes.
         if (msg.speaker_label !== undefined && msg.text !== undefined) {
           if (msg.asr_ms != null) { asrLatencies.push(msg.asr_ms); }
           if (msg.speaker_id_ms != null) { spkIdLatencies.push(msg.speaker_id_ms); }
@@ -420,39 +446,113 @@ async function startSession() {
   }
 }
 
-function handleTtsStart(sampleRate) {
+async function handleTtsStart(sampleRate, generation) {
   stopCurrentAudio();
+  activeGen = generation || 0;
   ttsCtx = new AudioContext({ sampleRate: sampleRate });
+  try {
+    await ttsCtx.resume();
+    console.log('tts context resumed, state=', ttsCtx.state, 'gen=', activeGen);
+  } catch (e) {
+    console.error('tts context resume failed', e);
+  }
   ttsNextTime = null;
+  ttsPlaybackStarted = false;
+  ttsEndReceived = false;
+}
+
+function ttsBufferedMs() {
+  if (!ttsCtx) return 0;
+  let ms = 0;
+  for (const entry of ttsQueue) {
+    if (entry.gen !== activeGen) continue;
+    ms += (entry.buffer.byteLength / 2) / ttsCtx.sampleRate * 1000;
+  }
+  return ms;
+}
+
+function tryScheduleTts() {
+  if (!ttsCtx) return;
+  if (ttsCtx.state === 'suspended') {
+    ttsCtx.resume().then(() => tryScheduleTts()).catch((e) => console.error('tts resume failed', e));
+    return;
+  }
+  while (ttsQueue.length > 0 && ttsQueue[0].gen !== activeGen) {
+    console.log('dropping stale queued tts chunk, gen=', ttsQueue[0].gen, 'current=', activeGen);
+    ttsQueue.shift();
+  }
+  if (ttsQueue.length === 0) return;
+  if (ttsNextTime === null) {
+    const buffered = ttsBufferedMs();
+    if (buffered < TTS_TARGET_BUFFER_MS && !ttsEndReceived) {
+      return;
+    }
+    ttsPlaybackStarted = true;
+    ttsNextTime = ttsCtx.currentTime + TTS_LEAD_MS / 1000;
+    console.log('tts playback starting, buffered_ms=', buffered.toFixed(1), 'start_time=', ttsNextTime.toFixed(3), 'gen=', activeGen);
+  }
+  if (ttsNextTime < ttsCtx.currentTime) {
+    console.log('tts catch up, scheduled=', ttsNextTime.toFixed(3), 'current=', ttsCtx.currentTime.toFixed(3));
+    ttsNextTime = ttsCtx.currentTime;
+  }
+  while (ttsQueue.length > 0) {
+    const entry = ttsQueue.shift();
+    if (entry.gen !== activeGen) {
+      console.log('dropping stale tts chunk, gen=', entry.gen, 'current=', activeGen);
+      continue;
+    }
+    const samples = entry.buffer.byteLength / 2;
+    const duration = samples / ttsCtx.sampleRate;
+    const pcm = new Float32Array(samples);
+    const view = new DataView(entry.buffer);
+    for (let i = 0; i < pcm.length; i++) {
+      pcm[i] = view.getInt16(i * 2, true) / 32768;
+    }
+    const audioBuf = ttsCtx.createBuffer(1, pcm.length, ttsCtx.sampleRate);
+    audioBuf.getChannelData(0).set(pcm);
+    const source = ttsCtx.createBufferSource();
+    source.buffer = audioBuf;
+    source.connect(ttsCtx.destination);
+    source.start(ttsNextTime);
+    ttsNextTime += duration;
+  }
 }
 
 function handleTtsChunk(buffer) {
   if (!ttsCtx) return;
   if (activeGen === 0) return;
-  if (ttsNextTime === null) {
-    ttsNextTime = ttsCtx.currentTime + 0.05;
+  console.log('tts chunk recv', buffer.byteLength, 'gen=', activeGen, 'state=', ttsCtx.state, 'buffered_ms=', ttsBufferedMs().toFixed(1));
+  ttsQueue.push({ gen: activeGen, buffer });
+  if (!ttsPlaybackStarted) {
+    const buffered = ttsBufferedMs();
+    if (buffered >= TTS_TARGET_BUFFER_MS || ttsEndReceived) {
+      tryScheduleTts();
+    } else if (!ttsScheduleTimer) {
+      ttsScheduleTimer = setTimeout(() => {
+        ttsScheduleTimer = null;
+        tryScheduleTts();
+      }, 50);
+    }
+  } else {
+    tryScheduleTts();
   }
-  ttsNextTime = Math.max(ttsNextTime, ttsCtx.currentTime);
-  const pcm = new Float32Array(buffer.byteLength / 2);
-  const view = new DataView(buffer);
-  for (let i = 0; i < pcm.length; i++) {
-    pcm[i] = view.getInt16(i * 2, true) / 32768;
-  }
-  const audioBuf = ttsCtx.createBuffer(1, pcm.length, ttsCtx.sampleRate);
-  audioBuf.getChannelData(0).set(pcm);
-  const source = ttsCtx.createBufferSource();
-  source.buffer = audioBuf;
-  source.connect(ttsCtx.destination);
-  source.start(ttsNextTime);
-  ttsNextTime += audioBuf.duration;
 }
 
 function handleTtsEnd() {
-  ttsNextTime = null;
-  activeGen = 0;
+  ttsEndReceived = true;
+  tryScheduleTts();
 }
 
 function stopCurrentAudio() {
+  if (ttsScheduleTimer) {
+    clearTimeout(ttsScheduleTimer);
+    ttsScheduleTimer = null;
+  }
+  ttsQueue = [];
+  ttsPlaybackStarted = false;
+  ttsEndReceived = false;
+  ttsNextTime = null;
+  activeGen = 0;
   if (ttsCtx) {
     try { ttsCtx.close(); } catch (_) {}
     ttsCtx = null;

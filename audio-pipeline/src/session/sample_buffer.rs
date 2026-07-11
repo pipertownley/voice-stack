@@ -7,8 +7,19 @@ pub struct SampleBuffer {
 }
 
 impl SampleBuffer {
+    #[must_use]
     pub fn new(sample_rate: u32, max_seconds: u32) -> Self {
         let capacity = (sample_rate * max_seconds) as usize;
+        Self {
+            samples: Vec::with_capacity(capacity),
+            base: 0,
+            capacity,
+        }
+    }
+
+    #[must_use]
+    pub fn with_capacity_ms(sample_rate: u32, max_ms: u32) -> Self {
+        let capacity = (u64::from(sample_rate) * u64::from(max_ms) / 1000) as usize;
         Self {
             samples: Vec::with_capacity(capacity),
             base: 0,
@@ -23,6 +34,7 @@ impl SampleBuffer {
     }
 
     /// Return a contiguous slice for the given absolute sample range.
+    #[must_use]
     pub fn get_range(&self, start: usize, end: usize) -> Option<&[i16]> {
         let rel_start = start.checked_sub(self.base)?;
         let rel_end = end.checked_sub(self.base)?;
@@ -33,6 +45,11 @@ impl SampleBuffer {
     }
 
     /// Drop all samples before `sample_offset`.
+    #[must_use]
+    pub fn base(&self) -> usize {
+        self.base
+    }
+
     pub fn truncate_before(&mut self, sample_offset: usize) {
         let rel = sample_offset.saturating_sub(self.base);
         if rel == 0 {

@@ -100,16 +100,17 @@ services:
       SPEAKER_ID_URL: http://speaker-id:3001/embed
       AI_MEMORY_URL: http://ai-memory:3000
       AI_MEMORY_AGENT_ID: audio-pipeline
-      SPEAKER_EMBEDDING_DIMENSIONS: "256"
       SPEAKER_MATCH_THRESHOLD: "0.4"
       EMBEDDING_MIN_DURATION_MS: "1000"
-      EMBEDDING_POOL_MIN_SIZE: "3"
-      EMBEDDING_POOL_WINDOW_DAYS: "30"
+      SESSION_MIN_TURN_DURATION_MS: "500"
+      SESSION_MIN_TURN_WORDS: "2"
       UPSTREAM_URL: http://agent:3003
       TTS_URL: http://riptide.local:8000
       TTS_VOICE: "spanish_female_01"
       TTS_MAX_NEW_TOKENS: "4096"
-      TTS_INITIAL_CODEC_CHUNK_FRAMES: "1"
+      TTS_INITIAL_CODEC_CHUNK_FRAMES: "10"
+      TTS_FLUSH_MS: "200"
+      TTS_INITIAL_BUFFER_MS: "150"
       DEV_USE_MOCKS: "false"
       LOG_LEVEL: debug
     ports:

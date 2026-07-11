@@ -1,27 +1,56 @@
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
+use axum::extract::ws::{Message, Utf8Bytes};
 use serde::Serialize;
-use tokio::sync::{Mutex, broadcast, mpsc};
-use tracing::{debug, error, info, instrument, trace, warn};
+use serde_json::json;
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+use tracing::{debug, error, info, instrument, trace};
 use uuid::Uuid;
 
-use crate::ai_memory::SpeakerRole;
-use crate::speaker::SpeakerMatcher;
-use crate::speaker_id::SpeakerIdClient;
-use crate::upstream::{SegmentResult, ToolCall, UpstreamSender};
-use crate::vad::{Vad, VadSegment};
-use crate::whisper::WhisperClient;
+use crate::actors::agent::{AgentActorHandle, AgentJob};
+use crate::actors::asr::{AsrActorHandle, AsrJob};
+use crate::actors::speaker_id::{SpeakerIdActorHandle, SpeakerIdJob};
+use crate::actors::tts::{TtsActorHandle, TtsJob};
+use crate::actors::vad::VadActorHandle;
+use crate::config::Settings;
+use crate::speaker::SpeakerMatch;
+use crate::upstream::{AgentResponse, SegmentResult, ToolCall};
+use crate::vad::VadSegment;
+use crate::whisper::Transcript;
 
-mod sample_buffer;
+pub mod sample_buffer;
 
-use sample_buffer::SampleBuffer;
+pub use sample_buffer::SampleBuffer;
 
-/// Bounded channel capacities for the audio pipeline.
-pub const AUDIO_CHANNEL_CAPACITY: usize = 64;
-pub const SEGMENT_CHANNEL_CAPACITY: usize = 32;
-pub const AGENT_CHANNEL_CAPACITY: usize = 32;
-pub const WS_OUT_CHANNEL_CAPACITY: usize = 128;
-pub const TTS_CHANNEL_CAPACITY: usize = 32;
+pub const AUDIO_IN_CAPACITY: usize = 64;
+pub const SEGMENT_CAPACITY: usize = 32;
+pub const EVENTS_CAPACITY: usize = 128;
+pub const AUDIO_OUT_CAPACITY: usize = 128;
+pub const TTS_OUT_CAPACITY: usize = 128;
+
+/// Output messages produced by the TTS task for a single session.
+/// Routed through a dedicated per-session queue so audio does not compete
+/// with control events in the session event loop.
+#[derive(Debug)]
+pub enum TtsOutput {
+    Start { generation: u64, sample_rate: u32 },
+    FirstByte { generation: u64, elapsed_ms: u64 },
+    Audio { generation: u64, bytes: Vec<u8> },
+    End { generation: u64 },
+}
+
+impl TtsOutput {
+    fn generation(&self) -> u64 {
+        match self {
+            Self::Start { generation, .. }
+            | Self::FirstByte { generation, .. }
+            | Self::Audio { generation, .. }
+            | Self::End { generation } => *generation,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct TranscriptEvent {
@@ -37,46 +66,62 @@ pub struct TranscriptEvent {
     pub speaker_match_ms: Option<u64>,
 }
 
-#[derive(Debug, Clone)]
-pub enum PipelineEvent {
-    Interrupt,
-    Transcript(TranscriptEvent),
-    AgentResponse {
-        text: String,
-        thinking: Option<String>,
-        tool_calls: Option<Vec<ToolCall>>,
-        latency_ms: Option<u64>,
-        tts_first_ms: Option<u64>,
-        total_ms: Option<u64>,
-    },
-    TtsEnded,
-    TtsFirstChunk {
-        elapsed_ms: u64,
-    },
+#[derive(Debug, Clone, Serialize)]
+struct UserTranscriptEvent {
+    #[serde(rename = "type")]
+    typ: &'static str,
+    #[serde(flatten)]
+    inner: TranscriptEvent,
 }
 
+#[derive(Debug, Clone, Serialize)]
+struct AgentResponseEvent {
+    #[serde(rename = "type")]
+    typ: &'static str,
+    text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    thinking: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tool_calls: Option<Vec<ToolCall>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    latency_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    total_ms: Option<u64>,
+}
+
+/// Events consumed by the per-session orchestrator. Produced by the WebSocket
+/// reader and by every shared actor.
 #[derive(Debug)]
-pub struct SegmentWithAudio {
-    pub segment: VadSegment,
-    pub audio: Vec<i16>,
-}
-
-pub enum AudioEvent {
-    Chunk(Vec<i16>),
+pub enum SessionEvent {
+    Audio(Vec<i16>),
+    Pause,
+    Resume,
     Close,
-}
-
-/// Shared context passed to the segment processor and per-segment handler.
-#[derive(Clone)]
-pub struct SegmentContext {
-    pub event_tx: broadcast::Sender<PipelineEvent>,
-    pub vad_reset_tx: mpsc::UnboundedSender<()>,
-    pub whisper: Arc<dyn WhisperClient>,
-    pub speaker_id: Arc<dyn SpeakerIdClient>,
-    pub speaker_matcher: Arc<dyn SpeakerMatcher>,
-    pub sample_rate: u32,
-    pub session_id: Uuid,
-    pub min_duration_ms: u64,
+    Segment { segment: VadSegment, audio: Arc<[i16]> },
+    AsrResult {
+        session_id: Uuid,
+        segment_generation: u64,
+        transcript: Transcript,
+        latency_ms: u64,
+    },
+    SpeakerMatch {
+        session_id: Uuid,
+        segment_generation: u64,
+        speaker: SpeakerMatch,
+        latency_ms: u64,
+    },
+    AgentResponse {
+        session_id: Uuid,
+        generation: u64,
+        response: AgentResponse,
+        latency_ms: u64,
+        total_ms: u64,
+    },
+    Error {
+        session_id: Uuid,
+        source: &'static str,
+        message: String,
+    },
 }
 
 #[must_use]
@@ -87,404 +132,512 @@ pub fn bytes_to_samples(bytes: &[u8]) -> Vec<i16> {
         .collect()
 }
 
-pub async fn vad_task(
-    mut audio_rx: mpsc::Receiver<AudioEvent>,
-    mut reset_rx: mpsc::UnboundedReceiver<()>,
-    segment_tx: mpsc::Sender<SegmentWithAudio>,
-    vad: Arc<Mutex<dyn Vad>>,
-    sample_rate: u32,
-    ring_buffer_seconds: u32,
-) {
-    let mut buffer = SampleBuffer::new(sample_rate, ring_buffer_seconds);
+pub struct SessionActorDeps {
+    pub settings: Settings,
+    pub vad: VadActorHandle,
+    pub asr: AsrActorHandle,
+    pub speaker_id: SpeakerIdActorHandle,
+    pub agent: AgentActorHandle,
+    pub tts: TtsActorHandle,
+}
 
-    loop {
-        let event = tokio::select! {
-            Some(e) = audio_rx.recv() => e,
-            Some(()) = reset_rx.recv() => {
-                let vad = vad.clone();
-                if let Err(e) = tokio::task::spawn_blocking(move || {
-                    let mut vad = vad.blocking_lock();
-                    vad.reset_speech();
-                })
-                .await
-                {
-                    warn!(error = %e, "vad reset task panicked");
-                }
-                continue;
+pub struct SessionActor;
+
+impl SessionActor {
+    #[must_use]
+    pub fn spawn(
+        session_id: Uuid,
+        ws_out_tx: mpsc::Sender<Message>,
+        deps: SessionActorDeps,
+    ) -> (mpsc::Sender<SessionEvent>, tokio::task::JoinHandle<()>) {
+        let (events_tx, events_rx) = mpsc::channel(EVENTS_CAPACITY);
+        let (tts_out_tx, tts_out_rx) = mpsc::channel(TTS_OUT_CAPACITY);
+        let tts_generation = Arc::new(AtomicU64::new(0));
+
+        tokio::spawn(tts_forwarder(
+            tts_out_rx,
+            ws_out_tx.clone(),
+            tts_generation.clone(),
+        ));
+
+        let handle = tokio::spawn(run(
+            session_id,
+            ws_out_tx,
+            events_rx,
+            events_tx.clone(),
+            deps,
+            tts_out_tx,
+            tts_generation,
+        ));
+
+        (events_tx, handle)
+    }
+}
+
+async fn send_init_error(ws_out_tx: &mpsc::Sender<Message>, message: String) {
+    let payload = json!({"type": "error", "source": "vad", "message": message}).to_string();
+    let _ = ws_out_tx.send(Message::Text(Utf8Bytes::from(payload))).await;
+}
+
+async fn tts_forwarder(
+    mut rx: mpsc::Receiver<TtsOutput>,
+    ws_out_tx: mpsc::Sender<Message>,
+    tts_generation: Arc<AtomicU64>,
+) {
+    while let Some(msg) = rx.recv().await {
+        let msg_generation = msg.generation();
+        let current = tts_generation.load(Ordering::SeqCst);
+        if msg_generation != current {
+            debug!(msg_generation, current, "dropping stale tts output");
+            continue;
+        }
+
+        let ws_msg = match msg {
+            TtsOutput::Start { generation, sample_rate } => {
+                let payload = json!({"type": "tts_start", "sample_rate": sample_rate, "gen": generation}).to_string();
+                Message::Text(Utf8Bytes::from(payload))
             }
-            else => break,
+            TtsOutput::FirstByte { generation, elapsed_ms } => {
+                let payload = json!({"type": "tts_first_byte", "elapsed_ms": elapsed_ms, "gen": generation}).to_string();
+                Message::Text(Utf8Bytes::from(payload))
+            }
+            TtsOutput::Audio { bytes, .. } => Message::Binary(bytes.into()),
+            TtsOutput::End { generation } => {
+                let payload = json!({"type": "tts_end", "gen": generation}).to_string();
+                Message::Text(Utf8Bytes::from(payload))
+            }
         };
 
-        match event {
-            AudioEvent::Chunk(samples) => {
-                trace!(len = samples.len(), "vad received audio chunk");
-                buffer.extend(&samples);
-                let chunk_len = samples.len();
-
-                let segments = {
-                    let vad = vad.clone();
-                    tokio::task::spawn_blocking(move || {
-                        let mut vad = vad.blocking_lock();
-                        vad.process(&samples, sample_rate).unwrap_or_else(|e| {
-                            warn!(error = %e, "vad processing failed");
-                            Vec::new()
-                        })
-                    })
-                    .await
-                    .unwrap_or_else(|e| {
-                        warn!(error = %e, "vad processing task panicked");
-                        Vec::new()
-                    })
-                };
-
-                debug!(
-                    num_samples = chunk_len,
-                    num_segments = segments.len(),
-                    "vad processed chunk"
-                );
-
-                let mut last_end = 0usize;
-                for segment in &segments {
-                    if let Some(audio) = buffer.get_range(segment.start_sample, segment.end_sample)
-                    {
-                        if segment_tx
-                            .send(SegmentWithAudio {
-                                segment: *segment,
-                                audio: audio.to_vec(),
-                            })
-                            .await
-                            .is_err()
-                        {
-                            break;
-                        }
-                        last_end = segment.end_sample;
-                    }
-                }
-
-                if last_end > 0 {
-                    buffer.truncate_before(last_end);
-                }
-            }
-            AudioEvent::Close => {
-                info!("vad close requested");
-                let final_segment = {
-                    let vad = vad.clone();
-                    tokio::task::spawn_blocking(move || {
-                        let mut vad = vad.blocking_lock();
-                        vad.flush()
-                    })
-                    .await
-                    .unwrap_or_else(|e| {
-                        warn!(error = %e, "vad flush task panicked");
-                        None
-                    })
-                };
-                if let Some(seg) = final_segment {
-                    if let Some(audio) = buffer.get_range(seg.start_sample, seg.end_sample) {
-                        let _ = segment_tx
-                            .send(SegmentWithAudio {
-                                segment: seg,
-                                audio: audio.to_vec(),
-                            })
-                            .await;
-                    }
-                }
-                break;
-            }
+        let Ok(permit) = ws_out_tx.reserve().await else {
+            break;
+        };
+        let current = tts_generation.load(Ordering::SeqCst);
+        if msg_generation != current {
+            debug!(msg_generation, current, "dropping stale tts output after reserve");
+            drop(permit);
+            continue;
+        }
+        permit.send(ws_msg);
+        let after = tts_generation.load(Ordering::SeqCst);
+        if after != current {
+            trace!(msg_generation, before = current, after, "tts generation changed during send");
         }
     }
-    info!("vad task ended");
 }
 
-#[instrument(skip_all, fields(session_id = %ctx.session_id))]
-pub async fn segment_processor(
-    mut segment_rx: mpsc::Receiver<SegmentWithAudio>,
-    agent_tx: mpsc::Sender<SegmentResult>,
-    ctx: SegmentContext,
+#[instrument(skip_all, fields(session_id = %session_id))]
+async fn run(
+    session_id: Uuid,
+    ws_out_tx: mpsc::Sender<Message>,
+    mut events_rx: mpsc::Receiver<SessionEvent>,
+    events_tx: mpsc::Sender<SessionEvent>,
+    deps: SessionActorDeps,
+    tts_out_tx: mpsc::Sender<TtsOutput>,
+    tts_generation: Arc<AtomicU64>,
 ) {
-    while let Some(seg) = segment_rx.recv().await {
-        if let Some(result) = process_one_segment(seg, &ctx).await {
-            if agent_tx.send(result).await.is_err() {
-                debug!("agent channel closed, stopping segment processor");
-                break;
+    let SessionActorDeps {
+        settings,
+        vad,
+        asr,
+        speaker_id,
+        agent,
+        tts,
+    } = deps;
+    if let Err(e) = vad
+        .add_session(
+            session_id,
+            settings.vad.sample_rate,
+            settings.vad.audio_in_ring_ms,
+            events_tx.clone(),
+        )
+        .await
+    {
+        error!(%session_id, error = %e, "failed to add vad session");
+        send_init_error(&ws_out_tx, e.to_string()).await;
+        return;
+    }
+
+    let session_token = CancellationToken::new();
+    let mut state = SessionState {
+        session_id,
+        settings: settings.clone(),
+        vad,
+        asr,
+        speaker_id,
+        agent,
+        tts,
+        ws_out_tx,
+        events_tx: events_tx.clone(),
+        tts_out_tx,
+        tts_generation,
+        session_token,
+        turn_token: None,
+        generation: 0,
+        pending_segment_generation: 0,
+        pending_asr: None,
+        pending_asr_latency_ms: None,
+        pending_speaker: None,
+        pending_speaker_latency_ms: None,
+        pending_audio: None,
+        pending_segment_start: None,
+        paused: false,
+    };
+
+    while let Some(event) = events_rx.recv().await {
+        trace!(?event, "session event");
+        if state.handle_event(event).await == EventLoopControl::Break {
+            break;
+        }
+    }
+
+    info!(%session_id, "session closing");
+    state.session_token.cancel();
+    state.cancel_turn();
+    state.vad.remove_session(session_id).await;
+}
+
+struct SessionState {
+    session_id: Uuid,
+    settings: Settings,
+    vad: VadActorHandle,
+    asr: AsrActorHandle,
+    speaker_id: SpeakerIdActorHandle,
+    agent: AgentActorHandle,
+    tts: TtsActorHandle,
+    ws_out_tx: mpsc::Sender<Message>,
+    events_tx: mpsc::Sender<SessionEvent>,
+    tts_out_tx: mpsc::Sender<TtsOutput>,
+    tts_generation: Arc<AtomicU64>,
+    session_token: CancellationToken,
+    turn_token: Option<CancellationToken>,
+    generation: u64,
+    pending_segment_generation: u64,
+    pending_asr: Option<Transcript>,
+    pending_asr_latency_ms: Option<u64>,
+    pending_speaker: Option<SpeakerMatch>,
+    pending_speaker_latency_ms: Option<u64>,
+    pending_audio: Option<Arc<[i16]>>,
+    pending_segment_start: Option<std::time::Instant>,
+    paused: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EventLoopControl {
+    Continue,
+    Break,
+}
+
+impl SessionState {
+    fn cancel_turn(&mut self) {
+        if let Some(t) = self.turn_token.take() {
+            t.cancel();
+        }
+    }
+
+    async fn handle_event(&mut self, event: SessionEvent) -> EventLoopControl {
+        match event {
+            SessionEvent::Audio(samples) => {
+                if !self.paused {
+                    self.vad.send_audio(self.session_id, samples).await;
+                }
+            }
+            SessionEvent::Pause => self.pause().await,
+            SessionEvent::Resume => self.resume().await,
+            SessionEvent::Close => return EventLoopControl::Break,
+            SessionEvent::Segment { segment, audio } => {
+                self.handle_segment(segment, audio).await;
+            }
+            SessionEvent::AsrResult {
+                segment_generation,
+                transcript,
+                latency_ms,
+                ..
+            } => {
+                self.handle_asr(segment_generation, transcript, latency_ms).await;
+            }
+            SessionEvent::SpeakerMatch {
+                segment_generation,
+                speaker,
+                latency_ms,
+                ..
+            } => {
+                self.handle_speaker_match(segment_generation, speaker, latency_ms).await;
+            }
+            SessionEvent::AgentResponse {
+                generation,
+                response,
+                latency_ms,
+                total_ms,
+                ..
+            } => {
+                self.handle_agent_response(generation, response, latency_ms, total_ms).await;
+            }
+            SessionEvent::Error {
+                source,
+                message,
+                ..
+            } => {
+                error!(%source, %message, "session error");
+                if self.settings.forward_errors {
+                    self
+                        .send_text(json!({"type": "error", "source": source, "message": message}).to_string())
+                        .await;
+                }
             }
         }
-    }
-    info!("segment processor ended");
-}
-
-/// Pad a segment with 200 ms of silence on each side for Whisper.
-fn pad_segment_audio(audio: &[i16], sample_rate: u32) -> Vec<i16> {
-    let pad_len = usize::try_from(u64::from(sample_rate) * 2 / 10).unwrap_or(usize::MAX);
-    let mut padded = Vec::with_capacity(pad_len * 2 + audio.len());
-    padded.resize(pad_len, 0i16);
-    padded.extend_from_slice(audio);
-    padded.resize(padded.len() + pad_len, 0i16);
-    padded
-}
-
-/// Process a single VAD segment through transcription, speaker identification,
-/// and enrichment, emitting pipeline events along the way.
-///
-/// Returns `None` when the segment should be skipped or an error occurs.
-async fn process_one_segment(seg: SegmentWithAudio, ctx: &SegmentContext) -> Option<SegmentResult> {
-    let duration_ms = u64::try_from(seg.audio.len())
-        .unwrap_or(u64::MAX)
-        .saturating_mul(1000)
-        / u64::from(ctx.sample_rate);
-    info!(
-        start_sample = seg.segment.start_sample,
-        end_sample = seg.segment.end_sample,
-        duration_ms,
-        "processing speech segment"
-    );
-
-    let padded = pad_segment_audio(&seg.audio, ctx.sample_rate);
-    let seg_start_epoch_ms = chrono::Utc::now().timestamp_millis();
-    let seg_start = std::time::Instant::now();
-
-    let (whisper_result, speaker_result) = tokio::join!(
-        async {
-            let t = std::time::Instant::now();
-            let r = ctx.whisper.transcribe(&padded, ctx.sample_rate).await;
-            (r, t.elapsed())
-        },
-        async {
-            let t = std::time::Instant::now();
-            let r = ctx.speaker_id.embed(&seg.audio).await;
-            (r, t.elapsed())
-        },
-    );
-    let (whisper_result, asr_ms) = (whisper_result.0, duration_ms_from(whisper_result.1));
-    let (speaker_result, speaker_id_ms) = (speaker_result.0, duration_ms_from(speaker_result.1));
-
-    let transcript = match whisper_result {
-        Ok(t) => t,
-        Err(e) => {
-            error!(error = %e, "whisper transcription failed");
-            return None;
-        }
-    };
-
-    if transcript.text.trim().is_empty() {
-        debug!("skipping empty transcript");
-        return None;
+        EventLoopControl::Continue
     }
 
-    let embedding = match speaker_result {
-        Ok(e) => e,
-        Err(err) => {
-            error!(error = %err, "speaker-id embedding failed");
-            return None;
-        }
-    };
-
-    let match_start = std::time::Instant::now();
-    let speaker = match ctx.speaker_matcher.identify(&embedding).await {
-        Ok(s) => s,
-        Err(e) => {
-            error!(error = %e, "speaker matching failed");
-            return None;
-        }
-    };
-
-    if speaker.role == SpeakerRole::Agent {
-        info!(speaker_id = %speaker.id, "dropping agent segment (echo)");
-        return None;
+    async fn pause(&mut self) {
+        self.paused = true;
+        self.cancel_turn();
+        self.pending_asr = None;
+        self.pending_asr_latency_ms = None;
+        self.pending_speaker = None;
+        self.pending_speaker_latency_ms = None;
+        self.pending_audio = None;
+        self.pending_segment_start = None;
+        self.pending_segment_generation = self.pending_segment_generation.wrapping_add(1);
+        self.send_text(json!({"type": "interrupt"}).to_string()).await;
+        self.bump_generation();
+        info!(%self.session_id, "paused");
     }
 
-    // Single interrupt point: confirmed user speech
-    let _ = ctx.event_tx.send(PipelineEvent::Interrupt);
-    let _ = ctx.vad_reset_tx.send(());
+    fn bump_generation(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.tts_generation.store(self.generation, Ordering::SeqCst);
+    }
 
-    // Accumulate embedding if utterance is quality
-    if duration_ms >= ctx.min_duration_ms {
-        let _ = ctx
-            .speaker_matcher
-            .accumulate(
-                speaker.id,
-                speaker.role,
-                speaker.label.clone(),
-                &embedding,
-                None,
-            )
+    async fn resume(&mut self) {
+        self.paused = false;
+        self.vad.reset_session(self.session_id).await;
+        info!(%self.session_id, "resumed");
+    }
+
+    async fn handle_segment(&mut self, _segment: VadSegment, audio: Arc<[i16]>) {
+        self.pending_segment_generation = self.pending_segment_generation.wrapping_add(1);
+        let segment_generation = self.pending_segment_generation;
+        self.pending_asr = None;
+        self.pending_asr_latency_ms = None;
+        self.pending_speaker = None;
+        self.pending_speaker_latency_ms = None;
+        self.pending_audio = Some(audio.clone());
+        self.pending_segment_start = Some(std::time::Instant::now());
+
+        self.asr
+            .transcribe(AsrJob {
+                session_id: self.session_id,
+                segment_generation,
+                audio: audio.clone(),
+                sample_rate: self.settings.vad.sample_rate,
+                reply: self.events_tx.clone(),
+            })
+            .await;
+
+        let duration_ms = audio_duration_ms(&audio, self.settings.vad.sample_rate);
+        self.speaker_id
+            .identify(SpeakerIdJob {
+                session_id: self.session_id,
+                segment_generation,
+                audio,
+                duration_ms,
+                reply: self.events_tx.clone(),
+            })
             .await;
     }
 
-    let segment_latency_ms = duration_ms_from(seg_start.elapsed());
-    let speaker_match_ms = duration_ms_from(match_start.elapsed());
+    async fn handle_asr(
+        &mut self,
+        segment_generation: u64,
+        transcript: Transcript,
+        latency_ms: u64,
+    ) {
+        if self.paused || segment_generation != self.pending_segment_generation {
+            debug!(%self.session_id, segment_generation, pending = self.pending_segment_generation, "dropping stale asr result");
+            return;
+        }
+        self.pending_asr = Some(transcript);
+        self.pending_asr_latency_ms = Some(latency_ms);
+        if self.pending_speaker.is_some() {
+            self.process_user_turn().await;
+        }
+    }
 
-    let _ = ctx
-        .event_tx
-        .send(PipelineEvent::Transcript(TranscriptEvent {
-            speaker_label: speaker.label.clone(),
-            text: transcript.text.clone(),
-            latency_ms: Some(segment_latency_ms),
-            asr_ms: Some(asr_ms),
-            speaker_id_ms: Some(speaker_id_ms),
-            speaker_match_ms: Some(speaker_match_ms),
-        }));
-    info!("transcript event sent");
+    async fn handle_speaker_match(
+        &mut self,
+        segment_generation: u64,
+        speaker: SpeakerMatch,
+        latency_ms: u64,
+    ) {
+        if self.paused || segment_generation != self.pending_segment_generation {
+            debug!(%self.session_id, segment_generation, pending = self.pending_segment_generation, "dropping stale speaker result");
+            return;
+        }
+        if speaker.role == crate::ai_memory::SpeakerRole::Agent {
+            debug!(%self.session_id, "dropping agent segment (echo)");
+            self.vad.reset_session(self.session_id).await;
+            self.pending_asr = None;
+            self.pending_asr_latency_ms = None;
+            self.pending_speaker = None;
+            self.pending_speaker_latency_ms = None;
+            self.pending_audio = None;
+            return;
+        }
 
-    debug!(
-        total_ms = duration_ms_from(seg_start.elapsed()),
-        "segment processed"
-    );
+        self.pending_speaker = Some(speaker);
+        self.pending_speaker_latency_ms = Some(latency_ms);
+        if self.pending_asr.is_some() {
+            self.process_user_turn().await;
+        }
+    }
 
-    Some(SegmentResult::new(
-        ctx.session_id,
-        transcript,
-        speaker.id,
-        speaker.label,
-        seg_start_epoch_ms,
-        seg_start,
-    ))
-}
+    async fn process_user_turn(&mut self) {
+        let (Some(transcript), Some(speaker)) =
+            (self.pending_asr.take(), self.pending_speaker.take())
+        else {
+            return;
+        };
+        let asr_ms = self.pending_asr_latency_ms.take();
+        let speaker_id_ms = self.pending_speaker_latency_ms.take();
+        let speaker_match_ms = speaker_id_ms;
+        let audio = self.pending_audio.take();
+        let segment_latency_ms = self
+            .pending_segment_start
+            .take()
+            .map_or(0, |t| duration_ms(t.elapsed()));
 
-/// Convert a [`std::time::Duration`] to whole milliseconds, capping at `u64::MAX`.
-fn duration_ms_from(d: std::time::Duration) -> u64 {
-    u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
-}
+        if transcript.text.trim().is_empty() {
+            debug!(%self.session_id, "skipping empty transcript");
+            return;
+        }
 
-pub async fn agent_task(
-    mut agent_rx: mpsc::Receiver<SegmentResult>,
-    event_tx: broadcast::Sender<PipelineEvent>,
-    upstream: Arc<dyn UpstreamSender>,
-) {
-    while let Some(result) = agent_rx.recv().await {
-        let seg_start = result.seg_start;
-        let upstream_start = std::time::Instant::now();
-        match upstream.send(result).await {
-            Ok(Some(response)) => {
-                let latency_ms = duration_ms_from(upstream_start.elapsed());
-                let total_from_seg_ms = duration_ms_from(seg_start.elapsed());
-                debug!(latency_ms, total_from_seg_ms, "agent response timing");
-                info!(text = %response.text, "upstream returned response");
-                let _ = event_tx.send(PipelineEvent::AgentResponse {
-                    text: response.text,
-                    thinking: response.thinking,
-                    tool_calls: response.tool_calls,
-                    latency_ms: Some(latency_ms),
-                    tts_first_ms: None,
-                    total_ms: Some(total_from_seg_ms),
-                });
-            }
-            Ok(None) => {
-                debug!(
-                    duration_ms = duration_ms_from(upstream_start.elapsed()),
-                    "upstream agent (no response)"
-                );
-                info!("no agent response");
-            }
-            Err(e) => {
-                error!(error = %e, "upstream send failed");
+        let duration_ms = audio
+            .as_ref()
+            .map_or(0, |a| audio_duration_ms(a, self.settings.vad.sample_rate));
+        let word_count = transcript.text.split_whitespace().count();
+        if duration_ms < self.settings.session.min_turn_duration_ms
+            && word_count < self.settings.session.min_turn_words
+        {
+            info!(
+                %self.session_id,
+                duration_ms,
+                word_count,
+                text = %transcript.text,
+                "ignoring short/filler user turn"
+            );
+            self.vad.reset_session(self.session_id).await;
+            return;
+        }
+
+        let user_event = UserTranscriptEvent {
+            typ: "user_transcript",
+            inner: TranscriptEvent {
+                speaker_label: speaker.label.clone(),
+                text: transcript.text.clone(),
+                latency_ms: Some(segment_latency_ms),
+                asr_ms,
+                speaker_id_ms,
+                speaker_match_ms,
+            },
+        };
+        self.send_text(serde_json::to_string(&user_event).unwrap_or_default())
+            .await;
+
+        self.cancel_turn();
+        let turn_token = self.session_token.child_token();
+        self.turn_token = Some(turn_token.clone());
+
+        let seg_start_epoch_ms = chrono::Utc::now().timestamp_millis();
+        let seg_start = std::time::Instant::now();
+        let result = SegmentResult::new(
+            self.session_id,
+            transcript,
+            speaker.id,
+            speaker.label,
+            seg_start_epoch_ms,
+            seg_start,
+        );
+
+        self.send_text(json!({"type": "interrupt"}).to_string()).await;
+        self.bump_generation();
+        self.vad.reset_session(self.session_id).await;
+
+        let generation = self.generation;
+        self.agent
+            .send(AgentJob {
+                session_id: self.session_id,
+                generation,
+                result,
+                reply: self.events_tx.clone(),
+                cancel: turn_token,
+            })
+            .await;
+    }
+
+    async fn handle_agent_response(
+        &mut self,
+        generation: u64,
+        response: AgentResponse,
+        latency_ms: u64,
+        total_ms: u64,
+    ) {
+        if self.paused || generation != self.generation {
+            debug!(%self.session_id, generation, current = self.generation, "agent response dropped for stale turn");
+            return;
+        }
+
+        let event = AgentResponseEvent {
+            typ: "agent_response",
+            text: response.text.clone(),
+            thinking: response.thinking,
+            tool_calls: response.tool_calls,
+            latency_ms: Some(latency_ms),
+            total_ms: Some(total_ms),
+        };
+        self.send_text(serde_json::to_string(&event).unwrap_or_default())
+            .await;
+
+        self.vad.reset_session(self.session_id).await;
+
+        if !response.text.is_empty() {
+            if let Some(turn_token) = self.turn_token.clone() {
+                let generation = self.generation;
+                let _ = self
+                    .tts_out_tx
+                    .send(TtsOutput::Start {
+                        generation,
+                        sample_rate: 24_000,
+                    })
+                    .await;
+                self.tts
+                    .synthesize(TtsJob {
+                        session_id: self.session_id,
+                        generation,
+                        text: response.text,
+                        tts_out_tx: self.tts_out_tx.clone(),
+                        reply: self.events_tx.clone(),
+                        cancel: turn_token,
+                    })
+                    .await;
             }
         }
     }
-    info!("agent task ended");
+
+    async fn send_text(&self, text: impl Into<String>) {
+        let _ = self
+            .ws_out_tx
+            .send(Message::Text(Utf8Bytes::from(text.into())))
+            .await;
+    }
 }
 
-#[cfg(test)]
-mod tests {
-    use std::sync::Arc;
-    use std::time::Duration;
+fn audio_duration_ms(audio: &[i16], sample_rate: u32) -> u64 {
+    u64::try_from(audio.len())
+        .unwrap_or(u64::MAX)
+        .saturating_mul(1000)
+        / u64::from(sample_rate)
+}
 
-    use tokio::sync::{Mutex, mpsc};
-    use tokio::time::timeout;
-    use uuid::Uuid;
-
-    use crate::speaker::MockSpeakerMatcher;
-    use crate::speaker_id::mock::MockSpeakerIdClient;
-    use crate::vad::mock::MockVad;
-    use crate::whisper::mock::MockWhisperClient;
-
-    use super::*;
-
-    fn square_wave(freq_hz: u32, duration_ms: u32, sample_rate: u32) -> Vec<i16> {
-        let num_samples = (usize::try_from(duration_ms).unwrap_or(usize::MAX)
-            * usize::try_from(sample_rate).unwrap_or(usize::MAX))
-            / 1000;
-        let period = (usize::try_from(sample_rate).unwrap_or(usize::MAX)
-            / usize::try_from(freq_hz).unwrap_or(usize::MAX))
-        .max(1);
-        let half_period = (period / 2).max(1);
-        (0..num_samples)
-            .map(|i| {
-                if (i / half_period) % 2 == 0 {
-                    10000
-                } else {
-                    -10000
-                }
-            })
-            .collect()
-    }
-
-    fn silence(duration_ms: u32, sample_rate: u32) -> Vec<i16> {
-        let num_samples = (usize::try_from(duration_ms).unwrap_or(usize::MAX)
-            * usize::try_from(sample_rate).unwrap_or(usize::MAX))
-            / 1000;
-        vec![0i16; num_samples]
-    }
-
-    #[tokio::test]
-    async fn test_pipeline_sends_agent_response_via_event_channel() {
-        let sample_rate = 16000;
-        let mut audio = Vec::new();
-        audio.extend(silence(200, sample_rate));
-        audio.extend(square_wave(440, 1000, sample_rate));
-        audio.extend(silence(500, sample_rate));
-
-        let (audio_tx, audio_rx) = mpsc::channel::<AudioEvent>(AUDIO_CHANNEL_CAPACITY);
-        let (segment_tx, segment_rx) = mpsc::channel::<SegmentWithAudio>(SEGMENT_CHANNEL_CAPACITY);
-        let (event_tx, _) = broadcast::channel(64);
-        let (agent_tx, mut agent_rx) = mpsc::channel::<SegmentResult>(AGENT_CHANNEL_CAPACITY);
-
-        let whisper = Arc::new(MockWhisperClient::new("hello world"));
-        let speaker_id = Arc::new(MockSpeakerIdClient::new(vec![0.1, -0.2, 0.3]));
-        let speaker_matcher = Arc::new(MockSpeakerMatcher::new());
-        let vad = Arc::new(Mutex::new(MockVad::new(0.5, 200, 300, sample_rate)));
-
-        // Spawn vad task
-        let (_vad_reset_tx, vad_reset_rx) = mpsc::unbounded_channel();
-        tokio::spawn(vad_task(
-            audio_rx,
-            vad_reset_rx,
-            segment_tx,
-            vad.clone(),
-            sample_rate,
-            30,
-        ));
-
-        // Spawn segment processor
-        let session_id = Uuid::new_v4();
-        let event_tx_for_proc = event_tx.clone();
-        let (vad_reset_tx, _vad_reset_rx) = mpsc::unbounded_channel();
-        tokio::spawn(segment_processor(
-            segment_rx,
-            agent_tx,
-            SegmentContext {
-                event_tx: event_tx_for_proc,
-                vad_reset_tx,
-                whisper,
-                speaker_id,
-                speaker_matcher,
-                sample_rate,
-                session_id,
-                min_duration_ms: 0, // accumulate all utterances in test
-            },
-        ));
-
-        // Feed audio
-        audio_tx.send(AudioEvent::Chunk(audio)).await.unwrap();
-        audio_tx.send(AudioEvent::Close).await.unwrap();
-
-        // Wait for agent result
-        let result = timeout(Duration::from_secs(2), agent_rx.recv())
-            .await
-            .expect("timed out waiting for upstream result")
-            .expect("agent channel closed");
-
-        assert_eq!(result.transcript.text, "hello world");
-        assert!(!result.speaker_id.is_nil());
-    }
+fn duration_ms(d: std::time::Duration) -> u64 {
+    u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
 }

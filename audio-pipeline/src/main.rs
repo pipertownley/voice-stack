@@ -1,5 +1,10 @@
 use std::sync::Arc;
 
+use audio_pipeline::actors::agent::AgentActor;
+use audio_pipeline::actors::asr::AsrActor;
+use audio_pipeline::actors::speaker_id::SpeakerIdActor;
+use audio_pipeline::actors::tts::TtsActor;
+use audio_pipeline::actors::vad::VadActor;
 use audio_pipeline::ai_memory::AiMemoryClient;
 use audio_pipeline::config::Settings;
 use audio_pipeline::router;
@@ -62,14 +67,29 @@ async fn main() -> anyhow::Result<()> {
             ))
         };
 
-    let state = AppState::new(
-        settings.clone(),
-        http,
+    let vad = VadActor::start(settings.vad.clone(), settings.dev.clone())?;
+    let asr = AsrActor::start(whisper.clone());
+    let speaker_id_actor = SpeakerIdActor::start(
+        speaker_id.clone(),
+        speaker_matcher.clone(),
+        settings.embedding.min_duration_ms,
+    );
+    let agent = AgentActor::start(upstream.clone());
+    let tts = TtsActor::start(http.clone(), &settings.tts);
+
+    let state = AppState {
+        settings: settings.clone(),
+        http_client: http,
         whisper,
         speaker_id,
         speaker_matcher,
         upstream,
-    );
+        vad,
+        asr,
+        speaker_id_actor,
+        agent,
+        tts,
+    };
     let app = router::new(state);
 
     server::serve(app, &settings.server.host, settings.server.port).await?;

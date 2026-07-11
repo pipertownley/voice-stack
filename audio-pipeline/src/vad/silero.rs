@@ -7,10 +7,12 @@
 use std::cmp;
 use std::mem;
 use std::path::Path;
+use std::sync::Arc;
 
 use ndarray::{Array, Array1, Array2, ArrayD};
 use ort::session::Session;
 use ort::value::Value;
+use tokio::sync::Mutex;
 
 use super::{Vad, VadSegment};
 
@@ -22,7 +24,7 @@ const BATCH_SIZE: usize = 1;
 
 /// ONNX-based Silero voice activity detector.
 pub struct SileroVad {
-    session: Session,
+    session: Arc<Mutex<Session>>,
     sample_rate: Array1<i64>,
     /// LSTM hidden + cell state, shape [2, 1, 128].
     state: ArrayD<f32>,
@@ -63,9 +65,36 @@ impl SileroVad {
             anyhow::bail!("SileroVAD only supports 8 kHz or 16 kHz sample rates");
         }
 
-        let session = Session::builder()?
-            .commit_from_file(model_path)
-            .map_err(|e| anyhow::anyhow!("failed to load Silero VAD model: {e}"))?;
+        let session = Arc::new(Mutex::new(
+            Session::builder()?
+                .commit_from_file(model_path)
+                .map_err(|e| anyhow::anyhow!("failed to load Silero VAD model: {e}"))?,
+        ));
+        Self::from_session(
+            session,
+            threshold,
+            min_speech_duration_ms,
+            min_silence_duration_ms,
+            sample_rate,
+        )
+    }
+
+    /// Build a per-session Silero VAD that shares an already-loaded ONNX session.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the sample rate is unsupported or the internal state
+    /// arrays cannot be constructed.
+    pub fn from_session(
+        session: Arc<Mutex<Session>>,
+        threshold: f32,
+        min_speech_duration_ms: u64,
+        min_silence_duration_ms: u64,
+        sample_rate: u32,
+    ) -> anyhow::Result<Self> {
+        if sample_rate != 8000 && sample_rate != 16000 {
+            anyhow::bail!("SileroVAD only supports 8 kHz or 16 kHz sample rates");
+        }
 
         let context_size = if sample_rate == 16000 {
             CONTEXT_SIZE_16K
@@ -123,8 +152,8 @@ impl SileroVad {
         let state_value = Value::from_array(mem::take(&mut self.state))?;
         let sr_value = Value::from_array(self.sample_rate.clone())?;
 
-        let outputs = self
-            .session
+        let mut session = self.session.blocking_lock();
+        let outputs = session
             .run([
                 (&frame_value).into(),
                 (&state_value).into(),

@@ -1,5 +1,10 @@
 use std::sync::Arc;
 
+use crate::actors::agent::AgentActorHandle;
+use crate::actors::asr::AsrActorHandle;
+use crate::actors::speaker_id::SpeakerIdActorHandle;
+use crate::actors::tts::TtsActorHandle;
+use crate::actors::vad::VadActorHandle;
 use crate::config::Settings;
 use crate::speaker::SpeakerMatcher;
 use crate::speaker_id::SpeakerIdClient;
@@ -14,24 +19,9 @@ pub struct AppState {
     pub speaker_id: Arc<dyn SpeakerIdClient>,
     pub speaker_matcher: Arc<dyn SpeakerMatcher>,
     pub upstream: Arc<dyn UpstreamSender>,
-}
-
-impl AppState {
-    pub fn new(
-        settings: Settings,
-        http_client: reqwest::Client,
-        whisper: Arc<dyn WhisperClient>,
-        speaker_id: Arc<dyn SpeakerIdClient>,
-        speaker_matcher: Arc<dyn SpeakerMatcher>,
-        upstream: Arc<dyn UpstreamSender>,
-    ) -> Self {
-        Self {
-            settings,
-            http_client,
-            whisper,
-            speaker_id,
-            speaker_matcher,
-            upstream,
-        }
-    }
+    pub vad: VadActorHandle,
+    pub asr: AsrActorHandle,
+    pub speaker_id_actor: SpeakerIdActorHandle,
+    pub agent: AgentActorHandle,
+    pub tts: TtsActorHandle,
 }
