@@ -88,7 +88,7 @@ while [[ $# -gt 0 ]]; do
     --prompt)     ENGLISH_PROMPT="$2"; shift 2 ;;
     --ref-text)   REF_TXT="$2"; shift 2 ;;
     --output)     OUT_WAV="$2"; shift 2 ;;
-    --prompt)     ENGLISH_PROMPT="$2"; shift 2 ;;
+    --ref-wav)    REF_WAV="$2"; shift 2 ;;
     --upload)     UPLOAD=true; VOICE_NAME="$2"; shift 2 ;;
     --test-voice) TEST_VOICE=true; VOICE_NAME="$2"; shift 2 ;;
     --list)       LIST=true; shift ;;

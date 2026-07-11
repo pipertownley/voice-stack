@@ -26,11 +26,10 @@ LLM_MODEL = os.environ.get("LLM_MODEL", "llama3.2")
 AI_MEMORY_URL = os.environ.get("AI_MEMORY_URL", "http://ai-memory:3000")
 SESSION_TIMEOUT = int(os.environ.get("AGENT_SESSION_TIMEOUT_SECS", "60"))
 PIPELINE_URL = os.environ.get("PIPELINE_URL", "http://audio-pipeline:3002")
-AGENTS_CONFIG_PATH = os.environ.get("AGENTS_CONFIG_PATH", "/app/agents.yaml")
-PROMPT_FILE = os.environ.get("AGENT_PROMPT_FILE", "")
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://192.168.1.118:11434")
 EMBED_MODEL = os.environ.get("EMBED_MODEL", "nomic-embed-text")
 EMBED_CACHE_SIZE = int(os.environ.get("AGENT_EMBED_CACHE_SIZE", "1000"))
+AGENTS_CONFIG_PATH = os.environ.get("AGENTS_CONFIG_PATH", "agent/agents")
 
 # Service-wide defaults used when a profile does not override them.
 DEFAULT_VOICE: str | None = os.environ.get("VOICE")
@@ -79,16 +78,16 @@ class AgentProfile:
     allowed_mcps: list[str] = field(default_factory=list)
 
     @classmethod
-    def from_dict(cls, data: dict) -> "AgentProfile":
+    def from_dict(cls, id: str, prompt: str, data: dict) -> "AgentProfile":
         allowed_tools = data.get("allowed_tools")
         if allowed_tools is not None and not isinstance(allowed_tools, list):
-            raise ValueError(f"allowed_tools must be a list for profile {data.get('id')}")
+            raise ValueError(f"allowed_tools must be a list for profile {id}")
         allowed_skills = data.get("allowed_skills") or []
         if not isinstance(allowed_skills, list):
-            raise ValueError(f"allowed_skills must be a list for profile {data.get('id')}")
+            raise ValueError(f"allowed_skills must be a list for profile {id}")
         allowed_mcps = data.get("allowed_mcps") or []
         if not isinstance(allowed_mcps, list):
-            raise ValueError(f"allowed_mcps must be a list for profile {data.get('id')}")
+            raise ValueError(f"allowed_mcps must be a list for profile {id}")
 
         temperature = data.get("temperature")
         if temperature is not None:
@@ -101,11 +100,11 @@ class AgentProfile:
             thinking = bool(thinking)
 
         return cls(
-            id=str(data["id"]),
+            id=id,
             name=str(data["name"]),
             description=str(data["description"]),
-            prompt=str(data["prompt"]),
-            is_default=bool(data.get("is_default", False)),
+            prompt=prompt,
+            is_default=False,
             voice=data.get("voice") if data.get("voice") is not None else DEFAULT_VOICE,
             model=data.get("model") if data.get("model") is not None else LLM_MODEL,
             temperature=temperature if temperature is not None else DEFAULT_TEMPERATURE,
@@ -122,38 +121,82 @@ agent_profiles: dict[str, AgentProfile] = {}
 default_profile_id: str = ""
 
 
+def _load_prompt_file(path: Path, visited: set[Path] | None = None) -> str:
+    if visited is None:
+        visited = set()
+    abs_path = path.resolve()
+    if abs_path in visited:
+        raise ValueError(f"prompt include cycle detected: {abs_path}")
+    if not path.is_file():
+        raise FileNotFoundError(f"prompt file not found: {path}")
+
+    visited = visited | {abs_path}
+    lines_out: list[str] = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        stripped = line.strip()
+        if stripped.startswith("@") and stripped.endswith(".md"):
+            include_name = stripped[1:]
+            if "/" in include_name or "\\" in include_name or include_name.startswith("."):
+                lines_out.append(line)
+                continue
+            include_path = path.parent / include_name
+            lines_out.append(_load_prompt_file(include_path, visited))
+        else:
+            lines_out.append(line)
+    return "\n".join(lines_out)
+
+
 def load_agents_config(path: str) -> tuple[dict[str, AgentProfile], str]:
-    config_path = Path(path)
-    if not config_path.exists():
-        raise FileNotFoundError(f"agents config not found: {path}")
-    data = yaml.safe_load(config_path.read_text(encoding="utf-8"))
-    if not isinstance(data, dict):
-        raise ValueError("agents config must be a YAML mapping")
-    raw_profiles = data.get("profiles")
-    if not isinstance(raw_profiles, list):
-        raise ValueError("agents config must contain a 'profiles' list")
+    config_dir = Path(path)
+    if not config_dir.is_dir():
+        raise FileNotFoundError(f"agents config directory not found: {path}")
+
+    agents_yaml = config_dir / "agents.yaml"
+    if not agents_yaml.is_file():
+        raise FileNotFoundError(f"agents.yaml not found in {path}")
+    root = yaml.safe_load(agents_yaml.read_text(encoding="utf-8")) or {}
+    if not isinstance(root, dict):
+        raise ValueError("agents.yaml must be a YAML mapping")
+    default_profile = root.get("default_profile")
 
     profiles: dict[str, AgentProfile] = {}
-    default_ids: list[str] = []
-    for raw in raw_profiles:
-        if not isinstance(raw, dict):
-            raise ValueError("each profile must be a mapping")
-        for required in ("id", "name", "description", "prompt"):
-            if required not in raw:
-                raise ValueError(f"profile missing required field '{required}': {raw}")
-        profile = AgentProfile.from_dict(raw)
+    for entry in config_dir.iterdir():
+        if not entry.is_dir():
+            continue
+        profile_id = entry.name
+        agent_yaml = entry / "agent.yaml"
+        prompt_file = entry / "AGENT.md"
+        if not agent_yaml.is_file():
+            continue
+        if not prompt_file.is_file():
+            raise FileNotFoundError(f"prompt file missing for profile {profile_id}: {prompt_file}")
+
+        data = yaml.safe_load(agent_yaml.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError(f"agent.yaml for {profile_id} must be a YAML mapping")
+        for required in ("name", "description"):
+            if required not in data:
+                raise ValueError(f"agent.yaml for {profile_id} missing required field '{required}'")
+
+        prompt = _load_prompt_file(prompt_file)
+        profile = AgentProfile.from_dict(profile_id, prompt, data)
         if profile.id in profiles:
             raise ValueError(f"duplicate profile id: {profile.id}")
         profiles[profile.id] = profile
-        if profile.is_default:
-            default_ids.append(profile.id)
 
     if not profiles:
-        raise ValueError("no profiles defined")
+        raise ValueError("no agent profiles found")
 
-    default_id = default_ids[0] if default_ids else next(iter(profiles))
-    if len(default_ids) > 1:
-        logger.warning("multiple default profiles found; using %s", default_id)
+    if default_profile is None:
+        default_id = next(iter(profiles))
+        logger.warning("default_profile not set in agents.yaml; using %s", default_id)
+    elif default_profile not in profiles:
+        raise ValueError(f"default_profile '{default_profile}' not found")
+    else:
+        default_id = default_profile
+
+    for p in profiles.values():
+        p.is_default = p.id == default_id
 
     if any(p.allowed_skills for p in profiles.values()):
         logger.warning("allowed_skills configured but skills runtime is not implemented")
@@ -167,9 +210,6 @@ def load_agents_config(path: str) -> tuple[dict[str, AgentProfile], str]:
 async def lifespan(app: FastAPI):
     global _http, agent_profiles, default_profile_id
     _http = httpx.AsyncClient(timeout=httpx.Timeout(10.0))
-
-    if PROMPT_FILE:
-        logger.warning("AGENT_PROMPT_FILE is deprecated; migrate to agents.yaml")
 
     try:
         agent_profiles, default_profile_id = load_agents_config(AGENTS_CONFIG_PATH)

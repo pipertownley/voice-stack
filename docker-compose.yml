@@ -65,13 +65,13 @@ services:
       AI_MEMORY_URL: http://ai-memory:3000
       PIPELINE_URL: http://audio-pipeline:3002
       AGENT_SESSION_TIMEOUT_SECS: "1800"
-      AGENTS_CONFIG_PATH: /app/agents.yaml
+      AGENTS_CONFIG_PATH: /app/agents
       THINKING_ENABLED: "true"
       REASONING_EFFORT: high
       OLLAMA_URL: http://riptide.local:11434
       EMBED_MODEL: nomic-embed-text
     volumes:
-      - ./agent/agents.yaml:/app/agents.yaml:ro
+      - ./agent/agents:/app/agents:ro
     ports:
       - "3003:3003"
     depends_on:
