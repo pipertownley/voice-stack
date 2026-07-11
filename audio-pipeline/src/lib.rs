@@ -1,4 +1,5 @@
 pub mod actors;
+pub mod agent_profile;
 pub mod ai_memory;
 pub mod config;
 pub mod enrollment;

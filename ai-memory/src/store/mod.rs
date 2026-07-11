@@ -99,19 +99,31 @@ pub trait StorageBackend: Send + Sync {
         content: Value,
         category: &str,
         embedding: Option<&[f32]>,
+        agent_id: Option<String>,
     ) -> Result<()>;
-    async fn get_memory(&self, speaker_id: Uuid, key: &str) -> Result<Option<SpeakerMemory>>;
-    async fn list_memories(&self, speaker_id: Uuid) -> Result<Vec<SpeakerMemory>>;
+    async fn get_memory(
+        &self,
+        speaker_id: Uuid,
+        key: &str,
+        agent_id: Option<String>,
+    ) -> Result<Option<SpeakerMemory>>;
+    async fn list_memories(
+        &self,
+        speaker_id: Uuid,
+        agent_id: Option<String>,
+    ) -> Result<Vec<SpeakerMemory>>;
     async fn list_memories_by_category(
         &self,
         speaker_id: Uuid,
         category: &str,
+        agent_id: Option<String>,
     ) -> Result<Vec<SpeakerMemory>>;
     async fn search_memories(
         &self,
         speaker_id: Uuid,
         query_embedding: &[f32],
         limit: i64,
+        agent_id: Option<String>,
     ) -> Result<Vec<MemorySearchResult>>;
     // -- conversation turns with optional semantic embedding
     async fn save_conversation_turns(
@@ -383,8 +395,8 @@ impl PostgresStorage {
                 key TEXT NOT NULL,
                 content JSONB NOT NULL DEFAULT '{}'::jsonb,
                 category TEXT NOT NULL DEFAULT 'general',
-                created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-                UNIQUE (speaker_id, key)
+                agent_id TEXT,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT now()
             )
             ",
         )
@@ -394,6 +406,36 @@ impl PostgresStorage {
         sqlx::query(r"ALTER TABLE speaker_memories ADD COLUMN IF NOT EXISTS embedding vector(768)")
             .execute(&self.pool)
             .await?;
+
+        sqlx::query(r"ALTER TABLE speaker_memories ADD COLUMN IF NOT EXISTS agent_id TEXT")
+            .execute(&self.pool)
+            .await?;
+
+        // Drop the old uniqueness constraint from pre-agent deployments and replace
+        // with a scope-aware unique index (shared memories use NULL agent_id).
+        sqlx::query(
+            r"ALTER TABLE speaker_memories DROP CONSTRAINT IF EXISTS speaker_memories_speaker_id_key_key",
+        )
+        .execute(&self.pool)
+        .await?;
+        sqlx::query(
+            r"DROP INDEX IF EXISTS speaker_memories_speaker_id_key_key",
+        )
+        .execute(&self.pool)
+        .await?;
+        sqlx::query(
+            r"CREATE UNIQUE INDEX IF NOT EXISTS idx_speaker_memories_unique
+            ON speaker_memories (speaker_id, COALESCE(agent_id, ''), key)",
+        )
+        .execute(&self.pool)
+        .await?;
+
+        sqlx::query(
+            r"CREATE INDEX IF NOT EXISTS idx_speaker_memories_agent
+            ON speaker_memories (speaker_id, agent_id)",
+        )
+        .execute(&self.pool)
+        .await?;
 
         sqlx::query(
             r"CREATE INDEX IF NOT EXISTS idx_speaker_memories_embedding
@@ -591,38 +633,51 @@ impl StorageBackend for PostgresStorage {
         content: Value,
         category: &str,
         embedding: Option<&[f32]>,
+        agent_id: Option<String>,
     ) -> Result<()> {
         let emb = embedding.map(|e| Vector::from(e.to_vec()));
         sqlx::query(
-            "INSERT INTO speaker_memories (speaker_id, key, content, category, embedding) VALUES ($1, $2, $3, $4, $5)
-             ON CONFLICT (speaker_id, key) DO UPDATE SET content = EXCLUDED.content, category = EXCLUDED.category, embedding = COALESCE(EXCLUDED.embedding, speaker_memories.embedding)",
+            "INSERT INTO speaker_memories (speaker_id, key, content, category, embedding, agent_id) VALUES ($1, $2, $3, $4, $5, $6)
+             ON CONFLICT (speaker_id, COALESCE(agent_id, ''), key) DO UPDATE SET content = EXCLUDED.content, category = EXCLUDED.category, embedding = COALESCE(EXCLUDED.embedding, speaker_memories.embedding)",
         )
         .bind(speaker_id)
         .bind(key)
         .bind(&content)
         .bind(category)
         .bind(&emb)
+        .bind(&agent_id)
         .execute(&self.pool)
         .await?;
         Ok(())
     }
 
-    async fn get_memory(&self, speaker_id: Uuid, key: &str) -> Result<Option<SpeakerMemory>> {
+    async fn get_memory(
+        &self,
+        speaker_id: Uuid,
+        key: &str,
+        agent_id: Option<String>,
+    ) -> Result<Option<SpeakerMemory>> {
         let row = sqlx::query_as::<_, MemoryRow>(
-            "SELECT key, content, category FROM speaker_memories WHERE speaker_id = $1 AND key = $2",
+            "SELECT key, content, category FROM speaker_memories WHERE speaker_id = $1 AND key = $2 AND (agent_id = $3 OR agent_id IS NULL)",
         )
         .bind(speaker_id)
         .bind(key)
+        .bind(&agent_id)
         .fetch_optional(&self.pool)
         .await?;
         Ok(row.map(Into::into))
     }
 
-    async fn list_memories(&self, speaker_id: Uuid) -> Result<Vec<SpeakerMemory>> {
+    async fn list_memories(
+        &self,
+        speaker_id: Uuid,
+        agent_id: Option<String>,
+    ) -> Result<Vec<SpeakerMemory>> {
         let rows = sqlx::query_as::<_, MemoryRow>(
-            "SELECT key, content, category FROM speaker_memories WHERE speaker_id = $1 ORDER BY key",
+            "SELECT key, content, category FROM speaker_memories WHERE speaker_id = $1 AND (agent_id = $2 OR agent_id IS NULL) ORDER BY key",
         )
         .bind(speaker_id)
+        .bind(&agent_id)
         .fetch_all(&self.pool)
         .await?;
         Ok(rows.into_iter().map(Into::into).collect())
@@ -632,12 +687,14 @@ impl StorageBackend for PostgresStorage {
         &self,
         speaker_id: Uuid,
         category: &str,
+        agent_id: Option<String>,
     ) -> Result<Vec<SpeakerMemory>> {
         let rows = sqlx::query_as::<_, MemoryRow>(
-            "SELECT key, content, category FROM speaker_memories WHERE speaker_id = $1 AND category = $2 ORDER BY key",
+            "SELECT key, content, category FROM speaker_memories WHERE speaker_id = $1 AND category = $2 AND (agent_id = $3 OR agent_id IS NULL) ORDER BY key",
         )
         .bind(speaker_id)
         .bind(category)
+        .bind(&agent_id)
         .fetch_all(&self.pool)
         .await?;
         Ok(rows.into_iter().map(Into::into).collect())
@@ -648,6 +705,7 @@ impl StorageBackend for PostgresStorage {
         speaker_id: Uuid,
         query_embedding: &[f32],
         limit: i64,
+        agent_id: Option<String>,
     ) -> Result<Vec<MemorySearchResult>> {
         let emb = Vector::from(query_embedding.to_vec());
         let rows = sqlx::query_as::<_, MemorySearchRow>(
@@ -655,7 +713,7 @@ impl StorageBackend for PostgresStorage {
             SELECT key, content, category,
                    embedding <=> $2::vector AS distance
             FROM speaker_memories
-            WHERE speaker_id = $1 AND embedding IS NOT NULL
+            WHERE speaker_id = $1 AND embedding IS NOT NULL AND (agent_id = $4 OR agent_id IS NULL)
             ORDER BY distance
             LIMIT $3
             ",
@@ -663,6 +721,7 @@ impl StorageBackend for PostgresStorage {
         .bind(speaker_id)
         .bind(&emb)
         .bind(limit)
+        .bind(&agent_id)
         .fetch_all(&self.pool)
         .await?;
         Ok(rows.into_iter().map(Into::into).collect())

@@ -16,6 +16,9 @@ pub struct SegmentResult {
     /// Monotonic instant when segment processing started. Not serialized to the upstream agent.
     #[serde(skip, default = "std::time::Instant::now")]
     pub seg_start: std::time::Instant,
+    /// Optional agent profile id selected for this session via the `?agent_id=` query param.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_profile_id: Option<String>,
 }
 
 impl SegmentResult {
@@ -27,6 +30,7 @@ impl SegmentResult {
         speaker_label: Option<String>,
         seg_start_epoch_ms: i64,
         seg_start: std::time::Instant,
+        agent_profile_id: Option<String>,
     ) -> Self {
         Self {
             session_id,
@@ -35,6 +39,7 @@ impl SegmentResult {
             speaker_label,
             seg_start_epoch_ms,
             seg_start,
+            agent_profile_id,
         }
     }
 }

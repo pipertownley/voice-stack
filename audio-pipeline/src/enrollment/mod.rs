@@ -31,7 +31,7 @@ pub async fn enroll_agent(
 
     let tts_client = TtsClient::new(state.http_client.clone(), state.settings.tts.clone());
 
-    let pcm_24k = match tts_client.synthesize_to_buffer(&req.text).await {
+    let pcm_24k = match tts_client.synthesize_to_buffer(&req.text, None).await {
         Ok(pcm) => pcm,
         Err(e) => {
             error!(error = %e, "tts synthesis failed");

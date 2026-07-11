@@ -1,10 +1,22 @@
 use axum::Json;
 use axum::extract::{Path, Query, State};
+use axum::http::HeaderMap;
 use serde::Deserialize;
 use uuid::Uuid;
 
 use crate::error::AppResult;
 use crate::state::AppState;
+
+fn agent_id_from_headers(headers: &HeaderMap, scope: Option<&str>) -> Option<String> {
+    if scope == Some("shared") {
+        return None;
+    }
+    headers
+        .get("X-Agent-Id")
+        .and_then(|v| v.to_str().ok())
+        .filter(|v| !v.is_empty())
+        .map(String::from)
+}
 
 #[derive(Deserialize)]
 pub struct UpsertSpeakerRequest {
@@ -125,6 +137,8 @@ pub struct UpsertMemoryRequest {
     pub content: serde_json::Value,
     #[serde(default = "default_category")]
     pub category: String,
+    #[serde(default = "default_scope")]
+    pub scope: String,
     #[serde(default)]
     pub embedding: Option<Vec<f32>>,
 }
@@ -133,11 +147,17 @@ fn default_category() -> String {
     "general".into()
 }
 
+fn default_scope() -> String {
+    "private".into()
+}
+
 pub async fn upsert_memory(
     State(state): State<AppState>,
     Path(speaker_id): Path<Uuid>,
+    headers: HeaderMap,
     Json(req): Json<UpsertMemoryRequest>,
 ) -> AppResult<Json<()>> {
+    let agent_id = agent_id_from_headers(&headers, Some(&req.scope));
     state
         .storage
         .upsert_memory(
@@ -146,6 +166,7 @@ pub async fn upsert_memory(
             req.content,
             &req.category,
             req.embedding.as_deref(),
+            agent_id,
         )
         .await
         .map_err(crate::error::AppError::internal)?;
@@ -155,10 +176,12 @@ pub async fn upsert_memory(
 pub async fn get_memory(
     State(state): State<AppState>,
     Path((speaker_id, key)): Path<(Uuid, String)>,
+    headers: HeaderMap,
 ) -> AppResult<Json<crate::store::SpeakerMemory>> {
+    let agent_id = agent_id_from_headers(&headers, None);
     let memory = state
         .storage
-        .get_memory(speaker_id, &key)
+        .get_memory(speaker_id, &key, agent_id)
         .await
         .map_err(crate::error::AppError::internal)?
         .ok_or_else(|| crate::error::AppError::NotFound(format!("memory {key}")))?;
@@ -174,15 +197,17 @@ pub struct ListMemoriesQuery {
 pub async fn list_memories(
     State(state): State<AppState>,
     Path(speaker_id): Path<Uuid>,
+    headers: HeaderMap,
     Query(params): Query<ListMemoriesQuery>,
 ) -> AppResult<Json<Vec<crate::store::SpeakerMemory>>> {
+    let agent_id = agent_id_from_headers(&headers, None);
     let memories = if let Some(cat) = &params.category {
         state
             .storage
-            .list_memories_by_category(speaker_id, cat)
+            .list_memories_by_category(speaker_id, cat, agent_id)
             .await
     } else {
-        state.storage.list_memories(speaker_id).await
+        state.storage.list_memories(speaker_id, agent_id).await
     }
     .map_err(crate::error::AppError::internal)?;
     Ok(Json(memories))
@@ -202,11 +227,13 @@ fn default_search_limit() -> i64 {
 pub async fn search_memories(
     State(state): State<AppState>,
     Path(speaker_id): Path<Uuid>,
+    headers: HeaderMap,
     Json(req): Json<SearchMemoriesRequest>,
 ) -> AppResult<Json<Vec<crate::store::MemorySearchResult>>> {
+    let agent_id = agent_id_from_headers(&headers, None);
     let results = state
         .storage
-        .search_memories(speaker_id, &req.query_embedding, req.limit)
+        .search_memories(speaker_id, &req.query_embedding, req.limit, agent_id)
         .await
         .map_err(crate::error::AppError::internal)?;
     Ok(Json(results))

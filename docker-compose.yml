@@ -65,13 +65,13 @@ services:
       AI_MEMORY_URL: http://ai-memory:3000
       PIPELINE_URL: http://audio-pipeline:3002
       AGENT_SESSION_TIMEOUT_SECS: "1800"
-      AGENT_PROMPT_FILE: /app/prompt.txt
+      AGENTS_CONFIG_PATH: /app/agents.yaml
       THINKING_ENABLED: "true"
       REASONING_EFFORT: high
       OLLAMA_URL: http://riptide.local:11434
       EMBED_MODEL: nomic-embed-text
     volumes:
-      - ./agent/prompt.txt:/app/prompt.txt:ro
+      - ./agent/agents.yaml:/app/agents.yaml:ro
     ports:
       - "3003:3003"
     depends_on:
@@ -132,6 +132,7 @@ services:
       dockerfile: Dockerfile
     environment:
       PIPELINE_WS_URL: ws://localhost:3002/ws
+      AGENT_URL: http://localhost:3003
       BUILD_ID: "20260627-16"
     ports:
       - "8080:8080"

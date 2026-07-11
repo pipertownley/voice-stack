@@ -1,12 +1,15 @@
+use axum::extract::Query;
 use axum::extract::State;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::response::Response;
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
 use futures::{SinkExt, StreamExt};
 use serde::Deserialize;
 use tokio::sync::mpsc;
 use tracing::{debug, error, info, warn};
 use uuid::Uuid;
 
+use crate::agent_profile::{fetch_profile, AgentProfile};
 use crate::session::{SessionActor, SessionActorDeps, SessionEvent, bytes_to_samples};
 use crate::state::AppState;
 
@@ -19,8 +22,37 @@ enum ClientMessage {
     Resume,
 }
 
-pub async fn websocket_handler(ws: WebSocketUpgrade, State(state): State<AppState>) -> Response {
-    ws.on_upgrade(move |socket| handle_socket(socket, state))
+#[derive(Debug, Deserialize)]
+pub struct AgentQuery {
+    pub agent_id: Option<String>,
+}
+
+pub async fn websocket_handler(
+    ws: WebSocketUpgrade,
+    Query(query): Query<AgentQuery>,
+    State(state): State<AppState>,
+) -> Response {
+    let profile = match query.agent_id {
+        Some(ref id) => match fetch_profile(
+            &state.http_client,
+            &state.settings.upstream.url,
+            Some(id.as_str()),
+        )
+        .await
+        {
+            Ok(Some(profile)) => Some(profile),
+            Ok(None) => {
+                return StatusCode::BAD_REQUEST.into_response();
+            }
+            Err(e) => {
+                error!(agent_id = %id, error = %e, "failed to fetch agent profile");
+                return StatusCode::BAD_REQUEST.into_response();
+            }
+        },
+        None => None,
+    };
+
+    ws.on_upgrade(move |socket| handle_socket(socket, state, profile))
 }
 
 async fn run_writer_task(
@@ -96,9 +128,9 @@ async fn run_reader_loop(
     }
 }
 
-async fn handle_socket(socket: WebSocket, state: AppState) {
+async fn handle_socket(socket: WebSocket, state: AppState, agent_profile: Option<AgentProfile>) {
     let session_id = Uuid::new_v4();
-    info!(%session_id, "websocket connected");
+    info!(%session_id, agent_id = ?agent_profile.as_ref().map(|p| p.id.as_str()), "websocket connected");
 
     let (ws_sender, ws_receiver) = socket.split();
     let (ws_out_tx, ws_out_rx) = mpsc::channel(crate::session::AUDIO_OUT_CAPACITY);
@@ -115,6 +147,7 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
             speaker_id: state.speaker_id_actor.clone(),
             agent: state.agent.clone(),
             tts: state.tts.clone(),
+            agent_profile,
         },
     );
 

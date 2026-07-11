@@ -16,6 +16,8 @@ pub struct TtsJob {
     pub session_id: Uuid,
     pub generation: u64,
     pub text: String,
+    /// Optional per-job voice override from the selected agent profile.
+    pub voice: Option<String>,
     pub tts_out_tx: mpsc::Sender<TtsOutput>,
     pub reply: mpsc::Sender<SessionEvent>,
     pub cancel: CancellationToken,
@@ -177,7 +179,7 @@ async fn request_stream(
             debug!(%job.session_id, "tts cancelled before request");
             None
         }
-        res = client.synthesize(&job.text) => Some(res),
+        res = client.synthesize(&job.text, job.voice.as_deref()) => Some(res),
     } {
         Some(Ok(s)) => Some(s),
         Some(Err(e)) => {

@@ -26,6 +26,10 @@ impl UpstreamSender for HttpUpstreamSender {
             request = request.bearer_auth(key);
         }
 
+        if let Some(profile_id) = &result.agent_profile_id {
+            request = request.header("X-Agent-Profile", profile_id);
+        }
+
         let response = request.send().await?;
         let status = response.status();
         if !status.is_success() {

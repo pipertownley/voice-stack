@@ -29,10 +29,11 @@ impl TtsClient {
     pub async fn synthesize(
         &self,
         text: &str,
+        voice: Option<&str>,
     ) -> anyhow::Result<Pin<Box<dyn Stream<Item = anyhow::Result<Bytes>> + Send>>> {
         let mut request_body = json!({
             "input": text,
-            "voice": self.config.voice,
+            "voice": voice.unwrap_or(&self.config.voice),
             "stream": true,
             "response_format": "pcm",
         });
@@ -69,8 +70,8 @@ impl TtsClient {
     ///
     /// Returns an error if [`Self::synthesize`] fails or any streamed chunk
     /// returns an error.
-    pub async fn synthesize_to_buffer(&self, text: &str) -> anyhow::Result<Vec<u8>> {
-        let mut stream = self.synthesize(text).await?;
+    pub async fn synthesize_to_buffer(&self, text: &str, voice: Option<&str>) -> anyhow::Result<Vec<u8>> {
+        let mut stream = self.synthesize(text, voice).await?;
         let mut buffer = Vec::new();
         while let Some(chunk) = stream.next().await {
             buffer.extend_from_slice(&chunk?);

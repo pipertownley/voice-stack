@@ -14,6 +14,7 @@ use crate::actors::asr::{AsrActorHandle, AsrJob};
 use crate::actors::speaker_id::{SpeakerIdActorHandle, SpeakerIdJob};
 use crate::actors::tts::{TtsActorHandle, TtsJob};
 use crate::actors::vad::VadActorHandle;
+use crate::agent_profile::AgentProfile;
 use crate::config::Settings;
 use crate::speaker::SpeakerMatch;
 use crate::upstream::{AgentResponse, SegmentResult, ToolCall};
@@ -139,6 +140,7 @@ pub struct SessionActorDeps {
     pub speaker_id: SpeakerIdActorHandle,
     pub agent: AgentActorHandle,
     pub tts: TtsActorHandle,
+    pub agent_profile: Option<AgentProfile>,
 }
 
 pub struct SessionActor;
@@ -242,6 +244,7 @@ async fn run(
         speaker_id,
         agent,
         tts,
+        agent_profile,
     } = deps;
     if let Err(e) = vad
         .add_session(
@@ -261,6 +264,7 @@ async fn run(
     let mut state = SessionState {
         session_id,
         settings: settings.clone(),
+        agent_profile,
         vad,
         asr,
         speaker_id,
@@ -299,6 +303,7 @@ async fn run(
 struct SessionState {
     session_id: Uuid,
     settings: Settings,
+    agent_profile: Option<AgentProfile>,
     vad: VadActorHandle,
     asr: AsrActorHandle,
     speaker_id: SpeakerIdActorHandle,
@@ -516,7 +521,7 @@ impl SessionState {
             .map_or(0, |a| audio_duration_ms(a, self.settings.vad.sample_rate));
         let word_count = transcript.text.split_whitespace().count();
         if duration_ms < self.settings.session.min_turn_duration_ms
-            && word_count < self.settings.session.min_turn_words
+            || word_count < self.settings.session.min_turn_words
         {
             info!(
                 %self.session_id,
@@ -556,6 +561,7 @@ impl SessionState {
             speaker.label,
             seg_start_epoch_ms,
             seg_start,
+            self.agent_profile.as_ref().map(|p| p.id.clone()),
         );
 
         self.send_text(json!({"type": "interrupt"}).to_string()).await;
@@ -614,6 +620,7 @@ impl SessionState {
                         session_id: self.session_id,
                         generation,
                         text: response.text,
+                        voice: self.agent_profile.as_ref().and_then(|p| p.voice.clone()),
                         tts_out_tx: self.tts_out_tx.clone(),
                         reply: self.events_tx.clone(),
                         cancel: turn_token,

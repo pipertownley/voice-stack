@@ -20,6 +20,7 @@ body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-
 .btn:disabled { opacity: 0.4; cursor: not-allowed; }
 .status { font-size: 12px; color: #888; }
 .status.connected { color: #4caf50; }
+.agent-select { width: 100%; padding: 6px 8px; background: #222; color: #e0e0e0; border: 1px solid #444; border-radius: 4px; font-size: 13px; margin-top: 6px; }
 
 .main { flex: 1; display: grid; grid-template-columns: 1fr 340px; overflow: hidden; }
 .chat { overflow-y: auto; padding: 16px 20px; display: flex; flex-direction: column; gap: 12px; }
@@ -83,6 +84,14 @@ body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-
 
   <div class="panel" id="panel">
     <div class="panel-section">
+      <h3>Agent</h3>
+      <label>Profile</label>
+      <select id="agent-select" class="agent-select" onchange="onAgentChange()">
+        <option value="">Loading profiles...</option>
+      </select>
+    </div>
+
+    <div class="panel-section">
       <h3>Reasoning</h3>
       <div class="toggle" style="margin-bottom:12px">
         <input type="checkbox" id="think-toggle" checked onchange="onThinkToggle()">
@@ -139,6 +148,7 @@ let sessionActive = false;
 let showThinkingUI = true;
 let showTools = true;
 let micPaused = false;
+let currentProfileId = null;
 let ttsCtx = null;
 let ttsNextTime = null;
 let activeGen = 0;
@@ -161,7 +171,7 @@ const EFFORT_DEFAULT = 'high';
 async function loadConfig() {
   const r = await fetch('/config');
   Object.assign(CONFIG, await r.json());
-  await loadAgentConfig();
+  await Promise.all([loadAgentConfig(), loadProfiles()]);
 }
 
 async function loadAgentConfig() {
@@ -172,6 +182,37 @@ async function loadAgentConfig() {
     document.getElementById('effort-slider').value = EFFORT_MAP.indexOf(cfg.reasoning_effort);
     document.getElementById('effort-label').textContent = cfg.reasoning_effort;
   } catch (_) {}
+}
+
+async function loadProfiles() {
+  const select = document.getElementById('agent-select');
+  try {
+    const r = await fetch(CONFIG.agent_url + '/profiles');
+    if (!r.ok) throw new Error('profiles fetch failed: ' + r.status);
+    const profiles = await r.json();
+    select.innerHTML = '';
+    if (!profiles.length) {
+      select.innerHTML = '<option value="">No profiles</option>';
+      currentProfileId = null;
+      return;
+    }
+    profiles.forEach(p => {
+      const opt = document.createElement('option');
+      opt.value = p.id;
+      opt.textContent = p.name || p.id;
+      if (p.is_default) opt.selected = true;
+      select.appendChild(opt);
+    });
+    currentProfileId = select.value || null;
+  } catch (e) {
+    console.error('failed to load agent profiles:', e);
+    select.innerHTML = '<option value="">Default agent</option>';
+    currentProfileId = null;
+  }
+}
+
+function onAgentChange() {
+  currentProfileId = document.getElementById('agent-select').value || null;
 }
 
 async function onThinkToggle() {
@@ -341,7 +382,10 @@ async function startSession() {
     }
     updateVuMeter();
 
-    ws = new WebSocket(CONFIG.ws_url);
+    const wsUrl = currentProfileId
+      ? CONFIG.ws_url + (CONFIG.ws_url.includes('?') ? '&' : '?') + 'agent_id=' + encodeURIComponent(currentProfileId)
+      : CONFIG.ws_url;
+    ws = new WebSocket(wsUrl);
     ws.binaryType = 'arraybuffer';
 
     ws.onopen = () => {

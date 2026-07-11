@@ -4,12 +4,15 @@ import logging
 import os
 from collections import OrderedDict, defaultdict
 from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
 import httpx
-from fastapi import FastAPI
+import yaml
+from fastapi import FastAPI, Header, Request
 from fastapi.middleware.cors import CORSMiddleware
 from openai import AsyncOpenAI
 from pydantic import BaseModel
@@ -23,20 +26,33 @@ LLM_MODEL = os.environ.get("LLM_MODEL", "llama3.2")
 AI_MEMORY_URL = os.environ.get("AI_MEMORY_URL", "http://ai-memory:3000")
 SESSION_TIMEOUT = int(os.environ.get("AGENT_SESSION_TIMEOUT_SECS", "60"))
 PIPELINE_URL = os.environ.get("PIPELINE_URL", "http://audio-pipeline:3002")
+AGENTS_CONFIG_PATH = os.environ.get("AGENTS_CONFIG_PATH", "/app/agents.yaml")
 PROMPT_FILE = os.environ.get("AGENT_PROMPT_FILE", "")
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://192.168.1.118:11434")
 EMBED_MODEL = os.environ.get("EMBED_MODEL", "nomic-embed-text")
 EMBED_CACHE_SIZE = int(os.environ.get("AGENT_EMBED_CACHE_SIZE", "1000"))
 
-SYSTEM_PROMPT = ""
-if PROMPT_FILE:
-    with open(PROMPT_FILE) as f:
-        SYSTEM_PROMPT = f.read()
-
-client = AsyncOpenAI(base_url=LLM_URL, api_key=LLM_API_KEY) if LLM_URL and LLM_API_KEY != "none" else None
+# Service-wide defaults used when a profile does not override them.
+DEFAULT_VOICE: str | None = os.environ.get("VOICE")
+_default_temperature_raw: str | None = os.environ.get("TEMPERATURE")
+DEFAULT_TEMPERATURE: float | None = None
+if _default_temperature_raw is not None:
+    try:
+        DEFAULT_TEMPERATURE = float(_default_temperature_raw)
+    except ValueError:
+        DEFAULT_TEMPERATURE = None
+_default_max_tokens_raw: str | None = os.environ.get("MAX_TOKENS")
+DEFAULT_MAX_TOKENS: int | None = None
+if _default_max_tokens_raw is not None:
+    try:
+        DEFAULT_MAX_TOKENS = int(_default_max_tokens_raw)
+    except ValueError:
+        DEFAULT_MAX_TOKENS = None
 
 thinking_enabled = os.environ.get("THINKING_ENABLED", "true").lower() == "true"
 reasoning_effort = os.environ.get("REASONING_EFFORT", "high")
+
+client = AsyncOpenAI(base_url=LLM_URL, api_key=LLM_API_KEY) if LLM_URL and LLM_API_KEY != "none" else None
 
 conversations: dict[str, list[dict]] = defaultdict(list)
 session_timers: dict[str, asyncio.Task] = {}
@@ -45,10 +61,123 @@ _http: httpx.AsyncClient | None = None
 _embed_cache: OrderedDict[str, list[float]] = OrderedDict()
 
 
+@dataclass
+class AgentProfile:
+    id: str
+    name: str
+    description: str
+    prompt: str
+    is_default: bool = False
+    voice: str | None = None
+    model: str | None = None
+    temperature: float | None = None
+    max_tokens: int | None = None
+    thinking: bool | None = None
+    reasoning_effort: str | None = None
+    allowed_tools: list[str] | None = None
+    allowed_skills: list[str] = field(default_factory=list)
+    allowed_mcps: list[str] = field(default_factory=list)
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "AgentProfile":
+        allowed_tools = data.get("allowed_tools")
+        if allowed_tools is not None and not isinstance(allowed_tools, list):
+            raise ValueError(f"allowed_tools must be a list for profile {data.get('id')}")
+        allowed_skills = data.get("allowed_skills") or []
+        if not isinstance(allowed_skills, list):
+            raise ValueError(f"allowed_skills must be a list for profile {data.get('id')}")
+        allowed_mcps = data.get("allowed_mcps") or []
+        if not isinstance(allowed_mcps, list):
+            raise ValueError(f"allowed_mcps must be a list for profile {data.get('id')}")
+
+        temperature = data.get("temperature")
+        if temperature is not None:
+            temperature = float(temperature)
+        max_tokens = data.get("max_tokens")
+        if max_tokens is not None:
+            max_tokens = int(max_tokens)
+        thinking = data.get("thinking")
+        if thinking is not None:
+            thinking = bool(thinking)
+
+        return cls(
+            id=str(data["id"]),
+            name=str(data["name"]),
+            description=str(data["description"]),
+            prompt=str(data["prompt"]),
+            is_default=bool(data.get("is_default", False)),
+            voice=data.get("voice") if data.get("voice") is not None else DEFAULT_VOICE,
+            model=data.get("model") if data.get("model") is not None else LLM_MODEL,
+            temperature=temperature if temperature is not None else DEFAULT_TEMPERATURE,
+            max_tokens=max_tokens if max_tokens is not None else DEFAULT_MAX_TOKENS,
+            thinking=thinking if thinking is not None else thinking_enabled,
+            reasoning_effort=data.get("reasoning_effort") or reasoning_effort,
+            allowed_tools=allowed_tools,
+            allowed_skills=allowed_skills,
+            allowed_mcps=allowed_mcps,
+        )
+
+
+agent_profiles: dict[str, AgentProfile] = {}
+default_profile_id: str = ""
+
+
+def load_agents_config(path: str) -> tuple[dict[str, AgentProfile], str]:
+    config_path = Path(path)
+    if not config_path.exists():
+        raise FileNotFoundError(f"agents config not found: {path}")
+    data = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError("agents config must be a YAML mapping")
+    raw_profiles = data.get("profiles")
+    if not isinstance(raw_profiles, list):
+        raise ValueError("agents config must contain a 'profiles' list")
+
+    profiles: dict[str, AgentProfile] = {}
+    default_ids: list[str] = []
+    for raw in raw_profiles:
+        if not isinstance(raw, dict):
+            raise ValueError("each profile must be a mapping")
+        for required in ("id", "name", "description", "prompt"):
+            if required not in raw:
+                raise ValueError(f"profile missing required field '{required}': {raw}")
+        profile = AgentProfile.from_dict(raw)
+        if profile.id in profiles:
+            raise ValueError(f"duplicate profile id: {profile.id}")
+        profiles[profile.id] = profile
+        if profile.is_default:
+            default_ids.append(profile.id)
+
+    if not profiles:
+        raise ValueError("no profiles defined")
+
+    default_id = default_ids[0] if default_ids else next(iter(profiles))
+    if len(default_ids) > 1:
+        logger.warning("multiple default profiles found; using %s", default_id)
+
+    if any(p.allowed_skills for p in profiles.values()):
+        logger.warning("allowed_skills configured but skills runtime is not implemented")
+    if any(p.allowed_mcps for p in profiles.values()):
+        logger.warning("allowed_mcps configured but MCP runtime is not implemented")
+
+    return profiles, default_id
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global _http
+    global _http, agent_profiles, default_profile_id
     _http = httpx.AsyncClient(timeout=httpx.Timeout(10.0))
+
+    if PROMPT_FILE:
+        logger.warning("AGENT_PROMPT_FILE is deprecated; migrate to agents.yaml")
+
+    try:
+        agent_profiles, default_profile_id = load_agents_config(AGENTS_CONFIG_PATH)
+        logger.info("loaded %d agent profiles; default=%s", len(agent_profiles), default_profile_id)
+    except Exception as e:
+        logger.error("failed to load agents config: %s", e)
+        raise
+
     logger.info("agent http client started")
     yield
     if _http is not None:
@@ -71,6 +200,19 @@ def get_http() -> httpx.AsyncClient:
     if _http is None:
         raise RuntimeError("http client not initialized")
     return _http
+
+
+def get_profile(profile_id: str | None = None) -> AgentProfile:
+    if profile_id and profile_id in agent_profiles:
+        return agent_profiles[profile_id]
+    return agent_profiles[default_profile_id]
+
+
+def get_profile_tools(profile: AgentProfile) -> list[dict]:
+    if profile.allowed_tools is None:
+        return TOOLS
+    allowed = set(profile.allowed_tools)
+    return [t for t in TOOLS if t["function"]["name"] in allowed]
 
 
 async def embed_text(text: str) -> list[float]:
@@ -98,17 +240,27 @@ async def embed_conversation_turns(turns: list[dict]) -> None:
         turns[i]["embedding"] = emb
 
 
-async def remember_fact(key: str, content: Any, category: str = "general", speaker_id: str | None = None) -> str:
+async def remember_fact(
+    key: str,
+    content: Any,
+    category: str = "general",
+    scope: str = "private",
+    speaker_id: str | None = None,
+    agent_id: str | None = None,
+) -> str:
     if not speaker_id:
         return "no speaker to associate fact with"
     text = content if isinstance(content, str) else json.dumps(content)
     embedding = await embed_text(f"{key}: {text}")
     http = get_http()
+    headers: dict[str, str] = {}
+    if scope != "shared" and agent_id:
+        headers["X-Agent-Id"] = agent_id
     try:
         r = await http.post(
             f"{AI_MEMORY_URL}/speakers/{quote(speaker_id, safe='')}/memories",
-            json={"key": key, "content": content, "category": category, "embedding": embedding},
-            headers={"X-Agent-Id": "agent"},
+            json={"key": key, "content": content, "category": category, "scope": scope, "embedding": embedding},
+            headers=headers,
         )
         r.raise_for_status()
         return f"remembered: {key}"
@@ -117,16 +269,19 @@ async def remember_fact(key: str, content: Any, category: str = "general", speak
         return f"failed to remember: {e}"
 
 
-async def recall_fact(query: str, speaker_id: str | None = None) -> str:
+async def recall_fact(query: str, speaker_id: str | None = None, agent_id: str | None = None) -> str:
     if not speaker_id:
         return "no speaker to recall facts for"
     embedding = await embed_text(query)
     http = get_http()
+    headers: dict[str, str] = {}
+    if agent_id:
+        headers["X-Agent-Id"] = agent_id
     try:
         r = await http.post(
             f"{AI_MEMORY_URL}/speakers/{quote(speaker_id, safe='')}/memories/search",
             json={"query_embedding": embedding, "limit": 5},
-            headers={"X-Agent-Id": "agent"},
+            headers=headers,
         )
         r.raise_for_status()
         items = r.json()
@@ -145,14 +300,17 @@ async def recall_fact(query: str, speaker_id: str | None = None) -> str:
         return f"failed to recall: {e}"
 
 
-async def recall_all_facts(speaker_id: str | None = None) -> str:
+async def recall_all_facts(speaker_id: str | None = None, agent_id: str | None = None) -> str:
     if not speaker_id:
         return "no speaker"
     http = get_http()
+    headers: dict[str, str] = {}
+    if agent_id:
+        headers["X-Agent-Id"] = agent_id
     try:
         r = await http.get(
             f"{AI_MEMORY_URL}/speakers/{speaker_id}/memories",
-            headers={"X-Agent-Id": "agent"},
+            headers=headers,
         )
         r.raise_for_status()
         items = r.json()
@@ -212,7 +370,7 @@ async def set_speaker_name(name: str, speaker_id: str | None = None) -> str:
         return f"failed to set name: {e}"
 
 
-async def save_conversation_turns(turns: list[dict]):
+async def save_conversation_turns(turns: list[dict], agent_id: str | None = None):
     if not turns:
         return
     await embed_conversation_turns(turns)
@@ -243,10 +401,13 @@ async def save_conversation_turns(turns: list[dict]):
                 ],
                 "embeddings": embeddings,
             }
+            headers: dict[str, str] = {}
+            if agent_id:
+                headers["X-Agent-Id"] = agent_id
             r = await http.post(
                 f"{AI_MEMORY_URL}/speakers/{quote(sid, safe='')}/turns",
                 json=payload,
-                headers={"X-Agent-Id": "agent"},
+                headers=headers,
             )
             r.raise_for_status()
             logger.info("saved conversation for speaker %s (%d turns)", sid, len(speaker_turns))
@@ -281,7 +442,8 @@ async def summarize_and_close(session_id: str):
     if not turns or len(turns) < 2:
         return
 
-    await save_conversation_turns(turns)
+    default_profile = get_profile()
+    await save_conversation_turns(turns, agent_id=default_profile.id)
 
     speakers_in_session: dict[str, str] = {}
     for turn in turns:
@@ -312,7 +474,7 @@ async def summarize_and_close(session_id: str):
                 })
 
         try:
-            await run_llm(msgs, speaker_id=sid)
+            await run_llm(msgs, speaker_id=sid, profile=default_profile)
             logger.info("session %s summarized for speaker %s", session_id, label)
         except Exception as e:
             logger.error("session %s summarization failed for speaker %s: %s", session_id, label, e)
@@ -343,6 +505,7 @@ FACT_TOOL = {
                 "key": {"type": "string", "description": "memory key in lowercase_snake_case, e.g. user_name, favorite_food"},
                 "content": {"description": "memory content — string like 'Piper' or object like {'tone':'casual','verbosity':'short'}"},
                 "category": {"type": "string", "description": "category: identity, preference, context, general"},
+                "scope": {"type": "string", "description": "scope: private (default, only this agent) or shared (all agents)", "enum": ["private", "shared"]},
             },
             "required": ["key", "content"],
         },
@@ -409,11 +572,18 @@ SET_NAME_TOOL = {
 TOOLS = [FACT_TOOL, RECALL_TOOL, RECALL_ALL_TOOL, RECALL_CONVERSATION_TOOL, SET_NAME_TOOL]
 
 
-def make_tool_map(speaker_id: str | None) -> dict:
+def make_tool_map(speaker_id: str | None, profile: AgentProfile) -> dict:
     return {
-        "remember_fact": lambda args: remember_fact(args.get("key",""), args.get("content",""), args.get("category","general"), speaker_id),
-        "recall_fact": lambda args: recall_fact(args.get("query", ""), speaker_id),
-        "recall_all_facts": lambda args: recall_all_facts(speaker_id),
+        "remember_fact": lambda args: remember_fact(
+            args.get("key", ""),
+            args.get("content", ""),
+            args.get("category", "general"),
+            args.get("scope", "private"),
+            speaker_id,
+            profile.id,
+        ),
+        "recall_fact": lambda args: recall_fact(args.get("query", ""), speaker_id, profile.id),
+        "recall_all_facts": lambda args: recall_all_facts(speaker_id, profile.id),
         "recall_conversation": lambda args: recall_conversation(args.get("query", ""), speaker_id),
         "set_speaker_name": lambda args: set_speaker_name(args.get("name", ""), speaker_id),
     }
@@ -436,10 +606,10 @@ class AgentResponse(BaseModel):
     tool_calls: list[dict] | None = None
 
 
-def build_prompt(payload: SegmentPayload, previous: str = "") -> list[dict]:
+def build_prompt(payload: SegmentPayload, profile: AgentProfile, previous: str = "") -> list[dict]:
     history = conversations.get(payload.session_id, [])
 
-    system_content = SYSTEM_PROMPT
+    system_content = profile.prompt
     if previous:
         system_content += f"\n\n## Previous conversation\n{previous}"
 
@@ -463,21 +633,31 @@ def build_prompt(payload: SegmentPayload, previous: str = "") -> list[dict]:
     return messages
 
 
-async def run_llm(messages: list[dict], speaker_id: str | None = None) -> tuple[str, str | None, list[dict] | None]:
+async def run_llm(
+    messages: list[dict],
+    speaker_id: str | None = None,
+    profile: AgentProfile | None = None,
+) -> tuple[str, str | None, list[dict] | None]:
     if not client:
         return ("no LLM configured", None, None)
 
-    tool_map = make_tool_map(speaker_id)
+    profile = profile or get_profile()
+    tool_map = make_tool_map(speaker_id, profile)
     tool_calls_log: list[dict] = []
+    tools = get_profile_tools(profile)
 
     kwargs: dict[str, Any] = dict(
-        model=LLM_MODEL,
+        model=profile.model,
         messages=messages,
-        tools=TOOLS,
-        tool_choice="auto",
+        tools=tools,
+        tool_choice="auto" if tools else "none",
     )
-    if thinking_enabled:
-        kwargs["reasoning_effort"] = reasoning_effort
+    if profile.temperature is not None:
+        kwargs["temperature"] = profile.temperature
+    if profile.max_tokens is not None:
+        kwargs["max_tokens"] = profile.max_tokens
+    if profile.thinking:
+        kwargs["reasoning_effort"] = profile.reasoning_effort
         kwargs["extra_body"] = {"thinking": {"type": "enabled"}}
     else:
         kwargs["extra_body"] = {"thinking": {"type": "disabled"}}
@@ -507,7 +687,7 @@ async def run_llm(messages: list[dict], speaker_id: str | None = None) -> tuple[
 
         messages.append(msg)
 
-        thinking = (getattr(msg, "reasoning_content", None) or None) if thinking_enabled else None
+        thinking = (getattr(msg, "reasoning_content", None) or None) if profile.thinking else None
         text = msg.content or ""
         return (text.strip(), thinking, tool_calls_log if tool_calls_log else None)
     except Exception as e:
@@ -515,9 +695,70 @@ async def run_llm(messages: list[dict], speaker_id: str | None = None) -> tuple[
         return ("Sorry, trouble processing.", None, None)
 
 
+class ProfileSummary(BaseModel):
+    id: str
+    name: str
+    description: str
+    is_default: bool
+    voice: str | None
+    allowed_tools: list[str] | None
+    allowed_skills: list[str]
+    allowed_mcps: list[str]
+
+
+class ProfileDetail(ProfileSummary):
+    prompt: str
+    model: str | None
+    temperature: float | None
+    max_tokens: int | None
+    thinking: bool | None
+    reasoning_effort: str | None
+
+
 class ConfigUpdate(BaseModel):
     thinking_enabled: bool | None = None
     reasoning_effort: str | None = None
+
+
+@app.get("/profiles", response_model=list[ProfileSummary])
+async def list_profiles():
+    return [
+        ProfileSummary(
+            id=p.id,
+            name=p.name,
+            description=p.description,
+            is_default=p.is_default,
+            voice=p.voice,
+            allowed_tools=p.allowed_tools,
+            allowed_skills=p.allowed_skills,
+            allowed_mcps=p.allowed_mcps,
+        )
+        for p in agent_profiles.values()
+    ]
+
+
+@app.get("/profiles/{profile_id}", response_model=ProfileDetail)
+async def get_profile_detail(profile_id: str):
+    if profile_id not in agent_profiles:
+        from fastapi import HTTPException
+        raise HTTPException(status_code=404, detail="profile not found")
+    p = agent_profiles[profile_id]
+    return ProfileDetail(
+        id=p.id,
+        name=p.name,
+        description=p.description,
+        is_default=p.is_default,
+        voice=p.voice,
+        allowed_tools=p.allowed_tools,
+        allowed_skills=p.allowed_skills,
+        allowed_mcps=p.allowed_mcps,
+        prompt=p.prompt,
+        model=p.model,
+        temperature=p.temperature,
+        max_tokens=p.max_tokens,
+        thinking=p.thinking,
+        reasoning_effort=p.reasoning_effort,
+    )
 
 
 @app.get("/config")
@@ -550,10 +791,17 @@ async def close_session(payload: SegmentPayload):
 
 
 @app.post("/", response_model=AgentResponse)
-async def receive_segment(payload: SegmentPayload):
-    logger.info("segment from %s: %s",
-                payload.speaker_label or payload.speaker_id,
-                payload.transcript.get("text", ""))
+async def receive_segment(
+    payload: SegmentPayload,
+    x_agent_profile: str | None = Header(default=None, alias="X-Agent-Profile"),
+):
+    profile = get_profile(x_agent_profile)
+    logger.info(
+        "segment from %s (profile=%s): %s",
+        payload.speaker_label or payload.speaker_id,
+        profile.id,
+        payload.transcript.get("text", ""),
+    )
 
     schedule_idle_cleanup(payload.session_id)
 
@@ -570,8 +818,8 @@ async def receive_segment(payload: SegmentPayload):
         thinking = None
         tool_calls = None
     else:
-        messages = build_prompt(payload, previous)
-        response_text, thinking, tool_calls = await run_llm(messages, speaker_id=speaker_id)
+        messages = build_prompt(payload, profile, previous)
+        response_text, thinking, tool_calls = await run_llm(messages, speaker_id=speaker_id, profile=profile)
 
     conversations[payload.session_id].append({
         "role": "user",
