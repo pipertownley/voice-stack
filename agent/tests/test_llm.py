@@ -26,6 +26,8 @@ def make_message(**kwargs) -> MagicMock:
     msg = MagicMock()
     msg.content = kwargs.get("content", "")
     msg.reasoning_content = kwargs.get("reasoning_content")
+    msg.reasoning = kwargs.get("reasoning")
+    msg.thinking = kwargs.get("thinking")
     msg.tool_calls = kwargs.get("tool_calls")
     return msg
 
@@ -34,6 +36,26 @@ def make_response(message: MagicMock) -> MagicMock:
     resp = MagicMock()
     resp.choices = [MagicMock(message=message)]
     return resp
+
+
+def thinking_profile(sample_profile: AgentProfile) -> AgentProfile:
+    profile = AgentProfile(
+        id=sample_profile.id,
+        name=sample_profile.name,
+        description=sample_profile.description,
+        prompt=sample_profile.prompt,
+        is_default=sample_profile.is_default,
+        voice=sample_profile.voice,
+        model=sample_profile.model,
+        temperature=sample_profile.temperature,
+        max_tokens=sample_profile.max_tokens,
+        thinking=True,
+        reasoning_effort="high",
+        allowed_tools=sample_profile.allowed_tools,
+        allowed_skills=sample_profile.allowed_skills,
+        allowed_mcps=sample_profile.allowed_mcps,
+    )
+    return profile
 
 
 def test_build_prompt_system_only(payload: SegmentPayload, sample_profile: AgentProfile):
@@ -126,15 +148,51 @@ async def test_run_llm_executes_tool_call(
     memory_service.remember_fact.assert_awaited_once()
 
 
-class ReasoningError(Exception):
-    status_code = 400
+@pytest.mark.asyncio
+async def test_run_llm_logs_error_and_returns_fallback(
+    mock_profile_repo: MagicMock,
+    tool_service: ToolService,
+    sample_profile: AgentProfile,
+    mock_client: MagicMock,
+    caplog,
+):
+    llm_service = LLMService(
+        client=mock_client,
+        profile_repo=mock_profile_repo,
+        tool_service=tool_service,
+    )
 
-    def __str__(self) -> str:
-        return 'think value "high" is not supported for this model'
+    class FakeError(Exception):
+        def __init__(self, message, status_code, code, param, body):
+            super().__init__(message)
+            self.status_code = status_code
+            self.code = code
+            self.param = param
+            self.body = body
+
+    err = FakeError(
+        "provider rejected reasoning",
+        status_code=400,
+        code="invalid_request_error",
+        param="reasoning_effort",
+        body={"error": {"message": "think value high not supported"}},
+    )
+    mock_client.chat.completions.create = AsyncMock(side_effect=err)
+
+    with caplog.at_level("ERROR"):
+        text, thinking, tool_calls = await llm_service.run_llm(
+            [{"role": "user", "content": "hi"}], profile=sample_profile
+        )
+
+    assert text == "Sorry, trouble processing."
+    assert "LLM failed" in caplog.text
+    assert "provider rejected reasoning" in caplog.text
+    assert thinking is None
+    assert tool_calls is None
 
 
 @pytest.mark.asyncio
-async def test_run_llm_retries_without_reasoning_on_model_error(
+async def test_run_llm_openai_thinking_enabled_sends_reasoning_effort_and_extra_body(
     mock_profile_repo: MagicMock,
     tool_service: ToolService,
     sample_profile: AgentProfile,
@@ -144,17 +202,97 @@ async def test_run_llm_retries_without_reasoning_on_model_error(
         client=mock_client,
         profile_repo=mock_profile_repo,
         tool_service=tool_service,
+        provider="openai",
     )
-    msg = make_message(content="ok")
-    mock_client.chat.completions.create = AsyncMock(
-        side_effect=[ReasoningError(), make_response(msg)]
+    profile = thinking_profile(sample_profile)
+    msg = make_message(content="ok", reasoning_content="step-by-step")
+    mock_client.chat.completions.create = AsyncMock(return_value=make_response(msg))
+
+    text, thinking, _ = await llm_service.run_llm(
+        [{"role": "user", "content": "hi"}], profile=profile
     )
 
-    text, thinking, tool_calls = await llm_service.run_llm(
+    call_kwargs = mock_client.chat.completions.create.await_args.kwargs
+    assert call_kwargs["reasoning_effort"] == "high"
+    assert call_kwargs["extra_body"] == {"thinking": {"type": "enabled"}}
+    assert text == "ok"
+    assert thinking == "step-by-step"
+
+
+@pytest.mark.asyncio
+async def test_run_llm_ollama_thinking_enabled_sends_no_reasoning_params(
+    mock_profile_repo: MagicMock,
+    tool_service: ToolService,
+    sample_profile: AgentProfile,
+    mock_client: MagicMock,
+):
+    llm_service = LLMService(
+        client=mock_client,
+        profile_repo=mock_profile_repo,
+        tool_service=tool_service,
+        provider="ollama",
+    )
+    profile = thinking_profile(sample_profile)
+    msg = make_message(content="ok", reasoning="ollama reasoning")
+    mock_client.chat.completions.create = AsyncMock(return_value=make_response(msg))
+
+    text, thinking, _ = await llm_service.run_llm(
+        [{"role": "user", "content": "hi"}], profile=profile
+    )
+
+    call_kwargs = mock_client.chat.completions.create.await_args.kwargs
+    assert "reasoning_effort" not in call_kwargs
+    assert "extra_body" not in call_kwargs
+    assert text == "ok"
+    assert thinking == "ollama reasoning"
+
+
+@pytest.mark.asyncio
+async def test_run_llm_ollama_thinking_disabled_sends_reasoning_effort_none(
+    mock_profile_repo: MagicMock,
+    tool_service: ToolService,
+    sample_profile: AgentProfile,
+    mock_client: MagicMock,
+):
+    llm_service = LLMService(
+        client=mock_client,
+        profile_repo=mock_profile_repo,
+        tool_service=tool_service,
+        provider="ollama",
+    )
+    msg = make_message(content="ok")
+    mock_client.chat.completions.create = AsyncMock(return_value=make_response(msg))
+
+    text, thinking, _ = await llm_service.run_llm(
         [{"role": "user", "content": "hi"}], profile=sample_profile
     )
 
+    call_kwargs = mock_client.chat.completions.create.await_args.kwargs
+    assert call_kwargs["reasoning_effort"] == "none"
+    assert "extra_body" not in call_kwargs
     assert text == "ok"
     assert thinking is None
-    assert tool_calls is None
-    assert mock_client.chat.completions.create.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_run_llm_ollama_reads_thinking_field_fallback(
+    mock_profile_repo: MagicMock,
+    tool_service: ToolService,
+    sample_profile: AgentProfile,
+    mock_client: MagicMock,
+):
+    llm_service = LLMService(
+        client=mock_client,
+        profile_repo=mock_profile_repo,
+        tool_service=tool_service,
+        provider="ollama",
+    )
+    profile = thinking_profile(sample_profile)
+    msg = make_message(content="ok", thinking="native thinking")
+    mock_client.chat.completions.create = AsyncMock(return_value=make_response(msg))
+
+    _, thinking, _ = await llm_service.run_llm(
+        [{"role": "user", "content": "hi"}], profile=profile
+    )
+
+    assert thinking == "native thinking"

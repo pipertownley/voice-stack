@@ -17,10 +17,12 @@ class LLMService:
         client: AsyncOpenAI | None,
         profile_repo: ProfileRepository,
         tool_service: ToolService,
+        provider: str = "openai",
     ) -> None:
         self.client = client
         self.profile_repo = profile_repo
         self.tool_service = tool_service
+        self.provider = provider.lower()
 
     def build_prompt(
         self,
@@ -55,23 +57,28 @@ class LLMService:
         )
         return messages
 
-    @staticmethod
-    def _is_reasoning_error(exc: Exception) -> bool:
-        msg = str(exc).lower()
-        return "think" in msg or "reasoning" in msg or "reasoning_effort" in msg
+    def _reasoning_kwargs(self, profile: AgentProfile) -> dict[str, Any]:
+        thinking_enabled = bool(profile.thinking)
+        if self.provider == "ollama":
+            if thinking_enabled:
+                return {}
+            return {"reasoning_effort": "none"}
+        if thinking_enabled:
+            return {
+                "reasoning_effort": profile.reasoning_effort,
+                "extra_body": {"thinking": {"type": "enabled"}},
+            }
+        return {"extra_body": {"thinking": {"type": "disabled"}}}
 
-    async def _create_completion(self, kwargs: dict[str, Any]) -> Any:
-        try:
-            return await self.client.chat.completions.create(**kwargs)
-        except Exception as exc:
-            status_code = getattr(exc, "status_code", None)
-            if status_code == 400 and self._is_reasoning_error(exc):
-                logger.warning("Retrying LLM without reasoning parameters: %s", exc)
-                retry_kwargs = {
-                    k: v for k, v in kwargs.items() if k not in ("reasoning_effort", "extra_body")
-                }
-                return await self.client.chat.completions.create(**retry_kwargs)
-            raise
+    @staticmethod
+    def _extract_thinking(msg: Any, thinking_enabled: bool | None) -> str | None:
+        if not thinking_enabled:
+            return None
+        return (
+            getattr(msg, "reasoning_content", None)
+            or getattr(msg, "reasoning", None)
+            or getattr(msg, "thinking", None)
+        )
 
     async def run_llm(
         self,
@@ -97,14 +104,10 @@ class LLMService:
             kwargs["temperature"] = profile.temperature
         if profile.max_tokens is not None:
             kwargs["max_tokens"] = profile.max_tokens
-        if profile.thinking:
-            kwargs["reasoning_effort"] = profile.reasoning_effort
-            kwargs["extra_body"] = {"thinking": {"type": "enabled"}}
-        else:
-            kwargs["extra_body"] = {"thinking": {"type": "disabled"}}
+        kwargs.update(self._reasoning_kwargs(profile))
 
         try:
-            resp = await self._create_completion(kwargs)
+            resp = await self.client.chat.completions.create(**kwargs)
             msg = resp.choices[0].message
 
             loop_count = 0
@@ -123,14 +126,14 @@ class LLMService:
                     tool_calls_log.append({"name": fn.name, "arguments": fn.arguments, "result": result})
                     messages.append({"role": "tool", "tool_call_id": tc.id, "content": result})
 
-                resp = await self._create_completion(kwargs)
+                resp = await self.client.chat.completions.create(**kwargs)
                 msg = resp.choices[0].message
 
             messages.append(msg)
 
-            thinking = (getattr(msg, "reasoning_content", None) or None) if profile.thinking else None
+            thinking = self._extract_thinking(msg, profile.thinking)
             text = msg.content or ""
             return (text.strip(), thinking, tool_calls_log if tool_calls_log else None)
         except Exception as e:
-            logger.error("LLM failed: %s", e)
+            logger.exception("LLM failed: %s", e)
             return ("Sorry, trouble processing.", None, None)

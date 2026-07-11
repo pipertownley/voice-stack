@@ -64,6 +64,7 @@ services:
       #LLM_MODEL: deepseek-v4-flash
       LLM_URL: http://riptide.local:11434/v1
       LLM_MODEL: "qwen3:1.7b"
+      LLM_PROVIDER: "ollama"
       LLM_API_KEY: "none"
       AI_MEMORY_URL: http://ai-memory:3000
       PIPELINE_URL: http://audio-pipeline:3002

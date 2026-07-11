@@ -19,6 +19,7 @@ from config import (
     EMBED_CACHE_SIZE,
     EMBED_MODEL,
     LLM_API_KEY,
+    LLM_PROVIDER,
     LLM_URL,
     OLLAMA_URL,
     PIPELINE_URL,
@@ -94,6 +95,7 @@ async def lifespan(app: FastAPI):
         client=client,
         profile_repo=profile_repo,
         tool_service=tool_service,
+        provider=LLM_PROVIDER,
     )
     session_service = SessionService(
         llm_service=llm_service,
