@@ -51,6 +51,10 @@ pub struct WhisperConfig {
     pub model: String,
     pub language: Option<String>,
     pub timeout_ms: u64,
+    pub no_speech_prob_threshold: f32,
+    pub avg_logprob_threshold: f32,
+    pub compression_ratio_threshold: f32,
+    pub without_timestamps: bool,
 }
 
 #[derive(Debug, Deserialize, Clone)]
@@ -153,6 +157,10 @@ impl Default for WhisperConfig {
             model: "whisper-1".into(),
             language: None,
             timeout_ms: 30000,
+            no_speech_prob_threshold: 0.5,
+            avg_logprob_threshold: -1.0,
+            compression_ratio_threshold: 2.0,
+            without_timestamps: true,
         }
     }
 }

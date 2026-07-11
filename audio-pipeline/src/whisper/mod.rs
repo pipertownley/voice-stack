@@ -4,9 +4,12 @@ pub mod mock;
 pub mod openai;
 
 /// Transcript result for a speech segment.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct Transcript {
     pub text: String,
+    pub no_speech_prob: Option<f32>,
+    pub avg_logprob: Option<f32>,
+    pub compression_ratio: Option<f32>,
 }
 
 #[async_trait::async_trait]

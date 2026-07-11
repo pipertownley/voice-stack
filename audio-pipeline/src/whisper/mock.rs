@@ -8,7 +8,10 @@ pub struct MockWhisperClient {
 impl MockWhisperClient {
     pub fn new(text: impl Into<String>) -> Self {
         Self {
-            transcript: Transcript { text: text.into() },
+            transcript: Transcript {
+                text: text.into(),
+                ..Transcript::default()
+            },
         }
     }
 }

@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use tokio::sync::mpsc;
-use tracing::{debug, error, info};
+use tracing::{error, info};
 use uuid::Uuid;
 
 use crate::session::SessionEvent;
@@ -48,10 +48,20 @@ impl AsrActor {
                     match whisper.transcribe(&padded, job.sample_rate).await {
                         Ok(transcript) => {
                             let latency_ms = duration_ms(start.elapsed());
-                            debug!(
+                            let duration_ms = u64::try_from(job.audio.len())
+                                .unwrap_or(u64::MAX)
+                                .saturating_mul(1000)
+                                .checked_div(u64::from(job.sample_rate))
+                                .unwrap_or(u64::MAX);
+                            info!(
                                 %job.session_id,
+                                segment_generation = job.segment_generation,
                                 latency_ms,
+                                duration_ms,
                                 text = %transcript.text,
+                                no_speech_prob = ?transcript.no_speech_prob,
+                                avg_logprob = ?transcript.avg_logprob,
+                                compression_ratio = ?transcript.compression_ratio,
                                 "asr completed"
                             );
                             let _ = job

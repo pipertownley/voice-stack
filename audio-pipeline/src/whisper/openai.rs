@@ -52,6 +52,10 @@ impl WhisperClient for OpenAiWhisperClient {
             form = form.text("language", lang.clone());
         }
 
+        if self.config.without_timestamps {
+            form = form.text("without_timestamps", "true");
+        }
+
         let mut request = self
             .client
             .post(format!("{}/audio/transcriptions", self.config.url))
@@ -70,13 +74,105 @@ impl WhisperClient for OpenAiWhisperClient {
         }
 
         let verbose: VerboseTranscriptionResponse = response.json().await?;
-        Ok(Transcript { text: verbose.text })
+        let metrics = SegmentMetrics::from_segments(&verbose.segments);
+
+        if should_reject(&metrics, &self.config) {
+            tracing::debug!(
+                text = %verbose.text,
+                ?metrics,
+                "whisper segment rejected by confidence thresholds"
+            );
+            return Ok(Transcript {
+                text: String::new(),
+                no_speech_prob: metrics.no_speech_prob,
+                avg_logprob: metrics.avg_logprob,
+                compression_ratio: metrics.compression_ratio,
+            });
+        }
+
+        Ok(Transcript {
+            text: verbose.text,
+            no_speech_prob: metrics.no_speech_prob,
+            avg_logprob: metrics.avg_logprob,
+            compression_ratio: metrics.compression_ratio,
+        })
     }
 }
 
 #[derive(Debug, Deserialize)]
 struct VerboseTranscriptionResponse {
     text: String,
+    segments: Vec<Segment>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Segment {
+    no_speech_prob: f32,
+    avg_logprob: f32,
+    compression_ratio: f32,
+}
+
+#[derive(Debug)]
+struct SegmentMetrics {
+    no_speech_prob: Option<f32>,
+    avg_logprob: Option<f32>,
+    compression_ratio: Option<f32>,
+}
+
+impl SegmentMetrics {
+    fn from_segments(segments: &[Segment]) -> Self {
+        if segments.is_empty() {
+            return Self {
+                no_speech_prob: None,
+                avg_logprob: None,
+                compression_ratio: None,
+            };
+        }
+
+        let mut max_no_speech = segments[0].no_speech_prob;
+        let mut min_avg_logprob = segments[0].avg_logprob;
+        let mut max_compression = segments[0].compression_ratio;
+
+        for segment in &segments[1..] {
+            if segment.no_speech_prob > max_no_speech {
+                max_no_speech = segment.no_speech_prob;
+            }
+            if segment.avg_logprob < min_avg_logprob {
+                min_avg_logprob = segment.avg_logprob;
+            }
+            if segment.compression_ratio > max_compression {
+                max_compression = segment.compression_ratio;
+            }
+        }
+
+        Self {
+            no_speech_prob: Some(max_no_speech),
+            avg_logprob: Some(min_avg_logprob),
+            compression_ratio: Some(max_compression),
+        }
+    }
+}
+
+fn should_reject(metrics: &SegmentMetrics, config: &WhisperConfig) -> bool {
+    if let Some(prob) = metrics.no_speech_prob {
+        if prob > config.no_speech_prob_threshold {
+            return true;
+        }
+    }
+
+    if let Some(logprob) = metrics.avg_logprob {
+        if logprob < config.avg_logprob_threshold {
+            return true;
+        }
+    }
+
+    if let Some(ratio) = metrics.compression_ratio {
+        if ratio > config.compression_ratio_threshold {
+            return true;
+        }
+    }
+
+    false
 }
 
 #[cfg(test)]

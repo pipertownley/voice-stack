@@ -47,6 +47,7 @@ async fn test_docker_whisper_transcription() {
         model: "whisper-1".into(),
         language: Some("en".into()),
         timeout_ms: 30000,
+        ..Default::default()
     };
 
     let client = OpenAiWhisperClient::new(Client::new(), config);

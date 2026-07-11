@@ -44,7 +44,7 @@ async fn test_synthesize_to_buffer() {
     let (port, _server) = spawn_tts_server().await;
     let client = tts_client(port);
 
-    let buffer = client.synthesize_to_buffer("hello").await.unwrap();
+    let buffer = client.synthesize_to_buffer("hello", None).await.unwrap();
     assert!(!buffer.is_empty());
 }
 
@@ -53,7 +53,7 @@ async fn test_synthesize_stream() {
     let (port, _server) = spawn_tts_server().await;
     let client = tts_client(port);
 
-    let mut stream = client.synthesize("hello").await.unwrap();
+    let mut stream = client.synthesize("hello", None).await.unwrap();
     let mut count = 0;
     while let Some(chunk) = stream.next().await {
         let chunk = chunk.unwrap();
