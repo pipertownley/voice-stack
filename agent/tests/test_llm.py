@@ -124,3 +124,37 @@ async def test_run_llm_executes_tool_call(
     assert tool_calls is not None
     assert tool_calls[0]["name"] == "remember_fact"
     memory_service.remember_fact.assert_awaited_once()
+
+
+class ReasoningError(Exception):
+    status_code = 400
+
+    def __str__(self) -> str:
+        return 'think value "high" is not supported for this model'
+
+
+@pytest.mark.asyncio
+async def test_run_llm_retries_without_reasoning_on_model_error(
+    mock_profile_repo: MagicMock,
+    tool_service: ToolService,
+    sample_profile: AgentProfile,
+    mock_client: MagicMock,
+):
+    llm_service = LLMService(
+        client=mock_client,
+        profile_repo=mock_profile_repo,
+        tool_service=tool_service,
+    )
+    msg = make_message(content="ok")
+    mock_client.chat.completions.create = AsyncMock(
+        side_effect=[ReasoningError(), make_response(msg)]
+    )
+
+    text, thinking, tool_calls = await llm_service.run_llm(
+        [{"role": "user", "content": "hi"}], profile=sample_profile
+    )
+
+    assert text == "ok"
+    assert thinking is None
+    assert tool_calls is None
+    assert mock_client.chat.completions.create.await_count == 2

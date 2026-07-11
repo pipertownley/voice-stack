@@ -55,6 +55,24 @@ class LLMService:
         )
         return messages
 
+    @staticmethod
+    def _is_reasoning_error(exc: Exception) -> bool:
+        msg = str(exc).lower()
+        return "think" in msg or "reasoning" in msg or "reasoning_effort" in msg
+
+    async def _create_completion(self, kwargs: dict[str, Any]) -> Any:
+        try:
+            return await self.client.chat.completions.create(**kwargs)
+        except Exception as exc:
+            status_code = getattr(exc, "status_code", None)
+            if status_code == 400 and self._is_reasoning_error(exc):
+                logger.warning("Retrying LLM without reasoning parameters: %s", exc)
+                retry_kwargs = {
+                    k: v for k, v in kwargs.items() if k not in ("reasoning_effort", "extra_body")
+                }
+                return await self.client.chat.completions.create(**retry_kwargs)
+            raise
+
     async def run_llm(
         self,
         messages: list[dict],
@@ -86,7 +104,7 @@ class LLMService:
             kwargs["extra_body"] = {"thinking": {"type": "disabled"}}
 
         try:
-            resp = await self.client.chat.completions.create(**kwargs)
+            resp = await self._create_completion(kwargs)
             msg = resp.choices[0].message
 
             loop_count = 0
@@ -105,7 +123,7 @@ class LLMService:
                     tool_calls_log.append({"name": fn.name, "arguments": fn.arguments, "result": result})
                     messages.append({"role": "tool", "tool_call_id": tc.id, "content": result})
 
-                resp = await self.client.chat.completions.create(**kwargs)
+                resp = await self._create_completion(kwargs)
                 msg = resp.choices[0].message
 
             messages.append(msg)
