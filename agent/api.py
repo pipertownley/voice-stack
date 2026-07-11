@@ -1,0 +1,269 @@
+"""FastAPI application and HTTP routes for the agent service."""
+
+import logging
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, Header, HTTPException, Request
+from fastapi.middleware.cors import CORSMiddleware
+from openai import AsyncOpenAI
+
+from clients import HttpClient
+from config import (
+    AGENTS_CONFIG_PATH,
+    AI_MEMORY_URL,
+    DEFAULT_MAX_TOKENS,
+    DEFAULT_MODEL,
+    DEFAULT_TEMPERATURE,
+    DEFAULT_THINKING,
+    DEFAULT_VOICE,
+    EMBED_CACHE_SIZE,
+    EMBED_MODEL,
+    LLM_API_KEY,
+    LLM_URL,
+    OLLAMA_URL,
+    PIPELINE_URL,
+    REASONING_EFFORT,
+    SESSION_TIMEOUT,
+    RuntimeConfig,
+)
+from embed import EmbedService
+from llm import LLMService
+from memory import MemoryService
+from models import (
+    AgentResponse,
+    ConfigUpdate,
+    HealthResponse,
+    ProfileDetail,
+    ProfileSummary,
+    SegmentPayload,
+)
+from pipeline import PipelineService
+from sessions import SessionService
+from tools import ToolService
+
+logger = logging.getLogger(__name__)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """Initialize and tear down service dependencies."""
+    runtime_config = RuntimeConfig(
+        thinking_enabled=DEFAULT_THINKING,
+        reasoning_effort=REASONING_EFFORT,
+    )
+
+    from config import ProfileRepository
+
+    profile_repo = ProfileRepository(
+        config_path=AGENTS_CONFIG_PATH,
+        runtime_config=runtime_config,
+        default_voice=DEFAULT_VOICE,
+        default_temperature=DEFAULT_TEMPERATURE,
+        default_max_tokens=DEFAULT_MAX_TOKENS,
+        default_model=DEFAULT_MODEL,
+    )
+    profile_repo.load()
+
+    http_client = HttpClient(timeout=30.0)
+    await http_client.start()
+
+    embed_service = EmbedService(
+        http_client=http_client,
+        ollama_url=OLLAMA_URL,
+        embed_model=EMBED_MODEL,
+        cache_size=EMBED_CACHE_SIZE,
+    )
+    memory_service = MemoryService(
+        http_client=http_client,
+        embed_service=embed_service,
+        ai_memory_url=AI_MEMORY_URL,
+    )
+    pipeline_service = PipelineService(
+        http_client=http_client,
+        pipeline_url=PIPELINE_URL,
+    )
+    tool_service = ToolService(
+        memory_service=memory_service,
+        pipeline_service=pipeline_service,
+    )
+
+    client: AsyncOpenAI | None = None
+    if LLM_URL:
+        client = AsyncOpenAI(base_url=LLM_URL, api_key=LLM_API_KEY)
+    llm_service = LLMService(
+        client=client,
+        profile_repo=profile_repo,
+        tool_service=tool_service,
+    )
+    session_service = SessionService(
+        llm_service=llm_service,
+        memory_service=memory_service,
+        profile_repo=profile_repo,
+        timeout=SESSION_TIMEOUT,
+    )
+
+    app.state.runtime_config = runtime_config
+    app.state.profile_repo = profile_repo
+    app.state.http_client = http_client
+    app.state.embed_service = embed_service
+    app.state.memory_service = memory_service
+    app.state.pipeline_service = pipeline_service
+    app.state.tool_service = tool_service
+    app.state.llm_service = llm_service
+    app.state.session_service = session_service
+
+    logger.info("Agent service started with %d profiles", len(profile_repo.profiles))
+    yield
+    await http_client.close()
+
+
+def create_app() -> FastAPI:
+    """Factory for the FastAPI application."""
+    app = FastAPI(title="Agent Service", lifespan=lifespan)
+
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["*"],
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    @app.get("/profiles", response_model=list[ProfileSummary])
+    async def list_profiles(request: Request):
+        repo = request.app.state.profile_repo
+        return [
+            ProfileSummary(
+                id=profile.id,
+                name=profile.name,
+                description=profile.description,
+                is_default=profile.is_default,
+                voice=profile.voice,
+                allowed_tools=profile.allowed_tools,
+                allowed_skills=profile.allowed_skills,
+                allowed_mcps=profile.allowed_mcps,
+            )
+            for profile in repo.profiles.values()
+        ]
+
+    @app.get("/profiles/{profile_id}", response_model=ProfileDetail)
+    async def get_profile_detail(profile_id: str, request: Request):
+        repo = request.app.state.profile_repo
+        if profile_id not in repo.profiles:
+            raise HTTPException(status_code=404, detail="profile not found")
+        profile = repo.profiles[profile_id]
+        return ProfileDetail(
+            id=profile.id,
+            name=profile.name,
+            description=profile.description,
+            is_default=profile.is_default,
+            voice=profile.voice,
+            allowed_tools=profile.allowed_tools,
+            allowed_skills=profile.allowed_skills,
+            allowed_mcps=profile.allowed_mcps,
+            prompt=profile.prompt,
+            model=profile.model,
+            temperature=profile.temperature,
+            max_tokens=profile.max_tokens,
+            thinking=profile.thinking,
+            reasoning_effort=profile.reasoning_effort,
+        )
+
+    @app.get("/config")
+    async def get_config(request: Request):
+        cfg: RuntimeConfig = request.app.state.runtime_config
+        return {"thinking_enabled": cfg.thinking_enabled, "reasoning_effort": cfg.reasoning_effort}
+
+    @app.post("/config")
+    async def update_config(update: ConfigUpdate, request: Request):
+        cfg: RuntimeConfig = request.app.state.runtime_config
+        if update.thinking_enabled is None and update.reasoning_effort is None:
+            raise HTTPException(status_code=400, detail="No config values provided")
+        if update.thinking_enabled is not None:
+            cfg.thinking_enabled = update.thinking_enabled
+        if update.reasoning_effort is not None:
+            cfg.reasoning_effort = update.reasoning_effort
+        logger.info("config updated: thinking=%s effort=%s", cfg.thinking_enabled, cfg.reasoning_effort)
+        return {"thinking_enabled": cfg.thinking_enabled, "reasoning_effort": cfg.reasoning_effort}
+
+    @app.get("/health", response_model=HealthResponse)
+    async def health_check():
+        return HealthResponse(text="ok")
+
+    @app.post("/close")
+    async def close_session(payload: SegmentPayload, request: Request):
+        session_service: SessionService = request.app.state.session_service
+        logger.info("closing session %s", payload.session_id)
+        await session_service.summarize_and_close(payload.session_id)
+        session_service.session_timers.pop(payload.session_id, None)
+        return {"status": "ok"}
+
+    @app.post("/", response_model=AgentResponse)
+    async def receive_segment(
+        payload: SegmentPayload,
+        request: Request,
+        x_agent_profile: str | None = Header(default=None, alias="X-Agent-Profile"),
+    ):
+        repo = request.app.state.profile_repo
+        profile = repo.get_profile(x_agent_profile)
+        logger.info(
+            "segment from %s (profile=%s): %s",
+            payload.speaker_label or payload.speaker_id,
+            profile.id,
+            payload.transcript.get("text", ""),
+        )
+
+        session_service: SessionService = request.app.state.session_service
+        memory_service: MemoryService = request.app.state.memory_service
+        llm_service: LLMService = request.app.state.llm_service
+
+        session_service.schedule_idle_cleanup(payload.session_id)
+
+        is_first = len(session_service.get_history(payload.session_id)) == 0
+        speaker_id = payload.speaker_id or None
+
+        previous = ""
+        if is_first and speaker_id:
+            previous = await memory_service.load_conversation(speaker_id)
+
+        if llm_service.client is None:
+            response_text = payload.transcript.get("text", "")
+            thinking = None
+            tool_calls = None
+        else:
+            history = session_service.get_history(payload.session_id)
+            messages = llm_service.build_prompt(
+                payload=payload,
+                profile=profile,
+                previous=previous,
+                history=history,
+            )
+            response_text, thinking, tool_calls = await llm_service.run_llm(
+                messages=messages,
+                speaker_id=speaker_id,
+                profile=profile,
+            )
+
+        session_service.add_turn(
+            payload.session_id,
+            {
+                "role": "user",
+                "text": payload.transcript.get("text", ""),
+                "speaker": payload.speaker_label or "Unknown User",
+                "speaker_id": payload.speaker_id,
+            },
+        )
+        session_service.add_turn(
+            payload.session_id,
+            {
+                "role": "agent",
+                "text": response_text,
+                "reasoning": thinking,
+            },
+        )
+
+        session_service.schedule_idle_cleanup(payload.session_id)
+
+        return AgentResponse(text=response_text, thinking=thinking, tool_calls=tool_calls)
+
+    return app
