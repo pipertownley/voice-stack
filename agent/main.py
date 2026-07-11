@@ -121,7 +121,9 @@ agent_profiles: dict[str, AgentProfile] = {}
 default_profile_id: str = ""
 
 
-def _load_prompt_file(path: Path, visited: set[Path] | None = None) -> str:
+def _load_prompt_file(
+    path: Path, shared_dir: Path | None = None, visited: set[Path] | None = None
+) -> str:
     if visited is None:
         visited = set()
     abs_path = path.resolve()
@@ -140,7 +142,11 @@ def _load_prompt_file(path: Path, visited: set[Path] | None = None) -> str:
                 lines_out.append(line)
                 continue
             include_path = path.parent / include_name
-            lines_out.append(_load_prompt_file(include_path, visited))
+            if not include_path.is_file() and shared_dir is not None:
+                include_path = shared_dir / include_name
+            if not include_path.is_file():
+                raise FileNotFoundError(f"prompt include not found: {stripped}")
+            lines_out.append(_load_prompt_file(include_path, shared_dir, visited))
         else:
             lines_out.append(line)
     return "\n".join(lines_out)
@@ -159,9 +165,11 @@ def load_agents_config(path: str) -> tuple[dict[str, AgentProfile], str]:
         raise ValueError("agents.yaml must be a YAML mapping")
     default_profile = root.get("default_profile")
 
+    shared_dir = config_dir / "_shared"
+
     profiles: dict[str, AgentProfile] = {}
     for entry in config_dir.iterdir():
-        if not entry.is_dir():
+        if not entry.is_dir() or entry.name.startswith("_"):
             continue
         profile_id = entry.name
         agent_yaml = entry / "agent.yaml"
@@ -178,7 +186,7 @@ def load_agents_config(path: str) -> tuple[dict[str, AgentProfile], str]:
             if required not in data:
                 raise ValueError(f"agent.yaml for {profile_id} missing required field '{required}'")
 
-        prompt = _load_prompt_file(prompt_file)
+        prompt = _load_prompt_file(prompt_file, shared_dir)
         profile = AgentProfile.from_dict(profile_id, prompt, data)
         if profile.id in profiles:
             raise ValueError(f"duplicate profile id: {profile.id}")
