@@ -62,7 +62,7 @@ async fn spawn_matcher_server(
                 let cap = cap.clone();
                 async move {
                     cap.lock().await.push(json!({"endpoint": "set_name", "speaker_id": speaker_id.to_string(), "body": body}));
-                    Json(json!({"ok": true}))
+                    Json(json!({"speaker_id": speaker_id, "merged": false}))
                 }
             }
         }))
@@ -221,10 +221,11 @@ async fn test_matcher_set_label() {
     let (port, _server) = spawn_matcher_server(json!([]), Uuid::nil(), captured.clone()).await;
 
     let matcher = build_matcher(port, 0.5);
-    matcher
+    let canonical = matcher
         .set_label(speaker_id, "NewName", Uuid::nil(), Uuid::nil())
         .await
         .expect("set_label should succeed");
+    assert_eq!(canonical, speaker_id);
 
     let calls = captured.lock().await;
     assert!(calls.iter().any(|c| c["endpoint"] == "set_name"));

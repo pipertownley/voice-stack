@@ -284,6 +284,24 @@ def create_app() -> FastAPI:
                 speaker_label=payload.speaker_label,
             )
 
+        if tool_calls:
+            for tc in tool_calls:
+                if tc.get("name") == "set_speaker_name":
+                    result = tc.get("result", "")
+                    if "merged into " in result:
+                        canonical_id = result.split("merged into ")[-1].rstrip(")")
+                        if speaker_id and canonical_id != speaker_id:
+                            session_service.reassign_speaker(
+                                payload.session_id, speaker_id, canonical_id
+                            )
+                            speaker_id = canonical_id
+                            logger.info(
+                                "speaker merged %s -> %s, session turns reassigned",
+                                payload.speaker_id,
+                                canonical_id,
+                            )
+                            payload.speaker_id = canonical_id
+
         session_service.add_turn(
             payload.session_id,
             {

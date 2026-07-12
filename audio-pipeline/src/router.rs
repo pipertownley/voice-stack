@@ -45,7 +45,24 @@ async fn set_speaker_label(
         .set_label(req.speaker_id, &req.label, nil, nil)
         .await
     {
-        Ok(()) => (StatusCode::OK, Json(serde_json::json!({"ok": true}))),
+        Ok(canonical_id) => {
+            let merged = canonical_id != req.speaker_id;
+            if merged {
+                tracing::info!(
+                    source = %req.speaker_id,
+                    canonical = %canonical_id,
+                    "speaker merged during set_label"
+                );
+            }
+            (
+                StatusCode::OK,
+                Json(serde_json::json!({
+                    "ok": true,
+                    "speaker_id": canonical_id,
+                    "merged": merged,
+                })),
+            )
+        }
         Err(e) => {
             tracing::error!(error = %e, "set speaker label failed");
             (

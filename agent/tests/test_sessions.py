@@ -83,3 +83,26 @@ async def test_schedule_idle_cleanup_replaces_timer(session_service: SessionServ
 
     second_task.cancel()
     await asyncio.sleep(0)
+
+
+@pytest.mark.asyncio
+async def test_reassign_speaker(session_service: SessionService) -> None:
+    session_service.add_turn(
+        "s1",
+        {"role": "user", "text": "hi", "speaker": "Alice", "speaker_id": "old-id"},
+    )
+    session_service.add_turn(
+        "s1",
+        {"role": "agent", "text": "hello"},
+    )
+    session_service.add_turn(
+        "s1",
+        {"role": "user", "text": "how are you", "speaker": "Alice", "speaker_id": "old-id"},
+    )
+
+    session_service.reassign_speaker("s1", "old-id", "new-id")
+
+    history = session_service.get_history("s1")
+    assert history[0]["speaker_id"] == "new-id"
+    assert history[2]["speaker_id"] == "new-id"
+    assert "speaker_id" not in history[1] or history[1].get("speaker_id") != "old-id"

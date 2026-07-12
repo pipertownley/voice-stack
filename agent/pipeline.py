@@ -15,7 +15,11 @@ class PipelineService:
         self.pipeline_url = pipeline_url.rstrip("/")
 
     async def set_speaker_name(self, name: str, speaker_id: str | None = None) -> str:
-        """Ask the pipeline service to associate a speaker id with a name."""
+        """Ask the pipeline service to associate a speaker id with a name.
+
+        Returns a string indicating the result. If a merge occurred,
+        the canonical speaker_id is included.
+        """
         if not speaker_id:
             return "no speaker to name"
         try:
@@ -24,6 +28,11 @@ class PipelineService:
                 json={"speaker_id": speaker_id, "label": name},
             )
             response.raise_for_status()
+            data = response.json()
+            canonical_id = data.get("speaker_id", speaker_id)
+            merged = data.get("merged", False)
+            if merged:
+                return f"speaker named: {name} (merged into {canonical_id})"
             return f"speaker named: {name}"
         except Exception as exc:
             logger.warning("set_speaker_name failed: %s", exc)

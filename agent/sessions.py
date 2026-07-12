@@ -30,6 +30,12 @@ class SessionService:
     def add_turn(self, session_id: str, turn: dict) -> None:
         self.conversations[session_id].append(turn)
 
+    def reassign_speaker(self, session_id: str, old_speaker_id: str, new_speaker_id: str) -> None:
+        """Update all in-memory turns from old_speaker_id to new_speaker_id."""
+        for turn in self.conversations.get(session_id, []):
+            if turn.get("speaker_id") == old_speaker_id:
+                turn["speaker_id"] = new_speaker_id
+
     async def summarize_and_close(self, session_id: str) -> None:
         turns = self.conversations.pop(session_id, [])
         if not turns or len(turns) < 2:

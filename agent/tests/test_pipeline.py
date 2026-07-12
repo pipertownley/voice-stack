@@ -17,7 +17,9 @@ def pipeline_service(mock_http_client) -> PipelineService:
 
 @pytest.mark.asyncio
 async def test_set_speaker_name_hits_set_label(pipeline_service, mock_http_client) -> None:
-    mock_http_client.post = AsyncMock(return_value=MagicMock())
+    mock_response = MagicMock()
+    mock_response.json.return_value = {"speaker_id": "spk-1", "merged": False}
+    mock_http_client.post = AsyncMock(return_value=mock_response)
 
     result = await pipeline_service.set_speaker_name("Alice", "spk-1")
 
@@ -26,6 +28,17 @@ async def test_set_speaker_name_hits_set_label(pipeline_service, mock_http_clien
         "http://pipeline/speakers/set-label",
         json={"speaker_id": "spk-1", "label": "Alice"},
     )
+
+
+@pytest.mark.asyncio
+async def test_set_speaker_name_merge(pipeline_service, mock_http_client) -> None:
+    mock_response = MagicMock()
+    mock_response.json.return_value = {"speaker_id": "canonical-uuid", "merged": True}
+    mock_http_client.post = AsyncMock(return_value=mock_response)
+
+    result = await pipeline_service.set_speaker_name("Alice", "spk-1")
+
+    assert "merged into canonical-uuid" in result
 
 
 @pytest.mark.asyncio

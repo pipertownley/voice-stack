@@ -159,7 +159,7 @@ async fn test_insert_and_search_embeddings() {
         .expect("insert_embedding for bob should succeed");
 
     let results = storage
-        .search_embeddings(&emb_a, 10, None)
+        .search_embeddings(&emb_a, 10, None, None)
         .await
         .expect("search_embeddings should succeed");
     assert_eq!(results.len(), 2);
@@ -187,7 +187,7 @@ async fn test_search_embeddings_max_distance_filter() {
     let mut query: Vec<f32> = vec![0.0; 256];
     query[1] = 1.0;
     let results = storage
-        .search_embeddings(&query, 10, Some(0.01))
+        .search_embeddings(&query, 10, Some(0.01), None)
         .await
         .expect("search_embeddings should succeed");
     assert!(results.is_empty());
@@ -218,7 +218,7 @@ async fn test_purge_old_embeddings() {
     assert!(purged > 0);
 
     let results = storage
-        .search_embeddings(&emb, 10, None)
+        .search_embeddings(&emb, 10, None, None)
         .await
         .expect("search_embeddings should succeed");
     assert_eq!(results.len(), 2);
@@ -558,4 +558,180 @@ async fn test_search_turns_empty_when_no_embeddings() {
         .await
         .expect("search_turns should succeed");
     assert!(results.is_empty());
+}
+
+#[tokio::test]
+async fn test_merge_speakers() {
+    let (_container, storage) = setup().await;
+
+    let target = storage
+        .upsert_speaker("alice", "user")
+        .await
+        .expect("upsert_speaker alice should succeed");
+    let source = storage
+        .create_user_speaker()
+        .await
+        .expect("create_user_speaker should succeed");
+
+    let emb: Vec<f32> = vec![1.0; 256];
+    storage
+        .insert_embedding(source, &emb)
+        .await
+        .expect("insert_embedding source should succeed");
+
+    storage
+        .upsert_memory(source, "favorite_color", json!("blue"), "preference", None, None)
+        .await
+        .expect("upsert_memory on source should succeed");
+
+    let now = chrono::Utc::now();
+    let turns = vec![ConversationTurn {
+        speaker_id: source,
+        session_id: "s1".into(),
+        role: "user".into(),
+        speaker_label: None,
+        text: "hello from source".into(),
+        reasoning: None,
+        created_at: now,
+    }];
+    storage
+        .save_conversation_turns(source, "s1", &turns, None)
+        .await
+        .expect("save_conversation_turns should succeed");
+
+    storage
+        .merge_speakers(source, target)
+        .await
+        .expect("merge_speakers should succeed");
+
+    let target_embeddings = storage
+        .search_embeddings(&emb, 10, None, None)
+        .await
+        .expect("search_embeddings should succeed");
+    assert!(target_embeddings.iter().any(|e| e.speaker_id == target));
+
+    let target_memories = storage
+        .list_memories(target, None)
+        .await
+        .expect("list_memories should succeed");
+    assert!(target_memories.iter().any(|m| m.key == "favorite_color"));
+
+    let target_turns = storage
+        .load_conversation_turns(target, 10)
+        .await
+        .expect("load_conversation_turns should succeed");
+    assert!(target_turns.iter().any(|t| t.text == "hello from source"));
+
+    let source_speaker = storage
+        .get_speaker(source)
+        .await
+        .expect("get_speaker should succeed");
+    assert!(source_speaker.is_some());
+    assert!(source_speaker.unwrap().name.is_none());
+}
+
+#[tokio::test]
+async fn test_merge_speakers_last_write_wins() {
+    let (_container, storage) = setup().await;
+
+    let target = storage
+        .upsert_speaker("alice", "user")
+        .await
+        .expect("upsert_speaker alice should succeed");
+    let source = storage
+        .create_user_speaker()
+        .await
+        .expect("create_user_speaker should succeed");
+
+    storage
+        .upsert_memory(source, "favorite_food", json!("sushi"), "preference", None, None)
+        .await
+        .expect("upsert_memory on source should succeed");
+
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    storage
+        .upsert_memory(target, "favorite_food", json!("pizza"), "preference", None, None)
+        .await
+        .expect("upsert_memory on target should succeed");
+
+    storage
+        .merge_speakers(source, target)
+        .await
+        .expect("merge_speakers should succeed");
+
+    let mem = storage
+        .get_memory(target, "favorite_food", None)
+        .await
+        .expect("get_memory should succeed")
+        .expect("memory should exist");
+    assert_eq!(mem.content, json!("pizza"));
+}
+
+#[tokio::test]
+async fn test_find_speaker_by_name() {
+    let (_container, storage) = setup().await;
+
+    let id = storage
+        .upsert_speaker("alice", "user")
+        .await
+        .expect("upsert_speaker should succeed");
+
+    let found = storage
+        .find_speaker_by_name("alice", "user")
+        .await
+        .expect("find_speaker_by_name should succeed");
+    assert_eq!(found, Some(id));
+
+    let not_found = storage
+        .find_speaker_by_name("bob", "user")
+        .await
+        .expect("find_speaker_by_name should succeed");
+    assert_eq!(not_found, None);
+}
+
+#[tokio::test]
+async fn test_search_embeddings_role_filter() {
+    let (_container, storage) = setup().await;
+
+    let user_speaker = storage
+        .upsert_speaker("alice", "user")
+        .await
+        .expect("upsert_speaker alice should succeed");
+    let agent_speaker = storage
+        .upsert_speaker("agent-bot", "agent")
+        .await
+        .expect("upsert_speaker agent should succeed");
+
+    let emb: Vec<f32> = vec![1.0; 256];
+    storage
+        .insert_embedding(user_speaker, &emb)
+        .await
+        .expect("insert_embedding user should succeed");
+    storage
+        .insert_embedding(agent_speaker, &emb)
+        .await
+        .expect("insert_embedding agent should succeed");
+
+    let all_results = storage
+        .search_embeddings(&emb, 10, None, None)
+        .await
+        .expect("search_embeddings without role should succeed");
+    assert_eq!(all_results.len(), 2);
+
+    let user_results = storage
+        .search_embeddings(&emb, 10, None, Some("user"))
+        .await
+        .expect("search_embeddings with role=user should succeed");
+    assert_eq!(user_results.len(), 1);
+    assert_eq!(user_results[0].speaker_id, user_speaker);
+    assert_eq!(user_results[0].speaker_role, "user");
+
+    let agent_results = storage
+        .search_embeddings(&emb, 10, None, Some("agent"))
+        .await
+        .expect("search_embeddings with role=agent should succeed");
+    assert_eq!(agent_results.len(), 1);
+    assert_eq!(agent_results[0].speaker_id, agent_speaker);
+    assert_eq!(agent_results[0].speaker_role, "agent");
 }

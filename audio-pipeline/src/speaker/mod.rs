@@ -51,7 +51,7 @@ pub trait SpeakerMatcher: Send + Sync {
         label: &str,
         session_id: Uuid,
         turn_id: Uuid,
-    ) -> anyhow::Result<()>;
+    ) -> anyhow::Result<Uuid>;
 }
 
 pub struct AiMemorySpeakerMatcher {
@@ -154,11 +154,11 @@ impl SpeakerMatcher for AiMemorySpeakerMatcher {
         label: &str,
         session_id: Uuid,
         turn_id: Uuid,
-    ) -> anyhow::Result<()> {
-        self.ai_memory.set_speaker_name(id, label, session_id, turn_id).await?;
+    ) -> anyhow::Result<Uuid> {
+        let canonical_id = self.ai_memory.set_speaker_name(id, label, session_id, turn_id).await?;
         self.ai_memory
             .upsert_memory(
-                id,
+                canonical_id,
                 "user_name",
                 serde_json::Value::String(label.into()),
                 "identity",
@@ -166,8 +166,12 @@ impl SpeakerMatcher for AiMemorySpeakerMatcher {
                 turn_id,
             )
             .await?;
-        info!(%session_id, %turn_id, speaker_id = %id, label, "updated speaker label + stored user_name fact");
-        Ok(())
+        if canonical_id != id {
+            info!(%session_id, %turn_id, source = %id, canonical = %canonical_id, label, "speaker merged during set_label");
+        } else {
+            info!(%session_id, %turn_id, speaker_id = %canonical_id, label, "updated speaker label + stored user_name fact");
+        }
+        Ok(canonical_id)
     }
 }
 
@@ -251,8 +255,8 @@ impl SpeakerMatcher for MockSpeakerMatcher {
         _label: &str,
         session_id: Uuid,
         turn_id: Uuid,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<Uuid> {
         debug!(%session_id, %turn_id, "mock set_label");
-        Ok(())
+        Ok(_id)
     }
 }

@@ -286,6 +286,7 @@ async fn run(
         pending_audio: None,
         pending_segment_start: None,
         paused: false,
+        current_speaker_id: None,
     };
 
     while let Some(event) = events_rx.recv().await {
@@ -326,6 +327,7 @@ struct SessionState {
     pending_audio: Option<Arc<[i16]>>,
     pending_segment_start: Option<std::time::Instant>,
     paused: bool,
+    current_speaker_id: Option<Uuid>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -495,7 +497,30 @@ impl SessionState {
             return;
         }
 
-        self.pending_speaker = Some(speaker);
+        let resolved = if speaker.label.is_some() {
+            self.current_speaker_id = Some(speaker.id);
+            speaker
+        } else if let Some(cached_id) = self.current_speaker_id {
+            if cached_id != speaker.id {
+                debug!(
+                    %self.session_id,
+                    %self.current_turn_id,
+                    cached = %cached_id,
+                    identified = %speaker.id,
+                    "using cached speaker_id instead of new anonymous match"
+                );
+            }
+            SpeakerMatch {
+                id: cached_id,
+                role: speaker.role,
+                label: speaker.label,
+            }
+        } else {
+            self.current_speaker_id = Some(speaker.id);
+            speaker
+        };
+
+        self.pending_speaker = Some(resolved);
         self.pending_speaker_latency_ms = Some(latency_ms);
         if self.pending_asr.is_some() {
             self.process_user_turn().await;

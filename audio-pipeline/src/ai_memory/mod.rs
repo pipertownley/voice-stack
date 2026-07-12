@@ -53,7 +53,7 @@ impl AiMemoryClient {
         session_id: Uuid,
         turn_id: Uuid,
     ) -> anyhow::Result<Option<SpeakerMatchResult>> {
-        let mut body = json!({ "embedding": embedding, "limit": 3 });
+        let mut body = json!({ "embedding": embedding, "limit": 3, "role": "user" });
         if let Some(d) = max_distance {
             body["max_distance"] = json!(d);
         }
@@ -286,7 +286,8 @@ impl AiMemoryClient {
         Ok(speaker_id)
     }
 
-    /// Update speaker's display name.
+    /// Update speaker's display name. Returns the canonical speaker_id
+    /// (may differ from the input if a merge occurred).
     ///
     /// # Errors
     ///
@@ -298,7 +299,7 @@ impl AiMemoryClient {
         name: &str,
         session_id: Uuid,
         turn_id: Uuid,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<Uuid> {
         let url = self.url(&format!("/speakers/{speaker_id}/name"));
         let start = std::time::Instant::now();
         tracing::info!(
@@ -332,12 +333,20 @@ impl AiMemoryClient {
             anyhow::bail!("set_speaker_name failed: {status} {body}");
         }
 
+        let resp_body = response.bytes().await.unwrap_or_default();
         tracing::info!(
             %session_id, %turn_id,
             status = %status, duration_ms,
+            body_size = resp_body.len(),
             "outgoing response"
         );
-        Ok(())
+
+        let v: serde_json::Value = serde_json::from_slice(&resp_body)?;
+        let canonical_id: Uuid = v["speaker_id"]
+            .as_str()
+            .ok_or_else(|| anyhow::anyhow!("missing speaker_id in set_speaker_name response"))?
+            .parse()?;
+        Ok(canonical_id)
     }
 
     /// Store a fact about a speaker.

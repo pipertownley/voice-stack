@@ -23,6 +23,10 @@ pub fn new(state: AppState) -> Router {
             put(handler::store::set_speaker_name),
         )
         .route(
+            "/speakers/{source_id}/merge-into/{target_id}",
+            post(handler::store::merge_speakers),
+        )
+        .route(
             "/speakers/{speaker_id}/embeddings",
             post(handler::store::insert_embedding),
         )

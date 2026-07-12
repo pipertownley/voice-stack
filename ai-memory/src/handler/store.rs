@@ -61,6 +61,8 @@ pub struct SearchEmbeddingsRequest {
     pub limit: i64,
     #[serde(default)]
     pub max_distance: Option<f64>,
+    #[serde(default)]
+    pub role: Option<String>,
 }
 
 fn default_limit() -> i64 {
@@ -73,7 +75,7 @@ pub async fn search_embeddings(
 ) -> AppResult<Json<Vec<crate::store::VoiceEmbeddingSearch>>> {
     let results = state
         .storage
-        .search_embeddings(&req.embedding, req.limit, req.max_distance)
+        .search_embeddings(&req.embedding, req.limit, req.max_distance, req.role.as_deref())
         .await
         .map_err(crate::error::AppError::internal)?;
     Ok(Json(results))
@@ -112,22 +114,62 @@ pub async fn set_speaker_name(
     State(state): State<AppState>,
     Path(speaker_id): Path<Uuid>,
     Json(req): Json<SetSpeakerNameRequest>,
+) -> AppResult<Json<serde_json::Value>> {
+    match state.storage.set_speaker_name(speaker_id, &req.name).await {
+        Ok(()) => Ok(Json(serde_json::json!({"speaker_id": speaker_id, "merged": false}))),
+        Err(crate::store::StoreError::Database(sqlx::Error::Database(db_err)))
+            if db_err.code().as_deref() == Some("23505") =>
+        {
+            let speaker = state
+                .storage
+                .get_speaker(speaker_id)
+                .await
+                .map_err(crate::error::AppError::internal)?
+                .ok_or_else(|| {
+                    crate::error::AppError::NotFound(format!("speaker {speaker_id}"))
+                })?;
+
+            let existing_id = state
+                .storage
+                .find_speaker_by_name(&req.name, &speaker.role)
+                .await
+                .map_err(crate::error::AppError::internal)?
+                .ok_or_else(|| {
+                    crate::error::AppError::Conflict(format!(
+                        "speaker name '{}' is already in use but no existing speaker found",
+                        req.name
+                    ))
+                })?;
+
+            state
+                .storage
+                .merge_speakers(speaker_id, existing_id)
+                .await
+                .map_err(crate::error::AppError::internal)?;
+
+            tracing::info!(
+                source = %speaker_id,
+                target = %existing_id,
+                name = %req.name,
+                "auto-merged speakers on name conflict"
+            );
+
+            Ok(Json(serde_json::json!({"speaker_id": existing_id, "merged": true})))
+        }
+        Err(e) => Err(crate::error::AppError::internal(e)),
+    }
+}
+
+pub async fn merge_speakers(
+    State(state): State<AppState>,
+    Path((source_id, target_id)): Path<(Uuid, Uuid)>,
 ) -> AppResult<Json<()>> {
     state
         .storage
-        .set_speaker_name(speaker_id, &req.name)
+        .merge_speakers(source_id, target_id)
         .await
-        .map_err(|e| match e {
-            crate::store::StoreError::Database(sqlx::Error::Database(db_err))
-                if db_err.code().as_deref() == Some("23505") =>
-            {
-                crate::error::AppError::Conflict(format!(
-                    "speaker name '{}' is already in use",
-                    req.name
-                ))
-            }
-            _ => crate::error::AppError::internal(e),
-        })?;
+        .map_err(crate::error::AppError::internal)?;
+    tracing::info!(source = %source_id, target = %target_id, "speakers merged via explicit merge endpoint");
     Ok(Json(()))
 }
 

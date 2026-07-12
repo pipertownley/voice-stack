@@ -84,7 +84,7 @@ async fn spawn_mock_server(mock: MockAiMemory) -> (u16, tokio::task::JoinHandle<
                     async move {
                         let name = body["name"].as_str().expect("name field present").to_string();
                         *ns.lock().await = Some((speaker_id, name));
-                        Json(json!({"ok": true}))
+                        Json(json!({"speaker_id": speaker_id, "merged": false}))
                     }
                 }
             }),
@@ -263,10 +263,11 @@ async fn test_set_speaker_name() {
     let (port, _server) = spawn_mock_server(mock).await;
     let client = client(port);
 
-    client
+    let canonical = client
         .set_speaker_name(speaker_id, "Piper", uuid::Uuid::nil(), uuid::Uuid::nil())
         .await
         .expect("set_speaker_name should succeed");
+    assert_eq!(canonical, speaker_id);
 
     let recorded = name_set.lock().await;
     assert_eq!(

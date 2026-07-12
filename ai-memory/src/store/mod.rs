@@ -81,6 +81,8 @@ pub trait StorageBackend: Send + Sync {
     async fn upsert_speaker(&self, name: &str, role: &str) -> Result<Uuid>;
     async fn create_user_speaker(&self) -> Result<Uuid>;
     async fn set_speaker_name(&self, speaker_id: Uuid, name: &str) -> Result<()>;
+    async fn merge_speakers(&self, source_id: Uuid, target_id: Uuid) -> Result<()>;
+    async fn find_speaker_by_name(&self, name: &str, role: &str) -> Result<Option<Uuid>>;
     async fn get_speaker(&self, speaker_id: Uuid) -> Result<Option<SpeakerInfo>>;
     async fn insert_embedding(&self, speaker_id: Uuid, embedding: &[f32]) -> Result<()>;
     async fn search_embeddings(
@@ -88,6 +90,7 @@ pub trait StorageBackend: Send + Sync {
         embedding: &[f32],
         limit: i64,
         max_distance: Option<f64>,
+        role: Option<&str>,
     ) -> Result<Vec<VoiceEmbeddingSearch>>;
     async fn purge_old_embeddings(&self, min_per_speaker: usize, window_days: u32)
     -> Result<usize>;
@@ -390,7 +393,8 @@ impl PostgresStorage {
                 content JSONB NOT NULL DEFAULT '{}'::jsonb,
                 category TEXT NOT NULL DEFAULT 'general',
                 agent_id TEXT,
-                created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+                created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
             )
             ",
         )
@@ -402,6 +406,10 @@ impl PostgresStorage {
             .await?;
 
         sqlx::query(r"ALTER TABLE speaker_memories ADD COLUMN IF NOT EXISTS agent_id TEXT")
+            .execute(&self.pool)
+            .await?;
+
+        sqlx::query(r"ALTER TABLE speaker_memories ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT now()")
             .execute(&self.pool)
             .await?;
 
@@ -540,6 +548,83 @@ impl StorageBackend for PostgresStorage {
         Ok(())
     }
 
+    async fn find_speaker_by_name(&self, name: &str, role: &str) -> Result<Option<Uuid>> {
+        let row = sqlx::query_scalar::<_, Uuid>(
+            "SELECT id FROM speakers WHERE name = $1 AND role = $2 LIMIT 1",
+        )
+        .bind(name)
+        .bind(role)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row)
+    }
+
+    async fn merge_speakers(&self, source_id: Uuid, target_id: Uuid) -> Result<()> {
+        let mut tx = self.pool.begin().await?;
+
+        sqlx::query(
+            r"
+            DELETE FROM speaker_memories
+            WHERE speaker_id = $2
+              AND EXISTS (
+                SELECT 1 FROM speaker_memories sm2
+                WHERE sm2.speaker_id = $1
+                  AND sm2.key = speaker_memories.key
+                  AND COALESCE(sm2.agent_id, '') = COALESCE(speaker_memories.agent_id, '')
+                  AND sm2.updated_at >= speaker_memories.updated_at
+              )
+            ",
+        )
+        .bind(source_id)
+        .bind(target_id)
+        .execute(&mut *tx)
+        .await?;
+
+        sqlx::query(
+            r"
+            DELETE FROM speaker_memories
+            WHERE speaker_id = $1
+              AND EXISTS (
+                SELECT 1 FROM speaker_memories sm2
+                WHERE sm2.speaker_id = $2
+                  AND sm2.key = speaker_memories.key
+                  AND COALESCE(sm2.agent_id, '') = COALESCE(speaker_memories.agent_id, '')
+                  AND sm2.updated_at > speaker_memories.updated_at
+              )
+            ",
+        )
+        .bind(source_id)
+        .bind(target_id)
+        .execute(&mut *tx)
+        .await?;
+
+        sqlx::query("UPDATE speaker_memories SET speaker_id = $2 WHERE speaker_id = $1")
+            .bind(source_id)
+            .bind(target_id)
+            .execute(&mut *tx)
+            .await?;
+
+        sqlx::query("UPDATE voice_embeddings SET speaker_id = $2 WHERE speaker_id = $1")
+            .bind(source_id)
+            .bind(target_id)
+            .execute(&mut *tx)
+            .await?;
+
+        sqlx::query("UPDATE conversation_turns SET speaker_id = $2 WHERE speaker_id = $1")
+            .bind(source_id)
+            .bind(target_id)
+            .execute(&mut *tx)
+            .await?;
+
+        sqlx::query("UPDATE speakers SET name = NULL WHERE id = $1")
+            .bind(source_id)
+            .execute(&mut *tx)
+            .await?;
+
+        tx.commit().await?;
+        Ok(())
+    }
+
     async fn get_speaker(&self, speaker_id: Uuid) -> Result<Option<SpeakerInfo>> {
         let row = sqlx::query_as::<_, SpeakerRow>(
             "SELECT id, name, role, created_at FROM speakers WHERE id = $1",
@@ -565,6 +650,7 @@ impl StorageBackend for PostgresStorage {
         embedding: &[f32],
         limit: i64,
         max_distance: Option<f64>,
+        role: Option<&str>,
     ) -> Result<Vec<VoiceEmbeddingSearch>> {
         let emb = Vector::from(embedding.to_vec());
         let rows = sqlx::query_as::<_, EmbeddingSearchRow>(
@@ -575,6 +661,7 @@ impl StorageBackend for PostgresStorage {
             FROM voice_embeddings ve
             JOIN speakers s ON s.id = ve.speaker_id
             WHERE ($3 IS NULL OR ve.embedding <=> $1::vector < $3)
+              AND ($4 IS NULL OR s.role = $4)
             ORDER BY distance
             LIMIT $2
             ",
@@ -582,6 +669,7 @@ impl StorageBackend for PostgresStorage {
         .bind(&emb)
         .bind(limit)
         .bind(max_distance)
+        .bind(role)
         .fetch_all(&self.pool)
         .await?;
         Ok(rows.into_iter().map(Into::into).collect())
@@ -632,7 +720,7 @@ impl StorageBackend for PostgresStorage {
         let emb = embedding.map(|e| Vector::from(e.to_vec()));
         sqlx::query(
             "INSERT INTO speaker_memories (speaker_id, key, content, category, embedding, agent_id) VALUES ($1, $2, $3, $4, $5, $6)
-             ON CONFLICT (speaker_id, COALESCE(agent_id, ''), key) DO UPDATE SET content = EXCLUDED.content, category = EXCLUDED.category, embedding = COALESCE(EXCLUDED.embedding, speaker_memories.embedding)",
+             ON CONFLICT (speaker_id, COALESCE(agent_id, ''), key) DO UPDATE SET content = EXCLUDED.content, category = EXCLUDED.category, embedding = COALESCE(EXCLUDED.embedding, speaker_memories.embedding), updated_at = now()",
         )
         .bind(speaker_id)
         .bind(key)
