@@ -217,7 +217,7 @@ impl PostgresStorage {
             INSERT INTO speaker_memories (speaker_id, key, content, category)
             SELECT speaker_id, key, to_jsonb(value), 'general'
             FROM speaker_facts
-            ON CONFLICT (speaker_id, key) DO NOTHING
+            ON CONFLICT (speaker_id, COALESCE(agent_id, ''), key) DO NOTHING
             ",
         )
         .execute(&self.pool)

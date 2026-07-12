@@ -99,7 +99,7 @@ async fn test_websocket_audio_flow_reaches_upstream() {
     let (upstream_tx, mut upstream_rx) = mpsc::unbounded_channel();
     let addr = spawn_test_server(upstream_tx).await;
 
-    let url = format!("ws://{addr}/ws");
+    let url = format!("ws://{addr}/ws?session_id={}", uuid::Uuid::new_v4());
     let (mut ws_stream, _) = connect_async(&url).await.expect("failed to connect");
 
     let mut audio = Vec::new();
