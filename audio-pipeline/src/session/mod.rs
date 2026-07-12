@@ -37,7 +37,7 @@ pub const TTS_OUT_CAPACITY: usize = 128;
 #[derive(Debug)]
 pub enum TtsOutput {
     Start { generation: u64, sample_rate: u32 },
-    FirstByte { generation: u64, elapsed_ms: u64 },
+    FirstByte { generation: u64, elapsed_ms: u128 },
     Audio { generation: u64, bytes: Vec<u8> },
     End { generation: u64 },
 }
@@ -58,13 +58,13 @@ pub struct TranscriptEvent {
     pub speaker_label: Option<String>,
     pub text: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub latency_ms: Option<u64>,
+    pub latency_ms: Option<u128>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub asr_ms: Option<u64>,
+    pub asr_ms: Option<u128>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub speaker_id_ms: Option<u64>,
+    pub speaker_id_ms: Option<u128>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub speaker_match_ms: Option<u64>,
+    pub speaker_match_ms: Option<u128>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -85,9 +85,9 @@ struct AgentResponseEvent {
     #[serde(skip_serializing_if = "Option::is_none")]
     tool_calls: Option<Vec<ToolCall>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    latency_ms: Option<u64>,
+    latency_ms: Option<u128>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    total_ms: Option<u64>,
+    total_ms: Option<u128>,
 }
 
 /// Events consumed by the per-session orchestrator. Produced by the WebSocket
@@ -103,20 +103,20 @@ pub enum SessionEvent {
         session_id: Uuid,
         segment_generation: u64,
         transcript: Transcript,
-        latency_ms: u64,
+        latency_ms: u128,
     },
     SpeakerMatch {
         session_id: Uuid,
         segment_generation: u64,
         speaker: SpeakerMatch,
-        latency_ms: u64,
+        latency_ms: u128,
     },
     AgentResponse {
         session_id: Uuid,
         generation: u64,
         response: AgentResponse,
-        latency_ms: u64,
-        total_ms: u64,
+        latency_ms: u128,
+        total_ms: u128,
     },
     Error {
         session_id: Uuid,
@@ -263,6 +263,7 @@ async fn run(
     let session_token = CancellationToken::new();
     let mut state = SessionState {
         session_id,
+        current_turn_id: Uuid::nil(),
         settings: settings.clone(),
         agent_profile,
         vad,
@@ -302,6 +303,7 @@ async fn run(
 
 struct SessionState {
     session_id: Uuid,
+    current_turn_id: Uuid,
     settings: Settings,
     agent_profile: Option<AgentProfile>,
     vad: VadActorHandle,
@@ -318,9 +320,9 @@ struct SessionState {
     generation: u64,
     pending_segment_generation: u64,
     pending_asr: Option<Transcript>,
-    pending_asr_latency_ms: Option<u64>,
+    pending_asr_latency_ms: Option<u128>,
     pending_speaker: Option<SpeakerMatch>,
-    pending_speaker_latency_ms: Option<u64>,
+    pending_speaker_latency_ms: Option<u128>,
     pending_audio: Option<Arc<[i16]>>,
     pending_segment_start: Option<std::time::Instant>,
     paused: bool,
@@ -422,6 +424,8 @@ impl SessionState {
     async fn handle_segment(&mut self, _segment: VadSegment, audio: Arc<[i16]>) {
         self.pending_segment_generation = self.pending_segment_generation.wrapping_add(1);
         let segment_generation = self.pending_segment_generation;
+        let turn_id = Uuid::new_v4();
+        self.current_turn_id = turn_id;
         self.pending_asr = None;
         self.pending_asr_latency_ms = None;
         self.pending_speaker = None;
@@ -432,6 +436,7 @@ impl SessionState {
         self.asr
             .transcribe(AsrJob {
                 session_id: self.session_id,
+                turn_id,
                 segment_generation,
                 audio: audio.clone(),
                 sample_rate: self.settings.vad.sample_rate,
@@ -443,6 +448,7 @@ impl SessionState {
         self.speaker_id
             .identify(SpeakerIdJob {
                 session_id: self.session_id,
+                turn_id,
                 segment_generation,
                 audio,
                 duration_ms,
@@ -455,10 +461,10 @@ impl SessionState {
         &mut self,
         segment_generation: u64,
         transcript: Transcript,
-        latency_ms: u64,
+        latency_ms: u128,
     ) {
         if self.paused || segment_generation != self.pending_segment_generation {
-            debug!(%self.session_id, segment_generation, pending = self.pending_segment_generation, "dropping stale asr result");
+            debug!(%self.session_id, %self.current_turn_id, segment_generation, pending = self.pending_segment_generation, "dropping stale asr result");
             return;
         }
         self.pending_asr = Some(transcript);
@@ -472,14 +478,14 @@ impl SessionState {
         &mut self,
         segment_generation: u64,
         speaker: SpeakerMatch,
-        latency_ms: u64,
+        latency_ms: u128,
     ) {
         if self.paused || segment_generation != self.pending_segment_generation {
-            debug!(%self.session_id, segment_generation, pending = self.pending_segment_generation, "dropping stale speaker result");
+            debug!(%self.session_id, %self.current_turn_id, segment_generation, pending = self.pending_segment_generation, "dropping stale speaker result");
             return;
         }
         if speaker.role == crate::ai_memory::SpeakerRole::Agent {
-            debug!(%self.session_id, "dropping agent segment (echo)");
+            debug!(%self.session_id, %self.current_turn_id, "dropping agent segment (echo)");
             self.vad.reset_session(self.session_id).await;
             self.pending_asr = None;
             self.pending_asr_latency_ms = None;
@@ -509,10 +515,10 @@ impl SessionState {
         let segment_latency_ms = self
             .pending_segment_start
             .take()
-            .map_or(0, |t| duration_ms(t.elapsed()));
+            .map_or(0u128, |t| t.elapsed().as_millis());
 
         if transcript.text.trim().is_empty() {
-            debug!(%self.session_id, "skipping empty transcript");
+            debug!(%self.session_id, %self.current_turn_id, "skipping empty transcript");
             return;
         }
 
@@ -525,6 +531,7 @@ impl SessionState {
         {
             info!(
                 %self.session_id,
+                %self.current_turn_id,
                 duration_ms,
                 word_count,
                 text = %transcript.text,
@@ -554,15 +561,17 @@ impl SessionState {
 
         let seg_start_epoch_ms = chrono::Utc::now().timestamp_millis();
         let seg_start = std::time::Instant::now();
-        let result = SegmentResult::new(
-            self.session_id,
+        let turn_id = self.current_turn_id;
+        let result = SegmentResult {
+            session_id: self.session_id,
+            turn_id,
             transcript,
-            speaker.id,
-            speaker.label,
+            speaker_id: speaker.id,
+            speaker_label: speaker.label,
             seg_start_epoch_ms,
             seg_start,
-            self.agent_profile.as_ref().map(|p| p.id.clone()),
-        );
+            agent_profile_id: self.agent_profile.as_ref().map(|p| p.id.clone()),
+        };
 
         self.send_text(json!({"type": "interrupt"}).to_string()).await;
         self.bump_generation();
@@ -572,6 +581,7 @@ impl SessionState {
         self.agent
             .send(AgentJob {
                 session_id: self.session_id,
+                turn_id,
                 generation,
                 result,
                 reply: self.events_tx.clone(),
@@ -584,11 +594,11 @@ impl SessionState {
         &mut self,
         generation: u64,
         response: AgentResponse,
-        latency_ms: u64,
-        total_ms: u64,
+        latency_ms: u128,
+        total_ms: u128,
     ) {
         if self.paused || generation != self.generation {
-            debug!(%self.session_id, generation, current = self.generation, "agent response dropped for stale turn");
+            debug!(%self.session_id, %self.current_turn_id, generation, current = self.generation, "agent response dropped for stale turn");
             return;
         }
 
@@ -618,6 +628,7 @@ impl SessionState {
                 self.tts
                     .synthesize(TtsJob {
                         session_id: self.session_id,
+                        turn_id: self.current_turn_id,
                         generation,
                         text: response.text,
                         voice: self.agent_profile.as_ref().and_then(|p| p.voice.clone()),
@@ -643,8 +654,4 @@ fn audio_duration_ms(audio: &[i16], sample_rate: u32) -> u64 {
         .unwrap_or(u64::MAX)
         .saturating_mul(1000)
         / u64::from(sample_rate)
-}
-
-fn duration_ms(d: std::time::Duration) -> u64 {
-    u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
 }

@@ -22,7 +22,9 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 uuid = { version = "1.16", features = ["v4", "serde"] }
 
 [workspace.lints.clippy]
-pedantic = "deny"
+pedantic = { level = "forbid", priority = -1 }
+all      = { level = "forbid", priority = -1 }
+allow_attributes = "forbid"
 
 [workspace.lints.rust]
 warnings = "deny"

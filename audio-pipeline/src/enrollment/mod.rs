@@ -7,6 +7,7 @@ use axum::response::IntoResponse;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tracing::{error, info};
+use uuid::Uuid;
 
 use crate::state::AppState;
 use crate::tts::TtsClient;
@@ -29,9 +30,10 @@ pub async fn enroll_agent(
 ) -> impl IntoResponse {
     info!(label = %req.label, "enrolling agent voice");
 
+    let nil = Uuid::nil();
     let tts_client = TtsClient::new(state.http_client.clone(), state.settings.tts.clone());
 
-    let pcm_24k = match tts_client.synthesize_to_buffer(&req.text, None).await {
+    let pcm_24k = match tts_client.synthesize_to_buffer(&req.text, None, nil, nil).await {
         Ok(pcm) => pcm,
         Err(e) => {
             error!(error = %e, "tts synthesis failed");
@@ -49,7 +51,7 @@ pub async fn enroll_agent(
 
     let samples_16k = resample_i16(&samples_24k, 24000, 16000);
 
-    let embedding = match state.speaker_id.embed(&samples_16k).await {
+    let embedding = match state.speaker_id.embed(&samples_16k, nil, nil).await {
         Ok(emb) => emb,
         Err(e) => {
             error!(error = %e, "speaker-id embedding failed");
@@ -62,7 +64,7 @@ pub async fn enroll_agent(
 
     let speaker_id = match state
         .speaker_matcher
-        .enroll_agent(&embedding, &req.label)
+        .enroll_agent(&embedding, &req.label, nil, nil)
         .await
     {
         Ok(id) => id,

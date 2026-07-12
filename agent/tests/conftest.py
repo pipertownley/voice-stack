@@ -8,7 +8,7 @@ from openai import AsyncOpenAI
 from clients import HttpClient
 from config import AgentProfile, ProfileRepository, RuntimeConfig
 from embed import EmbedService
-from llm import LLMService
+from llm import LLMService, OpenAIProvider
 from memory import MemoryService
 from pipeline import PipelineService
 from sessions import SessionService
@@ -95,11 +95,18 @@ def mock_profile_repo(sample_profile: AgentProfile) -> ProfileRepository:
 
 
 @pytest.fixture
+def mock_ollama_client() -> MagicMock:
+    client = MagicMock()
+    client.chat = AsyncMock()
+    return client
+
+
+@pytest.fixture
 def llm_service(mock_profile_repo: ProfileRepository, tool_service: ToolService) -> LLMService:
-    return LLMService(
-        client=None,
+    return OpenAIProvider(
         profile_repo=mock_profile_repo,
         tool_service=tool_service,
+        base_url="",
     )
 
 

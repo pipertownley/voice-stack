@@ -5,6 +5,7 @@ use audio_pipeline::config::WhisperConfig;
 use audio_pipeline::whisper::WhisperClient;
 use audio_pipeline::whisper::openai::OpenAiWhisperClient;
 use reqwest::Client;
+use uuid::Uuid;
 
 fn square_wave_samples(freq_hz: u32, duration_ms: u32, sample_rate: u32) -> Vec<i16> {
     let num_samples = (usize::try_from(duration_ms).unwrap_or(usize::MAX)
@@ -36,7 +37,7 @@ async fn test_docker_whisper_transcription() {
         .send()
         .await;
 
-    if probe.is_err() || !probe.unwrap().status().is_success() {
+    if probe.is_err() || !probe.expect("probe request should complete").status().is_success() {
         eprintln!("docker-whisper not available at {url}; skipping integration test");
         return;
     }
@@ -53,14 +54,14 @@ async fn test_docker_whisper_transcription() {
     let client = OpenAiWhisperClient::new(Client::new(), config);
     let samples = square_wave_samples(440, 2000, 16000);
 
-    let result = client.transcribe(&samples, 16000).await;
+    let result = client.transcribe(&samples, 16000, Uuid::nil(), Uuid::nil()).await;
 
     assert!(
         result.is_ok(),
         "docker-whisper transcription failed: {:?}",
         result.err()
     );
-    let transcript = result.unwrap();
+    let transcript = result.expect("transcription should succeed");
     // A sine wave is not speech — the model should return empty or at most
     // a few hallucinated characters. Long output indicates a model problem.
     assert!(

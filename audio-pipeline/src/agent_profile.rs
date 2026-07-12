@@ -17,6 +17,11 @@ pub struct AgentProfile {
 ///
 /// Returns `None` when no `agent_id` is supplied (the pipeline lets the agent
 /// service fall back to its default profile).
+///
+/// # Errors
+///
+/// Returns an error if the HTTP request fails, the server returns a non-2xx
+/// status, or the response body cannot be deserialized.
 pub async fn fetch_profile(
     client: &reqwest::Client,
     agent_url: &str,

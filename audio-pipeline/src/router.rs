@@ -39,9 +39,10 @@ async fn set_speaker_label(
     State(state): State<AppState>,
     Json(req): Json<SetLabelRequest>,
 ) -> impl IntoResponse {
+    let nil = uuid::Uuid::nil();
     match state
         .speaker_matcher
-        .set_label(req.speaker_id, &req.label)
+        .set_label(req.speaker_id, &req.label, nil, nil)
         .await
     {
         Ok(()) => (StatusCode::OK, Json(serde_json::json!({"ok": true}))),

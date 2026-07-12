@@ -1,9 +1,13 @@
 use axum::{
     Router,
+    extract::Request,
+    middleware::{Next, from_fn},
+    response::Response,
     routing::{get, post, put},
 };
 use tower_http::LatencyUnit;
 use tower_http::trace::{DefaultOnResponse, TraceLayer};
+use tracing::Instrument;
 
 use crate::handler;
 use crate::state::AppState;
@@ -54,9 +58,46 @@ pub fn new(state: AppState) -> Router {
             "/speakers/{speaker_id}/turns",
             get(handler::store::load_conversation_turns),
         )
+        .layer(from_fn(trace_middleware))
         .layer(
             TraceLayer::new_for_http()
                 .on_response(DefaultOnResponse::new().latency_unit(LatencyUnit::Nanos)),
         )
         .with_state(state)
+}
+
+async fn trace_middleware(request: Request, next: Next) -> Response {
+    let session_id = request
+        .headers()
+        .get("X-Session-ID")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let turn_id = request
+        .headers()
+        .get("X-Turn-ID")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+
+    let method = request.method().clone();
+    let path = request.uri().path().to_string();
+    let span = tracing::info_span!(
+        "request",
+        service = "ai-memory",
+        session_id = %session_id,
+        turn_id = %turn_id,
+    );
+
+    let start = std::time::Instant::now();
+    let response = next.run(request).instrument(span).await;
+    let duration_ms = start.elapsed().as_millis();
+
+    tracing::info!(
+        method = %method,
+        path = %path,
+        status = %response.status(),
+        duration_ms,
+        "request completed"
+    );
+
+    response
 }

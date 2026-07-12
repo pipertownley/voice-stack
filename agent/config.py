@@ -5,7 +5,9 @@ from pathlib import Path
 
 import yaml
 
-logging.basicConfig(level=logging.INFO)
+from log_config import configure_logging
+
+configure_logging("agent")
 logger = logging.getLogger(__name__)
 
 LLM_URL = os.environ.get("LLM_URL", "")

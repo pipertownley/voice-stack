@@ -14,6 +14,7 @@ const TTS_CAPACITY: usize = 16;
 #[derive(Debug)]
 pub struct TtsJob {
     pub session_id: Uuid,
+    pub turn_id: Uuid,
     pub generation: u64,
     pub text: String,
     /// Optional per-job voice override from the selected agent profile.
@@ -78,6 +79,8 @@ async fn stream_one(
     initial_buffer_bytes: usize,
 ) {
     let tts_start = std::time::Instant::now();
+    let session_id = job.session_id;
+    let turn_id = job.turn_id;
 
     let Some(mut stream) = request_stream(&client, &job).await else {
         return;
@@ -94,7 +97,7 @@ async fn stream_one(
     loop {
         let chunk = tokio::select! {
             () = job.cancel.cancelled() => {
-                debug!(%job.session_id, "tts stream cancelled");
+                debug!(%session_id, %turn_id, "tts stream cancelled");
                 break;
             }
             chunk = stream.next() => chunk,
@@ -103,7 +106,7 @@ async fn stream_one(
         match chunk {
             Some(Ok(chunk)) => {
                 let now = std::time::Instant::now();
-                trace!(%job.session_id, bytes = chunk.len(), ms_since_last = duration_ms(now - last_chunk_time), "tts chunk");
+                trace!(%session_id, %turn_id, bytes = chunk.len(), ms_since_last = (now - last_chunk_time).as_millis(), "tts chunk");
                 last_chunk_time = now;
                 chunks += 1;
                 total_bytes += u64::try_from(chunk.len()).unwrap_or(u64::MAX);
@@ -135,11 +138,11 @@ async fn stream_one(
                 }
             }
             Some(Err(e)) => {
-                error!(%job.session_id, error = %e, "tts chunk read failed");
+                error!(%session_id, %turn_id, error = %e, "tts chunk read failed");
                 let _ = job
                     .reply
                     .send(SessionEvent::Error {
-                        session_id: job.session_id,
+                        session_id,
                         source: "tts",
                         message: e.to_string(),
                     })
@@ -152,7 +155,7 @@ async fn stream_one(
 
     flush_remaining(&job, flush_bytes, &mut buffer, &mut leftover, &mut first, tts_start).await;
 
-    debug!(%job.session_id, chunks, total_bytes, "tts stream ended");
+    debug!(%session_id, %turn_id, chunks, total_bytes, "tts stream ended");
     let _ = job
         .tts_out_tx
         .send(TtsOutput::End {
@@ -176,14 +179,14 @@ async fn request_stream(
 ) -> Option<std::pin::Pin<Box<dyn futures::Stream<Item = anyhow::Result<Bytes>> + Send>>> {
     match tokio::select! {
         () = job.cancel.cancelled() => {
-            debug!(%job.session_id, "tts cancelled before request");
+            debug!(%job.session_id, %job.turn_id, "tts cancelled before request");
             None
         }
-        res = client.synthesize(&job.text, job.voice.as_deref()) => Some(res),
+        res = client.synthesize(&job.text, job.voice.as_deref(), job.session_id, job.turn_id) => Some(res),
     } {
         Some(Ok(s)) => Some(s),
         Some(Err(e)) => {
-            error!(%job.session_id, error = %e, "tts request failed");
+            error!(%job.session_id, %job.turn_id, error = %e, "tts request failed");
             let _ = job
                 .reply
                 .send(SessionEvent::Error {
@@ -226,8 +229,8 @@ fn emit_first_byte(
     bytes: usize,
 ) {
     if std::mem::take(first) {
-        let elapsed_ms = duration_ms(tts_start.elapsed());
-        debug!(%job.session_id, elapsed_ms, bytes, "tts first byte");
+        let elapsed_ms = tts_start.elapsed().as_millis();
+        debug!(%job.session_id, %job.turn_id, elapsed_ms, bytes, "tts first byte");
         let _ = job.tts_out_tx.try_send(TtsOutput::FirstByte {
             generation: job.generation,
             elapsed_ms,
@@ -245,8 +248,4 @@ fn align_bytes(chunk: &Bytes, leftover: &mut Option<u8>) -> Vec<u8> {
         *leftover = Some(aligned.pop().unwrap());
     }
     aligned
-}
-
-fn duration_ms(d: std::time::Duration) -> u64 {
-    u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
 }

@@ -25,6 +25,7 @@ enum ClientMessage {
 #[derive(Debug, Deserialize)]
 pub struct AgentQuery {
     pub agent_id: Option<String>,
+    pub session_id: String,
 }
 
 pub async fn websocket_handler(
@@ -32,6 +33,14 @@ pub async fn websocket_handler(
     Query(query): Query<AgentQuery>,
     State(state): State<AppState>,
 ) -> Response {
+    let session_id = match Uuid::parse_str(&query.session_id) {
+        Ok(id) => id,
+        Err(e) => {
+            error!(error = %e, session_id = %query.session_id, "invalid session_id query param");
+            return StatusCode::BAD_REQUEST.into_response();
+        }
+    };
+
     let profile = match query.agent_id {
         Some(ref id) => match fetch_profile(
             &state.http_client,
@@ -52,7 +61,7 @@ pub async fn websocket_handler(
         None => None,
     };
 
-    ws.on_upgrade(move |socket| handle_socket(socket, state, profile))
+    ws.on_upgrade(move |socket| handle_socket(socket, state, profile, session_id))
 }
 
 async fn run_writer_task(
@@ -128,8 +137,13 @@ async fn run_reader_loop(
     }
 }
 
-async fn handle_socket(socket: WebSocket, state: AppState, agent_profile: Option<AgentProfile>) {
-    let session_id = Uuid::new_v4();
+async fn handle_socket(socket: WebSocket, state: AppState, agent_profile: Option<AgentProfile>, session_id: Uuid) {
+    let span = tracing::info_span!(
+        "ws_session",
+        service = "audio-pipeline",
+        %session_id,
+    );
+    let _enter = span.enter();
     info!(%session_id, agent_id = ?agent_profile.as_ref().map(|p| p.id.as_str()), "websocket connected");
 
     let (ws_sender, ws_receiver) = socket.split();

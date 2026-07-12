@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
 pub mod mock;
 pub mod openai;
@@ -15,5 +16,11 @@ pub struct Transcript {
 #[async_trait::async_trait]
 pub trait WhisperClient: Send + Sync {
     /// Transcribe a segment of 16-bit PCM audio.
-    async fn transcribe(&self, samples: &[i16], sample_rate: u32) -> anyhow::Result<Transcript>;
+    async fn transcribe(
+        &self,
+        samples: &[i16],
+        sample_rate: u32,
+        session_id: Uuid,
+        turn_id: Uuid,
+    ) -> anyhow::Result<Transcript>;
 }

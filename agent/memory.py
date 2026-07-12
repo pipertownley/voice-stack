@@ -237,4 +237,5 @@ class MemoryService:
                 lines.append(f"[{role}]: {t['text']}")
             return "\n".join(lines)
         except Exception:
+            logger.warning("load_conversation failed", exc_info=True)
             return ""

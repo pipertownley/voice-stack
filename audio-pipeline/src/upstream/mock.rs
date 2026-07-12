@@ -32,6 +32,7 @@ impl UpstreamSender for MockUpstreamSender {
     async fn send(&self, result: SegmentResult) -> anyhow::Result<Option<AgentResponse>> {
         info!(
             session_id = %result.session_id,
+            turn_id = %result.turn_id,
             text = %result.transcript.text,
             speaker_id = %result.speaker_id,
             "upstream mock send"

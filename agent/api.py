@@ -1,11 +1,11 @@
 """FastAPI application and HTTP routes for the agent service."""
 
 import logging
+import time
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from openai import AsyncOpenAI
 
 from clients import HttpClient
 from config import (
@@ -28,7 +28,8 @@ from config import (
     RuntimeConfig,
 )
 from embed import EmbedService
-from llm import LLMService
+from llm import LLMService, create_provider
+from log_config import get_logger, reset_trace_ids, set_trace_ids
 from memory import MemoryService
 from models import (
     AgentResponse,
@@ -42,7 +43,8 @@ from pipeline import PipelineService
 from sessions import SessionService
 from tools import ToolService
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
+stdlib_logger = logging.getLogger(__name__)
 
 
 @asynccontextmanager
@@ -88,14 +90,12 @@ async def lifespan(app: FastAPI):
         pipeline_service=pipeline_service,
     )
 
-    client: AsyncOpenAI | None = None
-    if LLM_URL:
-        client = AsyncOpenAI(base_url=LLM_URL, api_key=LLM_API_KEY)
-    llm_service = LLMService(
-        client=client,
+    llm_service = create_provider(
+        provider=LLM_PROVIDER,
         profile_repo=profile_repo,
         tool_service=tool_service,
-        provider=LLM_PROVIDER,
+        base_url=LLM_URL,
+        api_key=LLM_API_KEY,
     )
     session_service = SessionService(
         llm_service=llm_service,
@@ -130,6 +130,42 @@ def create_app() -> FastAPI:
         allow_methods=["*"],
         allow_headers=["*"],
     )
+
+    @app.middleware("http")
+    async def trace_middleware(request: Request, call_next):
+        sid = request.headers.get("X-Session-ID", "")
+        tid = request.headers.get("X-Turn-ID", "")
+        tokens = set_trace_ids(sid, tid)
+
+        body_size = request.headers.get("content-length", "0")
+        logger.info(
+            "incoming request",
+            method=request.method,
+            path=request.url.path,
+            body_size=int(body_size) if body_size.isdigit() else 0,
+        )
+        start = time.monotonic()
+
+        try:
+            response = await call_next(request)
+        except Exception:
+            duration_ms = int((time.monotonic() - start) * 1000)
+            stdlib_logger.exception(
+                "request failed: %s %s (%dms)", request.method, request.url.path, duration_ms
+            )
+            reset_trace_ids(tokens)
+            raise
+
+        duration_ms = int((time.monotonic() - start) * 1000)
+        logger.info(
+            "incoming response",
+            method=request.method,
+            path=request.url.path,
+            status=response.status_code,
+            duration_ms=duration_ms,
+        )
+        reset_trace_ids(tokens)
+        return response
 
     @app.get("/profiles", response_model=list[ProfileSummary])
     async def list_profiles(request: Request):
@@ -229,6 +265,7 @@ def create_app() -> FastAPI:
             previous = await memory_service.load_conversation(speaker_id)
 
         if llm_service.client is None:
+            stdlib_logger.warning("LLM client not configured, echoing input")
             response_text = payload.transcript.get("text", "")
             thinking = None
             tool_calls = None
@@ -244,6 +281,7 @@ def create_app() -> FastAPI:
                 messages=messages,
                 speaker_id=speaker_id,
                 profile=profile,
+                speaker_label=payload.speaker_label,
             )
 
         session_service.add_turn(
@@ -265,6 +303,15 @@ def create_app() -> FastAPI:
         )
 
         session_service.schedule_idle_cleanup(payload.session_id)
+
+        logger.info(
+            "agent response sending",
+            text_length=len(response_text),
+            has_thinking=thinking is not None,
+            tool_calls_count=len(tool_calls) if tool_calls else 0,
+        )
+        if stdlib_logger.isEnabledFor(logging.DEBUG):
+            stdlib_logger.debug("agent response body: %s", response_text[:2000])
 
         return AgentResponse(text=response_text, thinking=thinking, tool_calls=tool_calls)
 

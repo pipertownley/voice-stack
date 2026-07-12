@@ -21,7 +21,10 @@ async fn setup() -> (ContainerAsync<GenericImage>, PostgresStorage) {
         .await
         .expect("pgvector container started");
 
-    let port = container.get_host_port_ipv4(5432).await.unwrap();
+    let port = container
+        .get_host_port_ipv4(5432)
+        .await
+        .expect("get mapped port");
     let url = format!("postgres://test:test@127.0.0.1:{port}/test_db");
 
     let pool = loop {
@@ -34,7 +37,10 @@ async fn setup() -> (ContainerAsync<GenericImage>, PostgresStorage) {
         }
     };
     let storage = PostgresStorage::new(pool);
-    storage.initialize().await.expect("storage initialized");
+    storage
+        .initialize()
+        .await
+        .expect("storage initialized");
 
     (container, storage)
 }
@@ -43,15 +49,24 @@ async fn setup() -> (ContainerAsync<GenericImage>, PostgresStorage) {
 async fn test_upsert_and_get_speaker() {
     let (_container, storage) = setup().await;
 
-    let id = storage.upsert_speaker("test-agent", "agent").await.unwrap();
+    let id = storage
+        .upsert_speaker("test-agent", "agent")
+        .await
+        .expect("upsert_speaker should succeed");
     assert!(!id.is_nil());
 
-    let speaker = storage.get_speaker(id).await.unwrap().unwrap();
+    let speaker = storage
+        .get_speaker(id)
+        .await
+        .expect("get_speaker should succeed")
+        .expect("speaker should exist");
     assert_eq!(speaker.name.as_deref(), Some("test-agent"));
     assert_eq!(speaker.role, "agent");
 
-    // Upsert same name + role deduplicates
-    let id2 = storage.upsert_speaker("test-agent", "agent").await.unwrap();
+    let id2 = storage
+        .upsert_speaker("test-agent", "agent")
+        .await
+        .expect("second upsert_speaker should succeed");
     assert_eq!(id2, id);
 }
 
@@ -59,7 +74,10 @@ async fn test_upsert_and_get_speaker() {
 async fn test_get_speaker_not_found() {
     let (_container, storage) = setup().await;
 
-    let result = storage.get_speaker(uuid::Uuid::new_v4()).await.unwrap();
+    let result = storage
+        .get_speaker(uuid::Uuid::new_v4())
+        .await
+        .expect("get_speaker should succeed");
     assert!(result.is_none());
 }
 
@@ -67,10 +85,17 @@ async fn test_get_speaker_not_found() {
 async fn test_create_user_speaker() {
     let (_container, storage) = setup().await;
 
-    let id = storage.create_user_speaker().await.unwrap();
+    let id = storage
+        .create_user_speaker()
+        .await
+        .expect("create_user_speaker should succeed");
     assert!(!id.is_nil());
 
-    let speaker = storage.get_speaker(id).await.unwrap().unwrap();
+    let speaker = storage
+        .get_speaker(id)
+        .await
+        .expect("get_speaker should succeed")
+        .expect("speaker should exist");
     assert!(speaker.name.is_none());
     assert_eq!(speaker.role, "user");
 }
@@ -79,11 +104,21 @@ async fn test_create_user_speaker() {
 async fn test_set_speaker_name() {
     let (_container, storage) = setup().await;
 
-    let id = storage.upsert_speaker("old-name", "user").await.unwrap();
+    let id = storage
+        .upsert_speaker("old-name", "user")
+        .await
+        .expect("upsert_speaker should succeed");
 
-    storage.set_speaker_name(id, "new-name").await.unwrap();
+    storage
+        .set_speaker_name(id, "new-name")
+        .await
+        .expect("set_speaker_name should succeed");
 
-    let speaker = storage.get_speaker(id).await.unwrap().unwrap();
+    let speaker = storage
+        .get_speaker(id)
+        .await
+        .expect("get_speaker should succeed")
+        .expect("speaker should exist");
     assert_eq!(speaker.name.as_deref(), Some("new-name"));
 }
 
@@ -91,7 +126,10 @@ async fn test_set_speaker_name() {
 async fn test_health_check() {
     let (_container, storage) = setup().await;
 
-    let result = storage.health_check().await.unwrap();
+    let result = storage
+        .health_check()
+        .await
+        .expect("health_check should succeed");
     assert_eq!(result, "ok");
 }
 
@@ -99,18 +137,31 @@ async fn test_health_check() {
 async fn test_insert_and_search_embeddings() {
     let (_container, storage) = setup().await;
 
-    let speaker_a = storage.upsert_speaker("alice", "user").await.unwrap();
-    let speaker_b = storage.upsert_speaker("bob", "user").await.unwrap();
+    let speaker_a = storage
+        .upsert_speaker("alice", "user")
+        .await
+        .expect("upsert_speaker alice should succeed");
+    let speaker_b = storage
+        .upsert_speaker("bob", "user")
+        .await
+        .expect("upsert_speaker bob should succeed");
 
-    // Orthogonal embeddings
     let emb_a: Vec<f32> = vec![1.0; 256];
     let emb_b: Vec<f32> = vec![-1.0; 256];
 
-    storage.insert_embedding(speaker_a, &emb_a).await.unwrap();
-    storage.insert_embedding(speaker_b, &emb_b).await.unwrap();
+    storage
+        .insert_embedding(speaker_a, &emb_a)
+        .await
+        .expect("insert_embedding for alice should succeed");
+    storage
+        .insert_embedding(speaker_b, &emb_b)
+        .await
+        .expect("insert_embedding for bob should succeed");
 
-    // Search with emb_a — should match alice first
-    let results = storage.search_embeddings(&emb_a, 10, None).await.unwrap();
+    let results = storage
+        .search_embeddings(&emb_a, 10, None)
+        .await
+        .expect("search_embeddings should succeed");
     assert_eq!(results.len(), 2);
     assert_eq!(results[0].speaker_id, speaker_a);
     assert!(results[0].distance < results[1].distance);
@@ -122,18 +173,23 @@ async fn test_insert_and_search_embeddings() {
 async fn test_search_embeddings_max_distance_filter() {
     let (_container, storage) = setup().await;
 
-    let speaker = storage.upsert_speaker("alice", "user").await.unwrap();
+    let speaker = storage
+        .upsert_speaker("alice", "user")
+        .await
+        .expect("upsert_speaker should succeed");
     let mut emb: Vec<f32> = vec![0.0; 256];
     emb[0] = 1.0;
-    storage.insert_embedding(speaker, &emb).await.unwrap();
+    storage
+        .insert_embedding(speaker, &emb)
+        .await
+        .expect("insert_embedding should succeed");
 
-    // Orthogonal vector — cosine distance ~1.0
     let mut query: Vec<f32> = vec![0.0; 256];
     query[1] = 1.0;
     let results = storage
         .search_embeddings(&query, 10, Some(0.01))
         .await
-        .unwrap();
+        .expect("search_embeddings should succeed");
     assert!(results.is_empty());
 }
 
@@ -141,20 +197,30 @@ async fn test_search_embeddings_max_distance_filter() {
 async fn test_purge_old_embeddings() {
     let (_container, storage) = setup().await;
 
-    let speaker = storage.upsert_speaker("alice", "user").await.unwrap();
+    let speaker = storage
+        .upsert_speaker("alice", "user")
+        .await
+        .expect("upsert_speaker should succeed");
     let emb: Vec<f32> = vec![0.5; 256];
 
-    // Insert 5 embeddings
     for _ in 0..5 {
-        storage.insert_embedding(speaker, &emb).await.unwrap();
+        storage
+            .insert_embedding(speaker, &emb)
+            .await
+            .expect("insert_embedding should succeed");
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 
-    // Purge with window=0 days (should drop all but the newest 2)
-    let purged = storage.purge_old_embeddings(2, 0).await.unwrap();
+    let purged = storage
+        .purge_old_embeddings(2, 0)
+        .await
+        .expect("purge_old_embeddings should succeed");
     assert!(purged > 0);
 
-    let results = storage.search_embeddings(&emb, 10, None).await.unwrap();
+    let results = storage
+        .search_embeddings(&emb, 10, None)
+        .await
+        .expect("search_embeddings should succeed");
     assert_eq!(results.len(), 2);
 }
 
@@ -162,48 +228,50 @@ async fn test_purge_old_embeddings() {
 async fn test_upsert_get_list_memories() {
     let (_container, storage) = setup().await;
 
-    let speaker = storage.upsert_speaker("alice", "user").await.unwrap();
+    let speaker = storage
+        .upsert_speaker("alice", "user")
+        .await
+        .expect("upsert_speaker should succeed");
 
     storage
-        .upsert_memory(speaker, "user_name", json!("Alice"), "identity", None)
+        .upsert_memory(speaker, "user_name", json!("Alice"), "identity", None, None)
         .await
-        .unwrap();
+        .expect("upsert_memory user_name should succeed");
     storage
-        .upsert_memory(speaker, "favorite_color", json!("blue"), "preference", None)
+        .upsert_memory(speaker, "favorite_color", json!("blue"), "preference", None, None)
         .await
-        .unwrap();
+        .expect("upsert_memory favorite_color should succeed");
 
-    // Get single
     let mem = storage
-        .get_memory(speaker, "user_name")
+        .get_memory(speaker, "user_name", None)
         .await
-        .unwrap()
-        .unwrap();
+        .expect("get_memory should succeed")
+        .expect("memory should exist");
     assert_eq!(mem.key, "user_name");
     assert_eq!(mem.category, "identity");
 
-    // List all
-    let all = storage.list_memories(speaker).await.unwrap();
+    let all = storage
+        .list_memories(speaker, None)
+        .await
+        .expect("list_memories should succeed");
     assert_eq!(all.len(), 2);
 
-    // List by category
     let prefs = storage
-        .list_memories_by_category(speaker, "preference")
+        .list_memories_by_category(speaker, "preference", None)
         .await
-        .unwrap();
+        .expect("list_memories_by_category should succeed");
     assert_eq!(prefs.len(), 1);
     assert_eq!(prefs[0].key, "favorite_color");
 
-    // Upsert updates
     storage
-        .upsert_memory(speaker, "user_name", json!("Bob"), "identity", None)
+        .upsert_memory(speaker, "user_name", json!("Bob"), "identity", None, None)
         .await
-        .unwrap();
+        .expect("upsert_memory update should succeed");
     let updated = storage
-        .get_memory(speaker, "user_name")
+        .get_memory(speaker, "user_name", None)
         .await
-        .unwrap()
-        .unwrap();
+        .expect("get_memory should succeed")
+        .expect("memory should exist");
     assert_eq!(updated.content, json!("Bob"));
 }
 
@@ -211,9 +279,15 @@ async fn test_upsert_get_list_memories() {
 async fn test_get_memory_not_found() {
     let (_container, storage) = setup().await;
 
-    let speaker = storage.upsert_speaker("alice", "user").await.unwrap();
+    let speaker = storage
+        .upsert_speaker("alice", "user")
+        .await
+        .expect("upsert_speaker should succeed");
 
-    let result = storage.get_memory(speaker, "nonexistent").await.unwrap();
+    let result = storage
+        .get_memory(speaker, "nonexistent", None)
+        .await
+        .expect("get_memory should succeed");
     assert!(result.is_none());
 }
 
@@ -221,7 +295,10 @@ async fn test_get_memory_not_found() {
 async fn test_save_and_load_conversation_turns() {
     let (_container, storage) = setup().await;
 
-    let speaker = storage.upsert_speaker("alice", "user").await.unwrap();
+    let speaker = storage
+        .upsert_speaker("alice", "user")
+        .await
+        .expect("upsert_speaker should succeed");
 
     let now = chrono::Utc::now();
     let turns = vec![
@@ -248,9 +325,12 @@ async fn test_save_and_load_conversation_turns() {
     storage
         .save_conversation_turns(speaker, "session-1", &turns, None)
         .await
-        .unwrap();
+        .expect("save_conversation_turns should succeed");
 
-    let loaded = storage.load_conversation_turns(speaker, 100).await.unwrap();
+    let loaded = storage
+        .load_conversation_turns(speaker, 100)
+        .await
+        .expect("load_conversation_turns should succeed");
     assert_eq!(loaded.len(), 2);
     assert_eq!(loaded[0].text, "hello");
     assert_eq!(loaded[1].text, "hi there");
@@ -261,7 +341,10 @@ async fn test_save_and_load_conversation_turns() {
 async fn test_load_conversation_turns_limit() {
     let (_container, storage) = setup().await;
 
-    let speaker = storage.upsert_speaker("alice", "user").await.unwrap();
+    let speaker = storage
+        .upsert_speaker("alice", "user")
+        .await
+        .expect("upsert_speaker should succeed");
     let now = chrono::Utc::now();
 
     for i in 0..5 {
@@ -277,22 +360,33 @@ async fn test_load_conversation_turns_limit() {
         storage
             .save_conversation_turns(speaker, "s", &turns, None)
             .await
-            .unwrap();
+            .expect("save_conversation_turns should succeed");
     }
 
-    let loaded = storage.load_conversation_turns(speaker, 3).await.unwrap();
+    let loaded = storage
+        .load_conversation_turns(speaker, 3)
+        .await
+        .expect("load_conversation_turns should succeed");
     assert_eq!(loaded.len(), 3);
     assert_eq!(loaded[0].text, "msg-2");
-    assert_eq!(loaded.last().unwrap().text, "msg-4");
+    assert_eq!(
+        loaded
+            .last()
+            .expect("loaded should have elements")
+            .text,
+        "msg-4"
+    );
 }
 
 #[tokio::test]
 async fn test_facts_to_memories_migration() {
     let (_container, storage) = setup().await;
 
-    let speaker = storage.upsert_speaker("alice", "user").await.unwrap();
+    let speaker = storage
+        .upsert_speaker("alice", "user")
+        .await
+        .expect("upsert_speaker should succeed");
 
-    // Create the legacy speaker_facts table directly
     sqlx::query(
         r"
         CREATE TABLE IF NOT EXISTS speaker_facts (
@@ -305,36 +399,37 @@ async fn test_facts_to_memories_migration() {
         )
         ",
     )
-    .execute(storage.pool())
+    .execute(&storage.pool)
     .await
-    .unwrap();
+    .expect("create speaker_facts table should succeed");
 
     sqlx::query("INSERT INTO speaker_facts (speaker_id, key, value) VALUES ($1, $2, $3)")
         .bind(speaker)
         .bind("some-key")
         .bind("some-value")
-        .execute(storage.pool())
+        .execute(&storage.pool)
         .await
-        .unwrap();
+        .expect("insert into speaker_facts should succeed");
 
-    // Re-initialize to trigger migration
-    storage.initialize().await.unwrap();
+    storage
+        .initialize()
+        .await
+        .expect("re-initialize should trigger migration");
 
     let mem = storage
-        .get_memory(speaker, "some-key")
+        .get_memory(speaker, "some-key", None)
         .await
-        .unwrap()
-        .unwrap();
+        .expect("get_memory should succeed")
+        .expect("migrated memory should exist");
     assert_eq!(mem.category, "general");
     assert_eq!(mem.content, json!("some-value"));
 
-    // Verify old table is dropped
     let exists = sqlx::query_scalar::<_, bool>(
         "SELECT EXISTS(SELECT 1 FROM information_schema.tables WHERE table_name = 'speaker_facts')",
     )
-    .fetch_one(storage.pool())
+    .fetch_one(&storage.pool)
     .await
-    .unwrap();
+    .expect("query for table existence should succeed");
     assert!(!exists);
 }
 
@@ -342,7 +437,10 @@ async fn test_facts_to_memories_migration() {
 async fn test_search_memories_by_embedding() {
     let (_container, storage) = setup().await;
 
-    let speaker = storage.upsert_speaker("alice", "user").await.unwrap();
+    let speaker = storage
+        .upsert_speaker("alice", "user")
+        .await
+        .expect("upsert_speaker should succeed");
     let emb_food: Vec<f32> = vec![0.1; 768];
     let emb_name: Vec<f32> = vec![0.5; 768];
 
@@ -353,9 +451,10 @@ async fn test_search_memories_by_embedding() {
             json!("likes pickles"),
             "preference",
             Some(&emb_food),
+            None,
         )
         .await
-        .unwrap();
+        .expect("upsert_memory food should succeed");
     storage
         .upsert_memory(
             speaker,
@@ -363,15 +462,15 @@ async fn test_search_memories_by_embedding() {
             json!("Alice"),
             "identity",
             Some(&emb_name),
+            None,
         )
         .await
-        .unwrap();
+        .expect("upsert_memory user_name should succeed");
 
-    // Search with embedding similar to food
     let results = storage
-        .search_memories(speaker, &emb_food, 5)
+        .search_memories(speaker, &emb_food, 5, None)
         .await
-        .unwrap();
+        .expect("search_memories should succeed");
     assert!(!results.is_empty());
     assert_eq!(results[0].key, "food");
     assert!(results[0].distance < 1.0);
@@ -381,16 +480,19 @@ async fn test_search_memories_by_embedding() {
 async fn test_search_memories_no_embeddings_returns_empty() {
     let (_container, storage) = setup().await;
 
-    let speaker = storage.upsert_speaker("alice", "user").await.unwrap();
-    storage
-        .upsert_memory(speaker, "old_fact", json!("no embedding"), "general", None)
+    let speaker = storage
+        .upsert_speaker("alice", "user")
         .await
-        .unwrap();
+        .expect("upsert_speaker should succeed");
+    storage
+        .upsert_memory(speaker, "old_fact", json!("no embedding"), "general", None, None)
+        .await
+        .expect("upsert_memory should succeed");
 
     let results = storage
-        .search_memories(speaker, &vec![0.0; 768], 5)
+        .search_memories(speaker, &vec![0.0; 768], 5, None)
         .await
-        .unwrap();
+        .expect("search_memories should succeed");
     assert!(results.is_empty());
 }
 
@@ -398,7 +500,10 @@ async fn test_search_memories_no_embeddings_returns_empty() {
 async fn test_search_turns_by_embedding() {
     let (_container, storage) = setup().await;
 
-    let speaker = storage.upsert_speaker("alice", "user").await.unwrap();
+    let speaker = storage
+        .upsert_speaker("alice", "user")
+        .await
+        .expect("upsert_speaker should succeed");
     let now = chrono::Utc::now();
 
     let turns = vec![ConversationTurn {
@@ -414,12 +519,12 @@ async fn test_search_turns_by_embedding() {
     storage
         .save_conversation_turns(speaker, "s", &turns, Some(&embeddings))
         .await
-        .unwrap();
+        .expect("save_conversation_turns should succeed");
 
     let results = storage
         .search_turns(speaker, &vec![0.2; 768], 10)
         .await
-        .unwrap();
+        .expect("search_turns should succeed");
     assert_eq!(results.len(), 1);
     assert_eq!(results[0].text, "I love pizza");
 }
@@ -428,7 +533,10 @@ async fn test_search_turns_by_embedding() {
 async fn test_search_turns_empty_when_no_embeddings() {
     let (_container, storage) = setup().await;
 
-    let speaker = storage.upsert_speaker("alice", "user").await.unwrap();
+    let speaker = storage
+        .upsert_speaker("alice", "user")
+        .await
+        .expect("upsert_speaker should succeed");
     let now = chrono::Utc::now();
 
     let turns = vec![ConversationTurn {
@@ -443,11 +551,11 @@ async fn test_search_turns_empty_when_no_embeddings() {
     storage
         .save_conversation_turns(speaker, "s", &turns, None)
         .await
-        .unwrap();
+        .expect("save_conversation_turns should succeed");
 
     let results = storage
         .search_turns(speaker, &vec![0.0; 768], 10)
         .await
-        .unwrap();
+        .expect("search_turns should succeed");
     assert!(results.is_empty());
 }

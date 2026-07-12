@@ -77,10 +77,10 @@ async fn spawn_matcher_server(
             }
         }));
 
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind listener");
+    let port = listener.local_addr().expect("get local addr").port();
     let handle = tokio::spawn(async move {
-        axum::serve(listener, app).await.unwrap();
+        axum::serve(listener, app).await.expect("server should run");
     });
     (port, handle)
 }
@@ -115,7 +115,10 @@ async fn test_matcher_identify_returns_known_user() {
     .await;
 
     let matcher = build_matcher(port, 0.5);
-    let result = matcher.identify(&vec![0.1; 256]).await.unwrap();
+    let result = matcher
+        .identify(&vec![0.1; 256], Uuid::nil(), Uuid::nil())
+        .await
+        .expect("identify should succeed");
 
     assert_eq!(result.id, speaker_id);
     assert_eq!(result.label.as_deref(), Some("Alice"));
@@ -137,7 +140,10 @@ async fn test_matcher_identify_returns_known_agent() {
     .await;
 
     let matcher = build_matcher(port, 0.5);
-    let result = matcher.identify(&vec![0.1; 256]).await.unwrap();
+    let result = matcher
+        .identify(&vec![0.1; 256], Uuid::nil(), Uuid::nil())
+        .await
+        .expect("identify should succeed");
 
     assert_eq!(result.id, speaker_id);
     assert_eq!(result.label.as_deref(), Some("MyBot"));
@@ -154,7 +160,10 @@ async fn test_matcher_identify_no_match_creates_user() {
     let (port, _server) = spawn_matcher_server(json!([]), new_id, captured.clone()).await;
 
     let matcher = build_matcher(port, 0.5);
-    let result = matcher.identify(&vec![0.1; 256]).await.unwrap();
+    let result = matcher
+        .identify(&vec![0.1; 256], Uuid::nil(), Uuid::nil())
+        .await
+        .expect("identify should succeed");
 
     assert_eq!(result.id, new_id);
     assert!(result.label.is_none());
@@ -176,9 +185,9 @@ async fn test_matcher_enroll_agent() {
 
     let matcher = build_matcher(port, 0.5);
     let id = matcher
-        .enroll_agent(&vec![0.5; 256], "test-bot")
+        .enroll_agent(&vec![0.5; 256], "test-bot", Uuid::nil(), Uuid::nil())
         .await
-        .unwrap();
+        .expect("enroll_agent should succeed");
     assert_eq!(id, agent_id);
 
     let calls = captured.lock().await;
@@ -193,7 +202,10 @@ async fn test_matcher_enroll_user() {
     let (port, _server) = spawn_matcher_server(json!([]), user_id, captured.clone()).await;
 
     let matcher = build_matcher(port, 0.5);
-    let id = matcher.enroll_user(&vec![0.5; 256], "Piper").await.unwrap();
+    let id = matcher
+        .enroll_user(&vec![0.5; 256], "Piper", Uuid::nil(), Uuid::nil())
+        .await
+        .expect("enroll_user should succeed");
     assert_eq!(id, user_id);
 
     let calls = captured.lock().await;
@@ -209,7 +221,10 @@ async fn test_matcher_set_label() {
     let (port, _server) = spawn_matcher_server(json!([]), Uuid::nil(), captured.clone()).await;
 
     let matcher = build_matcher(port, 0.5);
-    matcher.set_label(speaker_id, "NewName").await.unwrap();
+    matcher
+        .set_label(speaker_id, "NewName", Uuid::nil(), Uuid::nil())
+        .await
+        .expect("set_label should succeed");
 
     let calls = captured.lock().await;
     assert!(calls.iter().any(|c| c["endpoint"] == "set_name"));
@@ -226,13 +241,12 @@ async fn test_matcher_accumulate_inserts_embedding() {
     matcher
         .accumulate(
             speaker_id,
-            audio_pipeline::ai_memory::SpeakerRole::User,
-            None,
             &vec![0.3; 256],
-            None,
+            Uuid::nil(),
+            Uuid::nil(),
         )
         .await
-        .unwrap();
+        .expect("accumulate should succeed");
 
     let calls = captured.lock().await;
     assert!(calls.iter().any(|c| c["endpoint"] == "insert_embedding"));

@@ -50,28 +50,56 @@ impl AiMemoryClient {
         &self,
         embedding: &[f32],
         max_distance: Option<f64>,
+        session_id: Uuid,
+        turn_id: Uuid,
     ) -> anyhow::Result<Option<SpeakerMatchResult>> {
         let mut body = json!({ "embedding": embedding, "limit": 3 });
         if let Some(d) = max_distance {
             body["max_distance"] = json!(d);
         }
 
+        let url = self.url("/embeddings/search");
+        let start = std::time::Instant::now();
+        tracing::info!(
+            %session_id, %turn_id,
+            method = "POST", url = %url,
+            "outgoing request"
+        );
+
         let response = self
             .client
-            .post(self.url("/embeddings/search"))
+            .post(&url)
             .header("X-Agent-Id", self.header_value())
+            .header("X-Session-ID", session_id.to_string())
+            .header("X-Turn-ID", turn_id.to_string())
             .json(&body)
             .timeout(std::time::Duration::from_millis(self.config.timeout_ms))
             .send()
             .await?;
 
         let status = response.status();
+        let duration_ms = start.elapsed().as_millis();
+
         if !status.is_success() {
             let body = response.text().await.unwrap_or_default();
+            tracing::warn!(
+                %session_id, %turn_id,
+                status = %status, duration_ms,
+                response_body = %body,
+                "outgoing response (error)"
+            );
             anyhow::bail!("identify_speaker failed: {status} {body}");
         }
 
-        let results: Vec<SpeakerMatchResult> = response.json().await?;
+        let resp_body = response.bytes().await.unwrap_or_default();
+        tracing::info!(
+            %session_id, %turn_id,
+            status = %status, duration_ms,
+            body_size = resp_body.len(),
+            "outgoing response"
+        );
+
+        let results: Vec<SpeakerMatchResult> = serde_json::from_slice(&resp_body)?;
         Ok(results.into_iter().next())
     }
 
@@ -81,29 +109,61 @@ impl AiMemoryClient {
     ///
     /// Returns an error if the HTTP request fails, the server returns a non-2xx
     /// status, or the `speaker_id` in the response is missing or invalid.
-    pub async fn create_user_speaker(&self, embedding: &[f32]) -> anyhow::Result<Uuid> {
+    pub async fn create_user_speaker(
+        &self,
+        embedding: &[f32],
+        session_id: Uuid,
+        turn_id: Uuid,
+    ) -> anyhow::Result<Uuid> {
+        let url = self.url("/speakers/user");
+        let start = std::time::Instant::now();
+        tracing::info!(
+            %session_id, %turn_id,
+            method = "POST", url = %url,
+            "outgoing request"
+        );
+
         let response = self
             .client
-            .post(self.url("/speakers/user"))
+            .post(&url)
             .header("X-Agent-Id", self.header_value())
+            .header("X-Session-ID", session_id.to_string())
+            .header("X-Turn-ID", turn_id.to_string())
             .json(&json!({}))
             .timeout(std::time::Duration::from_millis(self.config.timeout_ms))
             .send()
             .await?;
 
         let status = response.status();
+        let duration_ms = start.elapsed().as_millis();
+
         if !status.is_success() {
             let body = response.text().await.unwrap_or_default();
+            tracing::warn!(
+                %session_id, %turn_id,
+                status = %status, duration_ms,
+                response_body = %body,
+                "outgoing response (error)"
+            );
             anyhow::bail!("create_user_speaker failed: {status} {body}");
         }
 
-        let v: serde_json::Value = response.json().await?;
+        let resp_body = response.bytes().await.unwrap_or_default();
+        tracing::info!(
+            %session_id, %turn_id,
+            status = %status, duration_ms,
+            body_size = resp_body.len(),
+            "outgoing response"
+        );
+
+        let v: serde_json::Value = serde_json::from_slice(&resp_body)?;
         let speaker_id: Uuid = v["speaker_id"]
             .as_str()
             .ok_or_else(|| anyhow::anyhow!("missing speaker_id"))?
             .parse()?;
 
-        self.insert_embedding(speaker_id, embedding).await?;
+        self.insert_embedding(speaker_id, embedding, session_id, turn_id)
+            .await?;
         Ok(speaker_id)
     }
 
@@ -117,21 +177,47 @@ impl AiMemoryClient {
         &self,
         speaker_id: Uuid,
         embedding: &[f32],
+        session_id: Uuid,
+        turn_id: Uuid,
     ) -> anyhow::Result<()> {
+        let url = self.url(&format!("/speakers/{speaker_id}/embeddings"));
+        let start = std::time::Instant::now();
+        tracing::info!(
+            %session_id, %turn_id,
+            method = "POST", url = %url,
+            "outgoing request"
+        );
+
         let response = self
             .client
-            .post(self.url(&format!("/speakers/{speaker_id}/embeddings")))
+            .post(&url)
             .header("X-Agent-Id", self.header_value())
+            .header("X-Session-ID", session_id.to_string())
+            .header("X-Turn-ID", turn_id.to_string())
             .json(&json!({ "embedding": embedding }))
             .timeout(std::time::Duration::from_millis(self.config.timeout_ms))
             .send()
             .await?;
 
         let status = response.status();
+        let duration_ms = start.elapsed().as_millis();
+
         if !status.is_success() {
             let body = response.text().await.unwrap_or_default();
+            tracing::warn!(
+                %session_id, %turn_id,
+                status = %status, duration_ms,
+                response_body = %body,
+                "outgoing response (error)"
+            );
             anyhow::bail!("insert_embedding failed: {status} {body}");
         }
+
+        tracing::info!(
+            %session_id, %turn_id,
+            status = %status, duration_ms,
+            "outgoing response"
+        );
         Ok(())
     }
 
@@ -141,29 +227,62 @@ impl AiMemoryClient {
     ///
     /// Returns an error if the HTTP request fails, the server returns a non-2xx
     /// status, or the `speaker_id` in the response is missing or invalid.
-    pub async fn enroll_agent(&self, label: &str, embedding: &[f32]) -> anyhow::Result<Uuid> {
+    pub async fn enroll_agent(
+        &self,
+        label: &str,
+        embedding: &[f32],
+        session_id: Uuid,
+        turn_id: Uuid,
+    ) -> anyhow::Result<Uuid> {
+        let url = self.url("/speakers");
+        let start = std::time::Instant::now();
+        tracing::info!(
+            %session_id, %turn_id,
+            method = "POST", url = %url,
+            "outgoing request"
+        );
+
         let response = self
             .client
-            .post(self.url("/speakers"))
+            .post(&url)
             .header("X-Agent-Id", self.header_value())
+            .header("X-Session-ID", session_id.to_string())
+            .header("X-Turn-ID", turn_id.to_string())
             .json(&json!({ "name": label, "role": "agent" }))
             .timeout(std::time::Duration::from_millis(self.config.timeout_ms))
             .send()
             .await?;
 
         let status = response.status();
+        let duration_ms = start.elapsed().as_millis();
+
         if !status.is_success() {
             let body = response.text().await.unwrap_or_default();
+            tracing::warn!(
+                %session_id, %turn_id,
+                status = %status, duration_ms,
+                response_body = %body,
+                "outgoing response (error)"
+            );
             anyhow::bail!("enroll_agent failed: {status} {body}");
         }
 
-        let v: serde_json::Value = response.json().await?;
+        let resp_body = response.bytes().await.unwrap_or_default();
+        tracing::info!(
+            %session_id, %turn_id,
+            status = %status, duration_ms,
+            body_size = resp_body.len(),
+            "outgoing response"
+        );
+
+        let v: serde_json::Value = serde_json::from_slice(&resp_body)?;
         let speaker_id: Uuid = v["speaker_id"]
             .as_str()
             .ok_or_else(|| anyhow::anyhow!("missing speaker_id"))?
             .parse()?;
 
-        self.insert_embedding(speaker_id, embedding).await?;
+        self.insert_embedding(speaker_id, embedding, session_id, turn_id)
+            .await?;
         Ok(speaker_id)
     }
 
@@ -173,21 +292,51 @@ impl AiMemoryClient {
     ///
     /// Returns an error if the HTTP request fails or the server returns a non-2xx
     /// status.
-    pub async fn set_speaker_name(&self, speaker_id: Uuid, name: &str) -> anyhow::Result<()> {
+    pub async fn set_speaker_name(
+        &self,
+        speaker_id: Uuid,
+        name: &str,
+        session_id: Uuid,
+        turn_id: Uuid,
+    ) -> anyhow::Result<()> {
+        let url = self.url(&format!("/speakers/{speaker_id}/name"));
+        let start = std::time::Instant::now();
+        tracing::info!(
+            %session_id, %turn_id,
+            method = "PUT", url = %url,
+            "outgoing request"
+        );
+
         let response = self
             .client
-            .put(self.url(&format!("/speakers/{speaker_id}/name")))
+            .put(&url)
             .header("X-Agent-Id", self.header_value())
+            .header("X-Session-ID", session_id.to_string())
+            .header("X-Turn-ID", turn_id.to_string())
             .json(&json!({ "name": name }))
             .timeout(std::time::Duration::from_millis(self.config.timeout_ms))
             .send()
             .await?;
 
         let status = response.status();
+        let duration_ms = start.elapsed().as_millis();
+
         if !status.is_success() {
             let body = response.text().await.unwrap_or_default();
+            tracing::warn!(
+                %session_id, %turn_id,
+                status = %status, duration_ms,
+                response_body = %body,
+                "outgoing response (error)"
+            );
             anyhow::bail!("set_speaker_name failed: {status} {body}");
         }
+
+        tracing::info!(
+            %session_id, %turn_id,
+            status = %status, duration_ms,
+            "outgoing response"
+        );
         Ok(())
     }
 
@@ -203,21 +352,47 @@ impl AiMemoryClient {
         key: &str,
         content: serde_json::Value,
         category: &str,
+        session_id: Uuid,
+        turn_id: Uuid,
     ) -> anyhow::Result<()> {
+        let url = self.url(&format!("/speakers/{speaker_id}/memories"));
+        let start = std::time::Instant::now();
+        tracing::info!(
+            %session_id, %turn_id,
+            method = "POST", url = %url,
+            "outgoing request"
+        );
+
         let response = self
             .client
-            .post(self.url(&format!("/speakers/{speaker_id}/memories")))
+            .post(&url)
             .header("X-Agent-Id", self.header_value())
+            .header("X-Session-ID", session_id.to_string())
+            .header("X-Turn-ID", turn_id.to_string())
             .json(&json!({ "key": key, "content": content, "category": category }))
             .timeout(std::time::Duration::from_millis(self.config.timeout_ms))
             .send()
             .await?;
 
         let status = response.status();
+        let duration_ms = start.elapsed().as_millis();
+
         if !status.is_success() {
             let body = response.text().await.unwrap_or_default();
+            tracing::warn!(
+                %session_id, %turn_id,
+                status = %status, duration_ms,
+                response_body = %body,
+                "outgoing response (error)"
+            );
             anyhow::bail!("upsert_memory failed: {status} {body}");
         }
+
+        tracing::info!(
+            %session_id, %turn_id,
+            status = %status, duration_ms,
+            "outgoing response"
+        );
         Ok(())
     }
 }

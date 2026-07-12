@@ -84,6 +84,15 @@ body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-
 
   <div class="panel" id="panel">
     <div class="panel-section">
+      <h3>Session</h3>
+      <label>Session ID</label>
+      <div style="display:flex;align-items:center;gap:6px">
+        <code id="session-id" style="font-size:11px;color:#888;flex:1;word-break:break-all;min-width:0">--</code>
+        <button id="copy-session" class="btn" style="padding:2px 8px;font-size:11px;background:#333" onclick="copySessionId()">Copy</button>
+      </div>
+    </div>
+
+    <div class="panel-section">
       <h3>Agent</h3>
       <label>Profile</label>
       <select id="agent-select" class="agent-select" onchange="onAgentChange()">
@@ -350,9 +359,20 @@ function setStatus(text, cls) {
   el.className = 'status' + (cls ? ' ' + cls : '');
 }
 
+function copySessionId() {
+  if (!currentSessionId) return;
+  navigator.clipboard.writeText(currentSessionId).then(() => {
+    const btn = document.getElementById('copy-session');
+    btn.textContent = 'Copied!';
+    setTimeout(() => { btn.textContent = 'Copy'; }, 1500);
+  });
+}
+
 function updateVU(value) {
   document.getElementById('vu-fill').style.width = Math.min(value * 100, 100) + '%';
 }
+
+let currentSessionId = null;
 
 async function startSession() {
   if (sessionActive) return;
@@ -382,9 +402,14 @@ async function startSession() {
     }
     updateVuMeter();
 
-    const wsUrl = currentProfileId
-      ? CONFIG.ws_url + (CONFIG.ws_url.includes('?') ? '&' : '?') + 'agent_id=' + encodeURIComponent(currentProfileId)
-      : CONFIG.ws_url;
+    currentSessionId = crypto.randomUUID();
+    document.getElementById('session-id').textContent = currentSessionId;
+    document.getElementById('session-info').textContent = 'session: ' + currentSessionId.substring(0, 8);
+
+    let wsUrl = CONFIG.ws_url + (CONFIG.ws_url.includes('?') ? '&' : '?') + 'session_id=' + currentSessionId;
+    if (currentProfileId) {
+      wsUrl += '&agent_id=' + encodeURIComponent(currentProfileId);
+    }
     ws = new WebSocket(wsUrl);
     ws.binaryType = 'arraybuffer';
 

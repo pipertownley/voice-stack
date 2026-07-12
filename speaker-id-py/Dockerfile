@@ -10,7 +10,7 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY model/ ./model/
-COPY main.py .
+COPY main.py log_config.py .
 
 EXPOSE 3001
 ENV MODEL_PATH=model/speakerCNN_scratch.plt

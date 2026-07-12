@@ -1,4 +1,4 @@
-"""Tests for the LLM service."""
+"""Tests for LLM providers."""
 
 import json
 from unittest.mock import AsyncMock, MagicMock
@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from config import AgentProfile
-from llm import LLMService
+from llm import OllamaProvider, OpenAIProvider
 from memory import MemoryService
 from models import SegmentPayload
 from tools import ToolService
@@ -38,6 +38,20 @@ def make_response(message: MagicMock) -> MagicMock:
     return resp
 
 
+def make_ollama_message(**kwargs) -> MagicMock:
+    msg = MagicMock()
+    msg.content = kwargs.get("content", "")
+    msg.thinking = kwargs.get("thinking")
+    msg.tool_calls = kwargs.get("tool_calls")
+    return msg
+
+
+def make_ollama_response(message: MagicMock) -> MagicMock:
+    resp = MagicMock()
+    resp.message = message
+    return resp
+
+
 def thinking_profile(sample_profile: AgentProfile) -> AgentProfile:
     profile = AgentProfile(
         id=sample_profile.id,
@@ -59,8 +73,8 @@ def thinking_profile(sample_profile: AgentProfile) -> AgentProfile:
 
 
 def test_build_prompt_system_only(payload: SegmentPayload, sample_profile: AgentProfile):
-    llm_service = LLMService(client=None, profile_repo=MagicMock(), tool_service=MagicMock())
-    messages = llm_service.build_prompt(payload, sample_profile, previous="", history=[])
+    provider = OpenAIProvider(profile_repo=MagicMock(), tool_service=MagicMock(), base_url="")
+    messages = provider.build_prompt(payload, sample_profile, previous="", history=[])
 
     assert messages[0]["role"] == "system"
     assert sample_profile.prompt in messages[0]["content"]
@@ -69,12 +83,12 @@ def test_build_prompt_system_only(payload: SegmentPayload, sample_profile: Agent
 
 
 def test_build_prompt_includes_history(payload: SegmentPayload, sample_profile: AgentProfile):
-    llm_service = LLMService(client=None, profile_repo=MagicMock(), tool_service=MagicMock())
+    provider = OpenAIProvider(profile_repo=MagicMock(), tool_service=MagicMock(), base_url="")
     history = [
         {"role": "user", "text": " earlier", "speaker": "User"},
         {"role": "agent", "text": " reply", "reasoning": "because"},
     ]
-    messages = llm_service.build_prompt(payload, sample_profile, previous="prev", history=history)
+    messages = provider.build_prompt(payload, sample_profile, previous="prev", history=history)
 
     assert any("prev" in m.get("content", "") for m in messages)
     assert any(m.get("role") == "assistant" and m.get("reasoning_content") == "because" for m in messages)
@@ -82,9 +96,9 @@ def test_build_prompt_includes_history(payload: SegmentPayload, sample_profile: 
 
 @pytest.mark.asyncio
 async def test_run_llm_returns_fallback_when_no_client(payload: SegmentPayload, sample_profile: AgentProfile):
-    llm_service = LLMService(client=None, profile_repo=MagicMock(), tool_service=MagicMock())
-    messages = llm_service.build_prompt(payload, sample_profile, previous="", history=[])
-    text, thinking, tool_calls = await llm_service.run_llm(messages)
+    provider = OpenAIProvider(profile_repo=MagicMock(), tool_service=MagicMock(), base_url="")
+    messages = provider.build_prompt(payload, sample_profile, previous="", history=[])
+    text, thinking, tool_calls = await provider.run_llm(messages)
 
     assert text == "no LLM configured"
     assert thinking is None
@@ -98,15 +112,16 @@ async def test_run_llm_returns_text(
     sample_profile: AgentProfile,
     mock_client: MagicMock,
 ):
-    llm_service = LLMService(
-        client=mock_client,
+    provider = OpenAIProvider(
         profile_repo=mock_profile_repo,
         tool_service=tool_service,
+        base_url="",
     )
+    provider.client = mock_client
     msg = make_message(content="  Hi there  ")
     mock_client.chat.completions.create = AsyncMock(return_value=make_response(msg))
 
-    text, thinking, tool_calls = await llm_service.run_llm([{"role": "user", "content": "hi"}], profile=sample_profile)
+    text, thinking, tool_calls = await provider.run_llm([{"role": "user", "content": "hi"}], profile=sample_profile)
 
     assert text == "Hi there"
     assert thinking is None
@@ -121,11 +136,12 @@ async def test_run_llm_executes_tool_call(
     mock_client: MagicMock,
     memory_service: MemoryService,
 ):
-    llm_service = LLMService(
-        client=mock_client,
+    provider = OpenAIProvider(
         profile_repo=mock_profile_repo,
         tool_service=tool_service,
+        base_url="",
     )
+    provider.client = mock_client
 
     tc = MagicMock()
     tc.id = "tc1"
@@ -138,7 +154,7 @@ async def test_run_llm_executes_tool_call(
 
     memory_service.remember_fact = AsyncMock(return_value="saved")
 
-    text, thinking, tool_calls = await llm_service.run_llm(
+    text, thinking, tool_calls = await provider.run_llm(
         [{"role": "user", "content": "hi"}], speaker_id="spk1", profile=sample_profile
     )
 
@@ -156,11 +172,12 @@ async def test_run_llm_logs_error_and_returns_fallback(
     mock_client: MagicMock,
     caplog,
 ):
-    llm_service = LLMService(
-        client=mock_client,
+    provider = OpenAIProvider(
         profile_repo=mock_profile_repo,
         tool_service=tool_service,
+        base_url="",
     )
+    provider.client = mock_client
 
     class FakeError(Exception):
         def __init__(self, message, status_code, code, param, body):
@@ -180,7 +197,7 @@ async def test_run_llm_logs_error_and_returns_fallback(
     mock_client.chat.completions.create = AsyncMock(side_effect=err)
 
     with caplog.at_level("ERROR"):
-        text, thinking, tool_calls = await llm_service.run_llm(
+        text, thinking, tool_calls = await provider.run_llm(
             [{"role": "user", "content": "hi"}], profile=sample_profile
         )
 
@@ -192,23 +209,23 @@ async def test_run_llm_logs_error_and_returns_fallback(
 
 
 @pytest.mark.asyncio
-async def test_run_llm_openai_thinking_enabled_sends_reasoning_effort_and_extra_body(
+async def test_openai_thinking_enabled_sends_reasoning_effort_and_extra_body(
     mock_profile_repo: MagicMock,
     tool_service: ToolService,
     sample_profile: AgentProfile,
     mock_client: MagicMock,
 ):
-    llm_service = LLMService(
-        client=mock_client,
+    provider = OpenAIProvider(
         profile_repo=mock_profile_repo,
         tool_service=tool_service,
-        provider="openai",
+        base_url="",
     )
+    provider.client = mock_client
     profile = thinking_profile(sample_profile)
     msg = make_message(content="ok", reasoning_content="step-by-step")
     mock_client.chat.completions.create = AsyncMock(return_value=make_response(msg))
 
-    text, thinking, _ = await llm_service.run_llm(
+    text, thinking, _ = await provider.run_llm(
         [{"role": "user", "content": "hi"}], profile=profile
     )
 
@@ -220,27 +237,28 @@ async def test_run_llm_openai_thinking_enabled_sends_reasoning_effort_and_extra_
 
 
 @pytest.mark.asyncio
-async def test_run_llm_ollama_thinking_enabled_sends_no_reasoning_params(
+async def test_ollama_thinking_enabled_sends_think_param(
     mock_profile_repo: MagicMock,
     tool_service: ToolService,
     sample_profile: AgentProfile,
-    mock_client: MagicMock,
+    mock_ollama_client: MagicMock,
 ):
-    llm_service = LLMService(
-        client=mock_client,
+    provider = OllamaProvider(
         profile_repo=mock_profile_repo,
         tool_service=tool_service,
-        provider="ollama",
+        base_url="",
     )
+    provider.client = mock_ollama_client
     profile = thinking_profile(sample_profile)
-    msg = make_message(content="ok", reasoning="ollama reasoning")
-    mock_client.chat.completions.create = AsyncMock(return_value=make_response(msg))
+    msg = make_ollama_message(content="ok", thinking="ollama reasoning")
+    mock_ollama_client.chat = AsyncMock(return_value=make_ollama_response(msg))
 
-    text, thinking, _ = await llm_service.run_llm(
+    text, thinking, _ = await provider.run_llm(
         [{"role": "user", "content": "hi"}], profile=profile
     )
 
-    call_kwargs = mock_client.chat.completions.create.await_args.kwargs
+    call_kwargs = mock_ollama_client.chat.await_args.kwargs
+    assert call_kwargs["think"] == "high"
     assert "reasoning_effort" not in call_kwargs
     assert "extra_body" not in call_kwargs
     assert text == "ok"
@@ -248,50 +266,51 @@ async def test_run_llm_ollama_thinking_enabled_sends_no_reasoning_params(
 
 
 @pytest.mark.asyncio
-async def test_run_llm_ollama_thinking_disabled_sends_reasoning_effort_none(
+async def test_ollama_thinking_disabled_sends_think_false(
     mock_profile_repo: MagicMock,
     tool_service: ToolService,
     sample_profile: AgentProfile,
-    mock_client: MagicMock,
+    mock_ollama_client: MagicMock,
 ):
-    llm_service = LLMService(
-        client=mock_client,
+    provider = OllamaProvider(
         profile_repo=mock_profile_repo,
         tool_service=tool_service,
-        provider="ollama",
+        base_url="",
     )
-    msg = make_message(content="ok")
-    mock_client.chat.completions.create = AsyncMock(return_value=make_response(msg))
+    provider.client = mock_ollama_client
+    msg = make_ollama_message(content="ok")
+    mock_ollama_client.chat = AsyncMock(return_value=make_ollama_response(msg))
 
-    text, thinking, _ = await llm_service.run_llm(
+    text, thinking, _ = await provider.run_llm(
         [{"role": "user", "content": "hi"}], profile=sample_profile
     )
 
-    call_kwargs = mock_client.chat.completions.create.await_args.kwargs
-    assert call_kwargs["reasoning_effort"] == "none"
+    call_kwargs = mock_ollama_client.chat.await_args.kwargs
+    assert call_kwargs["think"] is False
+    assert "reasoning_effort" not in call_kwargs
     assert "extra_body" not in call_kwargs
     assert text == "ok"
     assert thinking is None
 
 
 @pytest.mark.asyncio
-async def test_run_llm_ollama_reads_thinking_field_fallback(
+async def test_ollama_reads_thinking_field(
     mock_profile_repo: MagicMock,
     tool_service: ToolService,
     sample_profile: AgentProfile,
-    mock_client: MagicMock,
+    mock_ollama_client: MagicMock,
 ):
-    llm_service = LLMService(
-        client=mock_client,
+    provider = OllamaProvider(
         profile_repo=mock_profile_repo,
         tool_service=tool_service,
-        provider="ollama",
+        base_url="",
     )
+    provider.client = mock_ollama_client
     profile = thinking_profile(sample_profile)
-    msg = make_message(content="ok", thinking="native thinking")
-    mock_client.chat.completions.create = AsyncMock(return_value=make_response(msg))
+    msg = make_ollama_message(content="ok", thinking="native thinking")
+    mock_ollama_client.chat = AsyncMock(return_value=make_ollama_response(msg))
 
-    _, thinking, _ = await llm_service.run_llm(
+    _, thinking, _ = await provider.run_llm(
         [{"role": "user", "content": "hi"}], profile=profile
     )
 

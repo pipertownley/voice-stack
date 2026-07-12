@@ -12,6 +12,7 @@ const ASR_CAPACITY: usize = 32;
 #[derive(Debug)]
 pub struct AsrJob {
     pub session_id: Uuid,
+    pub turn_id: Uuid,
     pub segment_generation: u64,
     pub audio: Arc<[i16]>,
     pub sample_rate: u32,
@@ -45,9 +46,9 @@ impl AsrActor {
                     let start = std::time::Instant::now();
                     let padded = pad_audio(&job.audio, job.sample_rate);
 
-                    match whisper.transcribe(&padded, job.sample_rate).await {
+                    match whisper.transcribe(&padded, job.sample_rate, job.session_id, job.turn_id).await {
                         Ok(transcript) => {
-                            let latency_ms = duration_ms(start.elapsed());
+                            let latency_ms = start.elapsed().as_millis();
                             let duration_ms = u64::try_from(job.audio.len())
                                 .unwrap_or(u64::MAX)
                                 .saturating_mul(1000)
@@ -55,6 +56,7 @@ impl AsrActor {
                                 .unwrap_or(u64::MAX);
                             info!(
                                 %job.session_id,
+                                %job.turn_id,
                                 segment_generation = job.segment_generation,
                                 latency_ms,
                                 duration_ms,
@@ -75,7 +77,7 @@ impl AsrActor {
                                 .await;
                         }
                         Err(e) => {
-                            error!(%job.session_id, error = %e, "asr failed");
+                            error!(%job.session_id, %job.turn_id, error = %e, "asr failed");
                             let _ = job
                                 .reply
                                 .send(SessionEvent::Error {
@@ -102,8 +104,4 @@ fn pad_audio(audio: &[i16], sample_rate: u32) -> Vec<i16> {
     padded.extend_from_slice(audio);
     padded.resize(padded.len() + pad_len, 0i16);
     padded
-}
-
-fn duration_ms(d: std::time::Duration) -> u64 {
-    u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
 }

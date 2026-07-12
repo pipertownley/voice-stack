@@ -3,3 +3,4 @@ uvicorn[standard]>=0.29
 numpy>=1.26
 torch>=2.0,<3.0
 torchaudio>=2.0,<3.0
+structlog>=24.1

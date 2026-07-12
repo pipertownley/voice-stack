@@ -4,6 +4,7 @@ use axum::routing::post;
 use axum::{Json, Router};
 use futures::StreamExt;
 use tokio::net::TcpListener;
+use uuid::Uuid;
 
 async fn spawn_tts_server() -> (u16, tokio::task::JoinHandle<()>) {
     let app = Router::new().route(
@@ -15,14 +16,14 @@ async fn spawn_tts_server() -> (u16, tokio::task::JoinHandle<()>) {
             axum::http::Response::builder()
                 .header("content-type", "audio/pcm")
                 .body(axum::body::Body::from(pcm))
-                .unwrap()
+                .expect("building response should succeed")
         }),
     );
 
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind listener");
+    let port = listener.local_addr().expect("get local addr").port();
     let handle = tokio::spawn(async move {
-        axum::serve(listener, app).await.unwrap();
+        axum::serve(listener, app).await.expect("server should run");
     });
     (port, handle)
 }
@@ -44,7 +45,10 @@ async fn test_synthesize_to_buffer() {
     let (port, _server) = spawn_tts_server().await;
     let client = tts_client(port);
 
-    let buffer = client.synthesize_to_buffer("hello", None).await.unwrap();
+    let buffer = client
+        .synthesize_to_buffer("hello", None, Uuid::nil(), Uuid::nil())
+        .await
+        .expect("synthesize_to_buffer should succeed");
     assert!(!buffer.is_empty());
 }
 
@@ -53,10 +57,13 @@ async fn test_synthesize_stream() {
     let (port, _server) = spawn_tts_server().await;
     let client = tts_client(port);
 
-    let mut stream = client.synthesize("hello", None).await.unwrap();
+    let mut stream = client
+        .synthesize("hello", None, Uuid::nil(), Uuid::nil())
+        .await
+        .expect("synthesize should succeed");
     let mut count = 0;
     while let Some(chunk) = stream.next().await {
-        let chunk = chunk.unwrap();
+        let chunk = chunk.expect("stream chunk should be ok");
         count += chunk.len();
     }
     assert!(count > 0);

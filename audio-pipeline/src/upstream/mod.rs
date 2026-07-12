@@ -8,6 +8,7 @@ pub mod mock;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SegmentResult {
     pub session_id: uuid::Uuid,
+    pub turn_id: uuid::Uuid,
     pub transcript: whisper::Transcript,
     pub speaker_id: uuid::Uuid,
     pub speaker_label: Option<String>,
@@ -19,29 +20,6 @@ pub struct SegmentResult {
     /// Optional agent profile id selected for this session via the `?agent_id=` query param.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent_profile_id: Option<String>,
-}
-
-impl SegmentResult {
-    #[must_use]
-    pub fn new(
-        session_id: uuid::Uuid,
-        transcript: whisper::Transcript,
-        speaker_id: uuid::Uuid,
-        speaker_label: Option<String>,
-        seg_start_epoch_ms: i64,
-        seg_start: std::time::Instant,
-        agent_profile_id: Option<String>,
-    ) -> Self {
-        Self {
-            session_id,
-            transcript,
-            speaker_id,
-            speaker_label,
-            seg_start_epoch_ms,
-            seg_start,
-            agent_profile_id,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

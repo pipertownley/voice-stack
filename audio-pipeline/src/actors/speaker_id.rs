@@ -14,6 +14,7 @@ const SPEAKER_ID_CAPACITY: usize = 32;
 #[derive(Debug)]
 pub struct SpeakerIdJob {
     pub session_id: Uuid,
+    pub turn_id: Uuid,
     pub segment_generation: u64,
     pub audio: Arc<[i16]>,
     pub duration_ms: u64,
@@ -50,10 +51,10 @@ impl SpeakerIdActor {
                 let speaker_matcher = speaker_matcher.clone();
                 tokio::spawn(async move {
                     let start = std::time::Instant::now();
-                    let embedding = match speaker_id.embed(&job.audio).await {
+                    let embedding = match speaker_id.embed(&job.audio, job.session_id, job.turn_id).await {
                         Ok(e) => e,
                         Err(e) => {
-                            error!(%job.session_id, error = %e, "speaker-id embedding failed");
+                            error!(%job.session_id, %job.turn_id, error = %e, "speaker-id embedding failed");
                             let _ = job
                                 .reply
                                 .send(SessionEvent::Error {
@@ -66,11 +67,12 @@ impl SpeakerIdActor {
                         }
                     };
 
-                    match speaker_matcher.identify(&embedding).await {
+                    match speaker_matcher.identify(&embedding, job.session_id, job.turn_id).await {
                         Ok(speaker) => {
-                            let latency_ms = duration_ms(start.elapsed());
+                            let latency_ms = start.elapsed().as_millis();
                             debug!(
                                 %job.session_id,
+                                %job.turn_id,
                                 ?speaker,
                                 latency_ms,
                                 "speaker identified"
@@ -82,14 +84,13 @@ impl SpeakerIdActor {
                                 if let Err(e) = speaker_matcher
                                     .accumulate(
                                         speaker.id,
-                                        speaker.role,
-                                        speaker.label.clone(),
                                         &embedding,
-                                        None,
+                                        job.session_id,
+                                        job.turn_id,
                                     )
                                     .await
                                 {
-                                    error!(%job.session_id, error = %e, "speaker accumulate failed");
+                                    error!(%job.session_id, %job.turn_id, error = %e, "speaker accumulate failed");
                                 }
                             }
 
@@ -104,7 +105,7 @@ impl SpeakerIdActor {
                                 .await;
                         }
                         Err(e) => {
-                            error!(%job.session_id, error = %e, "speaker matching failed");
+                            error!(%job.session_id, %job.turn_id, error = %e, "speaker matching failed");
                             let _ = job
                                 .reply
                                 .send(SessionEvent::Error {
@@ -122,8 +123,4 @@ impl SpeakerIdActor {
 
         SpeakerIdActorHandle(tx)
     }
-}
-
-fn duration_ms(d: std::time::Duration) -> u64 {
-    u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
 }

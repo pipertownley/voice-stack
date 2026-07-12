@@ -82,7 +82,7 @@ async fn spawn_mock_server(mock: MockAiMemory) -> (u16, tokio::task::JoinHandle<
                 move |Path(speaker_id): Path<uuid::Uuid>, Json(body): Json<serde_json::Value>| {
                     let ns = ns.clone();
                     async move {
-                        let name = body["name"].as_str().unwrap().to_string();
+                        let name = body["name"].as_str().expect("name field present").to_string();
                         *ns.lock().await = Some((speaker_id, name));
                         Json(json!({"ok": true}))
                     }
@@ -96,7 +96,7 @@ async fn spawn_mock_server(mock: MockAiMemory) -> (u16, tokio::task::JoinHandle<
                 move |Path(speaker_id): Path<uuid::Uuid>, Json(body): Json<serde_json::Value>| {
                     let mem = mem.clone();
                     async move {
-                        let key = body["key"].as_str().unwrap().to_string();
+                        let key = body["key"].as_str().expect("key field present").to_string();
                         let content = body["content"].clone();
                         let category = body["category"].as_str().unwrap_or("general").to_string();
                         mem.lock().await.push((speaker_id, key, content, category));
@@ -106,10 +106,10 @@ async fn spawn_mock_server(mock: MockAiMemory) -> (u16, tokio::task::JoinHandle<
             }),
         );
 
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind listener");
+    let port = listener.local_addr().expect("get local addr").port();
     let handle = tokio::spawn(async move {
-        axum::serve(listener, app).await.unwrap();
+        axum::serve(listener, app).await.expect("server should run");
     });
     (port, handle)
 }
@@ -144,10 +144,10 @@ async fn test_identify_speaker_returns_match() {
     let client = client(port);
 
     let result = client
-        .identify_speaker(&vec![0.1; 256], Some(0.5))
+        .identify_speaker(&vec![0.1; 256], Some(0.5), uuid::Uuid::nil(), uuid::Uuid::nil())
         .await
-        .unwrap()
-        .unwrap();
+        .expect("identify_speaker should succeed")
+        .expect("should have a match");
     assert_eq!(result.speaker_id, match_id);
     assert_eq!(result.speaker_name.as_deref(), Some("Alice"));
     assert_eq!(result.speaker_role, "user");
@@ -166,9 +166,9 @@ async fn test_identify_speaker_no_match_returns_none() {
     let client = client(port);
 
     let result = client
-        .identify_speaker(&vec![0.1; 256], None)
+        .identify_speaker(&vec![0.1; 256], None, uuid::Uuid::nil(), uuid::Uuid::nil())
         .await
-        .unwrap();
+        .expect("identify_speaker should succeed");
     assert!(result.is_none());
 }
 
@@ -187,7 +187,10 @@ async fn test_create_user_speaker() {
     let client = client(port);
 
     let embedding = vec![0.5; 256];
-    let speaker_id = client.create_user_speaker(&embedding).await.unwrap();
+    let speaker_id = client
+        .create_user_speaker(&embedding, uuid::Uuid::nil(), uuid::Uuid::nil())
+        .await
+        .expect("create_user_speaker should succeed");
     assert_eq!(speaker_id, new_id);
 
     let inserted = emb_inserted.lock().await;
@@ -212,9 +215,9 @@ async fn test_insert_embedding() {
 
     let embedding = vec![0.3; 256];
     client
-        .insert_embedding(speaker_id, &embedding)
+        .insert_embedding(speaker_id, &embedding, uuid::Uuid::nil(), uuid::Uuid::nil())
         .await
-        .unwrap();
+        .expect("insert_embedding should succeed");
 
     let inserted = emb_inserted.lock().await;
     assert_eq!(inserted.len(), 1);
@@ -236,7 +239,10 @@ async fn test_enroll_agent() {
     let client = client(port);
 
     let embedding = vec![0.7; 256];
-    let id = client.enroll_agent("test-bot", &embedding).await.unwrap();
+    let id = client
+        .enroll_agent("test-bot", &embedding, uuid::Uuid::nil(), uuid::Uuid::nil())
+        .await
+        .expect("enroll_agent should succeed");
     assert_eq!(id, agent_id);
 
     let inserted = emb_inserted.lock().await;
@@ -257,7 +263,10 @@ async fn test_set_speaker_name() {
     let (port, _server) = spawn_mock_server(mock).await;
     let client = client(port);
 
-    client.set_speaker_name(speaker_id, "Piper").await.unwrap();
+    client
+        .set_speaker_name(speaker_id, "Piper", uuid::Uuid::nil(), uuid::Uuid::nil())
+        .await
+        .expect("set_speaker_name should succeed");
 
     let recorded = name_set.lock().await;
     assert_eq!(
@@ -281,9 +290,16 @@ async fn test_upsert_memory() {
     let client = client(port);
 
     client
-        .upsert_memory(speaker_id, "user_name", json!("Alice"), "identity")
+        .upsert_memory(
+            speaker_id,
+            "user_name",
+            json!("Alice"),
+            "identity",
+            uuid::Uuid::nil(),
+            uuid::Uuid::nil(),
+        )
         .await
-        .unwrap();
+        .expect("upsert_memory should succeed");
 
     let recorded = mem_upserted.lock().await;
     assert_eq!(recorded.len(), 1);

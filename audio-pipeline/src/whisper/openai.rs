@@ -3,6 +3,7 @@ use std::io::Cursor;
 use hound::{WavSpec, WavWriter};
 use reqwest::multipart::{Form, Part};
 use serde::Deserialize;
+use uuid::Uuid;
 
 use super::{Transcript, WhisperClient};
 use crate::config::WhisperConfig;
@@ -37,9 +38,15 @@ impl OpenAiWhisperClient {
 
 #[async_trait::async_trait]
 impl WhisperClient for OpenAiWhisperClient {
-    async fn transcribe(&self, samples: &[i16], sample_rate: u32) -> anyhow::Result<Transcript> {
+    async fn transcribe(
+        &self,
+        samples: &[i16],
+        sample_rate: u32,
+        session_id: Uuid,
+        turn_id: Uuid,
+    ) -> anyhow::Result<Transcript> {
         let wav = Self::encode_wav(samples, sample_rate)?;
-        let part = Part::bytes(wav)
+        let part = Part::bytes(wav.clone())
             .file_name("segment.wav")
             .mime_str("audio/wav")?;
 
@@ -56,10 +63,23 @@ impl WhisperClient for OpenAiWhisperClient {
             form = form.text("without_timestamps", "true");
         }
 
+        let url = format!("{}/audio/transcriptions", self.config.url);
+        tracing::info!(
+            %session_id, %turn_id,
+            method = "POST",
+            url = %url,
+            body_size = wav.len(),
+            sample_count = samples.len(),
+            "outgoing request"
+        );
+
+        let start = std::time::Instant::now();
         let mut request = self
             .client
-            .post(format!("{}/audio/transcriptions", self.config.url))
+            .post(&url)
             .multipart(form)
+            .header("X-Session-ID", session_id.to_string())
+            .header("X-Turn-ID", turn_id.to_string())
             .timeout(std::time::Duration::from_millis(self.config.timeout_ms));
 
         if let Some(key) = &self.config.api_key {
@@ -68,16 +88,40 @@ impl WhisperClient for OpenAiWhisperClient {
 
         let response = request.send().await?;
         let status = response.status();
+        let duration_ms = start.elapsed().as_millis();
+
         if !status.is_success() {
             let body = response.text().await.unwrap_or_default();
+            tracing::warn!(
+                %session_id, %turn_id,
+                status = %status,
+                duration_ms,
+                response_body = %body,
+                "outgoing response (error)"
+            );
             anyhow::bail!("whisper returned {status}: {body}");
         }
 
-        let verbose: VerboseTranscriptionResponse = response.json().await?;
+        let body = response.bytes().await.unwrap_or_default();
+        tracing::info!(
+            %session_id, %turn_id,
+            status = %status,
+            duration_ms,
+            body_size = body.len(),
+            "outgoing response"
+        );
+
+        let verbose: VerboseTranscriptionResponse = serde_json::from_slice(&body)?;
+        tracing::debug!(
+            %session_id, %turn_id,
+            text = %verbose.text,
+            "whisper transcript received"
+        );
         let metrics = SegmentMetrics::from_segments(&verbose.segments);
 
         if should_reject(&metrics, &self.config) {
             tracing::debug!(
+                %session_id, %turn_id,
                 text = %verbose.text,
                 ?metrics,
                 "whisper segment rejected by confidence thresholds"

@@ -135,12 +135,22 @@ class ToolService:
         self.memory = memory_service
         self.pipeline = pipeline_service
 
-    def get_profile_tools(self, profile) -> list[dict[str, Any]]:
-        """Return tools filtered by the profile's allowed_tools list."""
+    def get_profile_tools(self, profile, speaker_label: str | None = None) -> list[dict[str, Any]]:
+        """Return tools filtered by the profile's allowed_tools list.
+
+        If the speaker is already known (label is not None and not 'Unknown'),
+        omit set_speaker_name since it's unnecessary.
+        """
         if profile.allowed_tools is None:
-            return TOOLS
-        allowed = set(profile.allowed_tools)
-        return [t for t in TOOLS if t["function"]["name"] in allowed]
+            tools = TOOLS
+        else:
+            allowed = set(profile.allowed_tools)
+            tools = [t for t in TOOLS if t["function"]["name"] in allowed]
+
+        if speaker_label and speaker_label != "Unknown":
+            tools = [t for t in tools if t["function"]["name"] != "set_speaker_name"]
+
+        return tools
 
     def make_tool_map(self, speaker_id: str | None, profile) -> dict[str, Any]:
         """Return a mapping from tool name to callable bound to the current speaker."""

@@ -1,14 +1,19 @@
 import os
+import time
 from contextlib import asynccontextmanager
 
 import numpy as np
 import torch
-from fastapi import FastAPI, Request, Response
+from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
+from log_config import configure_logging, get_logger, reset_trace_ids, set_trace_ids
 from model import SpeakerEmbeddingCNN
+
+configure_logging("speaker-id")
+logger = get_logger(__name__)
 
 EXPECTED_CONTENT_TYPE = "audio/L16;rate=16000"
 MODEL_PATH = os.environ.get("MODEL_PATH", "model/speakerCNN.plt")
@@ -38,15 +43,50 @@ def infer_device() -> torch.device:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     global model, model_device
-    print(f"loading model from {MODEL_PATH}")
+    logger.info("loading model", path=MODEL_PATH)
     model = load_model(MODEL_PATH)
     model_device = infer_device()
     model = model.to(model_device)
-    print(f"moved model to {model_device}")
+    logger.info("model loaded", device=str(model_device))
     yield
 
 
 app = FastAPI(title="speaker-id", lifespan=lifespan)
+
+
+@app.middleware("http")
+async def trace_middleware(request: Request, call_next):
+    sid = request.headers.get("X-Session-ID", "")
+    tid = request.headers.get("X-Turn-ID", "")
+    tokens = set_trace_ids(sid, tid)
+
+    body_size = request.headers.get("content-length", "0")
+    logger.info(
+        "incoming request",
+        method=request.method,
+        path=request.url.path,
+        body_size=int(body_size) if body_size.isdigit() else 0,
+    )
+    start = time.monotonic()
+
+    try:
+        response = await call_next(request)
+    except Exception:
+        duration_ms = int((time.monotonic() - start) * 1000)
+        logger.exception("request failed", method=request.method, path=request.url.path, duration_ms=duration_ms)
+        reset_trace_ids(tokens)
+        raise
+
+    duration_ms = int((time.monotonic() - start) * 1000)
+    logger.info(
+        "incoming response",
+        method=request.method,
+        path=request.url.path,
+        status=response.status_code,
+        duration_ms=duration_ms,
+    )
+    reset_trace_ids(tokens)
+    return response
 
 
 class EmbedResponse(BaseModel):
@@ -87,8 +127,10 @@ async def embed(request: Request):
         samples = np.frombuffer(body, dtype=np.int16).astype(np.float32) / 32768.0
         waveform = torch.from_numpy(samples).unsqueeze(0).to(model_device)
         embedding = await run_in_threadpool(model.embed, waveform)
+        logger.info("embed completed", sample_count=len(samples), embedding_dim=len(embedding))
         return EmbedResponse(embedding=embedding)
     except Exception as e:
+        logger.exception("embed failed")
         return JSONResponse(
             status_code=500,
             content={"error": f"embedding failed: {e}"},

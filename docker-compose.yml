@@ -42,6 +42,7 @@ services:
       dockerfile: Dockerfile
     environment:
       DEVICE: cpu
+      LOG_LEVEL: info
     ports:
       - "3001:3001"
     depends_on:
@@ -63,19 +64,18 @@ services:
       #LLM_API_KEY: ${LLM_API_KEY}
       #LLM_MODEL: deepseek-v4-flash
       LLM_URL: http://riptide.local:11434/v1
-      LLM_MODEL: "qwen3:1.7b"
+      LLM_MODEL: "qwen3.5:4b"
       LLM_PROVIDER: "ollama"
       LLM_API_KEY: "none"
       AI_MEMORY_URL: http://ai-memory:3000
       PIPELINE_URL: http://audio-pipeline:3002
       AGENT_SESSION_TIMEOUT_SECS: "1800"
       AGENTS_CONFIG_PATH: /app/agents
-      THINKING_ENABLED: "true"
+      THINKING_ENABLED: "false"
       REASONING_EFFORT: high
       OLLAMA_URL: http://riptide.local:11434
       EMBED_MODEL: nomic-embed-text
-    volumes:
-      - ./agent/agents:/app/agents:ro
+      LOG_LEVEL: info
     ports:
       - "3003:3003"
     depends_on:
@@ -110,6 +110,7 @@ services:
       SESSION_MIN_TURN_WORDS: "2"
       VAD_MIN_SILENCE_DURATION_MS: "800"
       UPSTREAM_URL: http://agent:3003
+      UPSTREAM_TIMEOUT_MS: "60000"
       TTS_URL: http://riptide.local:8000
       TTS_VOICE: "spanish_female_01"
       TTS_MAX_NEW_TOKENS: "4096"

@@ -4,6 +4,7 @@ use std::time::Duration;
 use audio_pipeline::ai_memory::AiMemoryClient;
 use audio_pipeline::config::AiMemoryConfig;
 use reqwest::Client;
+use uuid::Uuid;
 
 #[tokio::test]
 async fn test_ai_memory_speaker_lifecycle() {
@@ -17,7 +18,7 @@ async fn test_ai_memory_speaker_lifecycle() {
         .send()
         .await;
 
-    if probe.is_err() || !probe.unwrap().status().is_success() {
+    if probe.is_err() || !probe.expect("probe request should complete").status().is_success() {
         eprintln!("ai-memory not available at {url}; skipping integration test");
         return;
     }
@@ -33,22 +34,22 @@ async fn test_ai_memory_speaker_lifecycle() {
     let embedding: Vec<f32> = (0..256u16).map(|i| f32::from(i) / 256.0).collect();
 
     let speaker_id = client
-        .enroll_agent("test-agent", &embedding)
+        .enroll_agent("test-agent", &embedding, Uuid::nil(), Uuid::nil())
         .await
         .expect("enroll agent failed");
 
     let result = client
-        .identify_speaker(&embedding, Some(0.1))
+        .identify_speaker(&embedding, Some(0.1), Uuid::nil(), Uuid::nil())
         .await
         .expect("identify failed");
 
     assert!(result.is_some(), "expected a match");
-    let match_result = result.unwrap();
+    let match_result = result.expect("checked is_some above");
     assert_eq!(match_result.speaker_id, speaker_id);
     assert_eq!(match_result.speaker_role, "agent");
 
     let id2 = client
-        .enroll_agent("test-agent", &embedding)
+        .enroll_agent("test-agent", &embedding, Uuid::nil(), Uuid::nil())
         .await
         .expect("second enroll failed");
     assert_eq!(id2, speaker_id, "same agent name should dedup");

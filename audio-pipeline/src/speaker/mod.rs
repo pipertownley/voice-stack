@@ -14,22 +14,44 @@ pub struct SpeakerMatch {
 
 #[async_trait]
 pub trait SpeakerMatcher: Send + Sync {
-    async fn identify(&self, embedding: &[f32]) -> anyhow::Result<SpeakerMatch>;
+    async fn identify(
+        &self,
+        embedding: &[f32],
+        session_id: Uuid,
+        turn_id: Uuid,
+    ) -> anyhow::Result<SpeakerMatch>;
 
     async fn accumulate(
         &self,
         speaker_id: Uuid,
-        _role: SpeakerRole,
-        _label: Option<String>,
         embedding: &[f32],
-        _old_embedding: Option<&[f32]>,
+        session_id: Uuid,
+        turn_id: Uuid,
     ) -> anyhow::Result<()>;
 
-    async fn enroll_agent(&self, embedding: &[f32], label: &str) -> anyhow::Result<Uuid>;
+    async fn enroll_agent(
+        &self,
+        embedding: &[f32],
+        label: &str,
+        session_id: Uuid,
+        turn_id: Uuid,
+    ) -> anyhow::Result<Uuid>;
 
-    async fn enroll_user(&self, embedding: &[f32], label: &str) -> anyhow::Result<Uuid>;
+    async fn enroll_user(
+        &self,
+        embedding: &[f32],
+        label: &str,
+        session_id: Uuid,
+        turn_id: Uuid,
+    ) -> anyhow::Result<Uuid>;
 
-    async fn set_label(&self, id: Uuid, label: &str) -> anyhow::Result<()>;
+    async fn set_label(
+        &self,
+        id: Uuid,
+        label: &str,
+        session_id: Uuid,
+        turn_id: Uuid,
+    ) -> anyhow::Result<()>;
 }
 
 pub struct AiMemorySpeakerMatcher {
@@ -46,10 +68,15 @@ impl AiMemorySpeakerMatcher {
 
 #[async_trait]
 impl SpeakerMatcher for AiMemorySpeakerMatcher {
-    async fn identify(&self, embedding: &[f32]) -> anyhow::Result<SpeakerMatch> {
+    async fn identify(
+        &self,
+        embedding: &[f32],
+        session_id: Uuid,
+        turn_id: Uuid,
+    ) -> anyhow::Result<SpeakerMatch> {
         let result = self
             .ai_memory
-            .identify_speaker(embedding, Some(self.config.match_threshold))
+            .identify_speaker(embedding, Some(self.config.match_threshold), session_id, turn_id)
             .await?;
 
         if let Some(m) = result {
@@ -59,6 +86,7 @@ impl SpeakerMatcher for AiMemorySpeakerMatcher {
             };
             let label = m.speaker_name.clone();
             debug!(
+                %session_id, %turn_id,
                 speaker_id = %m.speaker_id,
                 ?label,
                 distance = m.distance,
@@ -70,8 +98,8 @@ impl SpeakerMatcher for AiMemorySpeakerMatcher {
                 label,
             })
         } else {
-            let id = self.ai_memory.create_user_speaker(embedding).await?;
-            info!(speaker_id = %id, "enrolled new user speaker");
+            let id = self.ai_memory.create_user_speaker(embedding, session_id, turn_id).await?;
+            info!(%session_id, %turn_id, speaker_id = %id, "enrolled new user speaker");
             Ok(SpeakerMatch {
                 id,
                 role: SpeakerRole::User,
@@ -84,42 +112,61 @@ impl SpeakerMatcher for AiMemorySpeakerMatcher {
     async fn accumulate(
         &self,
         speaker_id: Uuid,
-        _role: SpeakerRole,
-        _label: Option<String>,
         embedding: &[f32],
-        _old_embedding: Option<&[f32]>,
+        session_id: Uuid,
+        turn_id: Uuid,
     ) -> anyhow::Result<()> {
         self.ai_memory
-            .insert_embedding(speaker_id, embedding)
+            .insert_embedding(speaker_id, embedding, session_id, turn_id)
             .await?;
-        debug!(speaker_id = %speaker_id, "accumulated embedding into pool");
+        debug!(%session_id, %turn_id, speaker_id = %speaker_id, "accumulated embedding into pool");
         Ok(())
     }
 
-    async fn enroll_agent(&self, embedding: &[f32], label: &str) -> anyhow::Result<Uuid> {
-        let id = self.ai_memory.enroll_agent(label, embedding).await?;
-        info!(speaker_id = %id, label, "enrolled agent speaker");
+    async fn enroll_agent(
+        &self,
+        embedding: &[f32],
+        label: &str,
+        session_id: Uuid,
+        turn_id: Uuid,
+    ) -> anyhow::Result<Uuid> {
+        let id = self.ai_memory.enroll_agent(label, embedding, session_id, turn_id).await?;
+        info!(%session_id, %turn_id, speaker_id = %id, label, "enrolled agent speaker");
         Ok(id)
     }
 
-    async fn enroll_user(&self, embedding: &[f32], label: &str) -> anyhow::Result<Uuid> {
-        let id = self.ai_memory.create_user_speaker(embedding).await?;
-        self.ai_memory.set_speaker_name(id, label).await?;
-        info!(speaker_id = %id, label, "enrolled user speaker");
+    async fn enroll_user(
+        &self,
+        embedding: &[f32],
+        label: &str,
+        session_id: Uuid,
+        turn_id: Uuid,
+    ) -> anyhow::Result<Uuid> {
+        let id = self.ai_memory.create_user_speaker(embedding, session_id, turn_id).await?;
+        self.ai_memory.set_speaker_name(id, label, session_id, turn_id).await?;
+        info!(%session_id, %turn_id, speaker_id = %id, label, "enrolled user speaker");
         Ok(id)
     }
 
-    async fn set_label(&self, id: Uuid, label: &str) -> anyhow::Result<()> {
-        self.ai_memory.set_speaker_name(id, label).await?;
+    async fn set_label(
+        &self,
+        id: Uuid,
+        label: &str,
+        session_id: Uuid,
+        turn_id: Uuid,
+    ) -> anyhow::Result<()> {
+        self.ai_memory.set_speaker_name(id, label, session_id, turn_id).await?;
         self.ai_memory
             .upsert_memory(
                 id,
                 "user_name",
                 serde_json::Value::String(label.into()),
                 "identity",
+                session_id,
+                turn_id,
             )
             .await?;
-        info!(speaker_id = %id, label, "updated speaker label + stored user_name fact");
+        info!(%session_id, %turn_id, speaker_id = %id, label, "updated speaker label + stored user_name fact");
         Ok(())
     }
 }
@@ -151,7 +198,13 @@ impl Default for MockSpeakerMatcher {
 
 #[async_trait]
 impl SpeakerMatcher for MockSpeakerMatcher {
-    async fn identify(&self, _embedding: &[f32]) -> anyhow::Result<SpeakerMatch> {
+    async fn identify(
+        &self,
+        _embedding: &[f32],
+        session_id: Uuid,
+        turn_id: Uuid,
+    ) -> anyhow::Result<SpeakerMatch> {
+        debug!(%session_id, %turn_id, "mock speaker identify");
         Ok(SpeakerMatch {
             id: self.next_id(),
             role: SpeakerRole::User,
@@ -162,23 +215,44 @@ impl SpeakerMatcher for MockSpeakerMatcher {
     async fn accumulate(
         &self,
         _speaker_id: Uuid,
-        _role: SpeakerRole,
-        _label: Option<String>,
         _embedding: &[f32],
-        _old_embedding: Option<&[f32]>,
+        session_id: Uuid,
+        turn_id: Uuid,
     ) -> anyhow::Result<()> {
+        debug!(%session_id, %turn_id, "mock speaker accumulate");
         Ok(())
     }
 
-    async fn enroll_agent(&self, _embedding: &[f32], _label: &str) -> anyhow::Result<Uuid> {
+    async fn enroll_agent(
+        &self,
+        _embedding: &[f32],
+        _label: &str,
+        session_id: Uuid,
+        turn_id: Uuid,
+    ) -> anyhow::Result<Uuid> {
+        debug!(%session_id, %turn_id, "mock enroll_agent");
         Ok(self.next_id())
     }
 
-    async fn enroll_user(&self, _embedding: &[f32], _label: &str) -> anyhow::Result<Uuid> {
+    async fn enroll_user(
+        &self,
+        _embedding: &[f32],
+        _label: &str,
+        session_id: Uuid,
+        turn_id: Uuid,
+    ) -> anyhow::Result<Uuid> {
+        debug!(%session_id, %turn_id, "mock enroll_user");
         Ok(self.next_id())
     }
 
-    async fn set_label(&self, _id: Uuid, _label: &str) -> anyhow::Result<()> {
+    async fn set_label(
+        &self,
+        _id: Uuid,
+        _label: &str,
+        session_id: Uuid,
+        turn_id: Uuid,
+    ) -> anyhow::Result<()> {
+        debug!(%session_id, %turn_id, "mock set_label");
         Ok(())
     }
 }

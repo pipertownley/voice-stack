@@ -3,7 +3,9 @@ use tracing_subscriber::EnvFilter;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 
-pub struct TracingGuard(#[allow(dead_code)] Option<WorkerGuard>);
+pub struct TracingGuard {
+    _guard: Option<WorkerGuard>,
+}
 
 pub fn init_tracing(level: &str, directory: Option<&str>) -> TracingGuard {
     let env_filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(level));
@@ -26,7 +28,7 @@ pub fn init_tracing(level: &str, directory: Option<&str>) -> TracingGuard {
             .with(stdout_layer)
             .init();
 
-        TracingGuard(Some(guard))
+        TracingGuard { _guard: Some(guard) }
     } else {
         let stdout_layer = tracing_subscriber::fmt::layer().pretty().with_target(true);
 
@@ -35,6 +37,6 @@ pub fn init_tracing(level: &str, directory: Option<&str>) -> TracingGuard {
             .with(stdout_layer)
             .init();
 
-        TracingGuard(None)
+        TracingGuard { _guard: None }
     }
 }

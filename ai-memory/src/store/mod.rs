@@ -148,19 +148,13 @@ pub trait StorageBackend: Send + Sync {
 
 #[derive(Clone)]
 pub struct PostgresStorage {
-    pool: PgPool,
+    pub pool: PgPool,
 }
 
 impl PostgresStorage {
     #[must_use]
     pub fn new(pool: PgPool) -> Self {
         Self { pool }
-    }
-
-    #[must_use]
-    #[allow(dead_code)]
-    pub fn pool(&self) -> &PgPool {
-        &self.pool
     }
 
     async fn migrate_facts_to_memories(&self) -> Result<()> {

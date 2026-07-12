@@ -13,6 +13,7 @@ const AGENT_CAPACITY: usize = 32;
 #[derive(Debug)]
 pub struct AgentJob {
     pub session_id: Uuid,
+    pub turn_id: Uuid,
     pub generation: u64,
     pub result: SegmentResult,
     pub reply: mpsc::Sender<SessionEvent>,
@@ -44,25 +45,27 @@ impl AgentActor {
                 let upstream = upstream.clone();
                 tokio::spawn(async move {
                     let seg_start = job.result.seg_start;
+                    let session_id = job.session_id;
+                    let turn_id = job.turn_id;
                     let upstream_start = std::time::Instant::now();
                     let generation = job.generation;
 
                     tokio::select! {
                         () = job.cancel.cancelled() => {
-                            debug!(%job.session_id, "agent job cancelled");
+                            debug!(%session_id, %turn_id, "agent job cancelled");
                         }
                         res = upstream.send(job.result) => {
                             if job.cancel.is_cancelled() {
-                                debug!(%job.session_id, "agent response dropped after cancellation");
+                                debug!(%session_id, %turn_id, "agent response dropped after cancellation");
                                 return;
                             }
                             match res {
                                 Ok(Some(response)) => {
-                                    let latency_ms = duration_ms(upstream_start.elapsed());
-                                    let total_ms = duration_ms(seg_start.elapsed());
-                                    debug!(%job.session_id, latency_ms, total_ms, "agent responded");
+                                    let latency_ms = upstream_start.elapsed().as_millis();
+                                    let total_ms = seg_start.elapsed().as_millis();
+                                    debug!(%session_id, %turn_id, latency_ms, total_ms, "agent responded");
                                     let _ = job.reply.send(SessionEvent::AgentResponse {
-                                        session_id: job.session_id,
+                                        session_id,
                                         generation,
                                         response,
                                         latency_ms,
@@ -70,12 +73,12 @@ impl AgentActor {
                                     }).await;
                                 }
                                 Ok(None) => {
-                                    debug!(%job.session_id, "agent returned no response");
+                                    debug!(%session_id, %turn_id, "agent returned no response");
                                 }
                                 Err(e) => {
-                                    error!(%job.session_id, error = %e, "upstream send failed");
+                                    error!(%session_id, %turn_id, error = %e, "upstream send failed");
                                     let _ = job.reply.send(SessionEvent::Error {
-                                        session_id: job.session_id,
+                                        session_id,
                                         source: "agent",
                                         message: e.to_string(),
                                     }).await;
@@ -90,8 +93,4 @@ impl AgentActor {
 
         AgentActorHandle(tx)
     }
-}
-
-fn duration_ms(d: std::time::Duration) -> u64 {
-    u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
 }

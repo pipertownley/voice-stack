@@ -1,3 +1,5 @@
+use uuid::Uuid;
+
 use super::SpeakerIdClient;
 
 /// A mock speaker-id client that returns a fixed embedding.
@@ -14,7 +16,12 @@ impl MockSpeakerIdClient {
 
 #[async_trait::async_trait]
 impl SpeakerIdClient for MockSpeakerIdClient {
-    async fn embed(&self, _samples: &[i16]) -> anyhow::Result<Vec<f32>> {
+    async fn embed(
+        &self,
+        _samples: &[i16],
+        _session_id: Uuid,
+        _turn_id: Uuid,
+    ) -> anyhow::Result<Vec<f32>> {
         Ok(self.embedding.clone())
     }
 }

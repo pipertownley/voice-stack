@@ -6,6 +6,7 @@ use axum::response::IntoResponse;
 use serde::Serialize;
 use serde_json::json;
 use tracing::info;
+use uuid::Uuid;
 
 use crate::state::AppState;
 
@@ -36,7 +37,8 @@ pub async fn enroll_user(
         .map(|c| i16::from_le_bytes([c[0], c[1]]))
         .collect();
 
-    let embedding = match state.speaker_id.embed(&samples).await {
+    let nil = Uuid::nil();
+    let embedding = match state.speaker_id.embed(&samples, nil, nil).await {
         Ok(emb) => emb,
         Err(e) => {
             tracing::error!(error = %e, "speaker-id embedding failed during enrollment");
@@ -47,7 +49,7 @@ pub async fn enroll_user(
         }
     };
 
-    let speaker_id = match state.speaker_matcher.enroll_user(&embedding, label).await {
+    let speaker_id = match state.speaker_matcher.enroll_user(&embedding, label, nil, nil).await {
         Ok(id) => id,
         Err(e) => {
             tracing::error!(error = %e, "speaker enrollment failed");
