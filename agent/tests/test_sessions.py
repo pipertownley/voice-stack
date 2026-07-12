@@ -43,7 +43,6 @@ async def test_summarize_and_close(
     )
 
     session_service.memory.save_conversation_turns = AsyncMock()
-    session_service.llm.run_llm = AsyncMock(return_value=("summary", None, None))
 
     await session_service.summarize_and_close("s1")
 
@@ -52,7 +51,6 @@ async def test_summarize_and_close(
     assert call_args is not None
     saved_turns = call_args.args[0]
     assert len(saved_turns) == 2
-    assert session_service.llm.run_llm.await_count == 2
     assert session_service.get_history("s1") == []
 
 

@@ -16,11 +16,13 @@ from config import (
     DEFAULT_TEMPERATURE,
     DEFAULT_THINKING,
     DEFAULT_VOICE,
+    DREAM_INTERVAL_SECS,
     EMBED_CACHE_SIZE,
     EMBED_MODEL,
     LLM_API_KEY,
     LLM_PROVIDER,
     LLM_URL,
+    MEMORY_RETENTION_TURNS,
     OLLAMA_URL,
     PIPELINE_URL,
     REASONING_EFFORT,
@@ -31,6 +33,7 @@ from embed import EmbedService
 from llm import LLMService, create_provider
 from log_config import get_logger, reset_trace_ids, set_trace_ids
 from memory import MemoryService
+from dreaming import DreamingService
 from models import (
     AgentResponse,
     ConfigUpdate,
@@ -103,6 +106,13 @@ async def lifespan(app: FastAPI):
         profile_repo=profile_repo,
         timeout=SESSION_TIMEOUT,
     )
+    dreaming_service = DreamingService(
+        llm_service=llm_service,
+        memory_service=memory_service,
+        profile_repo=profile_repo,
+        interval_secs=DREAM_INTERVAL_SECS,
+        retention_turns=MEMORY_RETENTION_TURNS,
+    )
 
     app.state.runtime_config = runtime_config
     app.state.profile_repo = profile_repo
@@ -113,9 +123,12 @@ async def lifespan(app: FastAPI):
     app.state.tool_service = tool_service
     app.state.llm_service = llm_service
     app.state.session_service = session_service
+    app.state.dreaming_service = dreaming_service
 
     logger.info("Agent service started with %d profiles", len(profile_repo.profiles))
+    await dreaming_service.start()
     yield
+    await dreaming_service.stop()
     await http_client.close()
 
 
@@ -260,9 +273,19 @@ def create_app() -> FastAPI:
         is_first = len(session_service.get_history(payload.session_id)) == 0
         speaker_id = payload.speaker_id or None
 
-        previous = ""
-        if is_first and speaker_id:
-            previous = await memory_service.load_conversation(speaker_id)
+        summary_text = ""
+        undreamed_turns = ""
+        if session_service.needs_summary(payload.session_id, speaker_id) and speaker_id:
+            summary_data = await memory_service.get_summary(speaker_id)
+            if summary_data:
+                summary_text = summary_data.get("summary", "")
+                dreamed_up_to = summary_data.get("dreamed_up_to")
+                undreamed_turns = await memory_service.get_undreamed_turns(
+                    speaker_id, after=dreamed_up_to, limit=20
+                )
+            else:
+                undreamed_turns = await memory_service.get_undreamed_turns(speaker_id, limit=20)
+            session_service.mark_summary_injected(payload.session_id, speaker_id)
 
         if llm_service.client is None:
             stdlib_logger.warning("LLM client not configured, echoing input")
@@ -274,7 +297,8 @@ def create_app() -> FastAPI:
             messages = llm_service.build_prompt(
                 payload=payload,
                 profile=profile,
-                previous=previous,
+                summary=summary_text,
+                undreamed_turns=undreamed_turns,
                 history=history,
             )
             response_text, thinking, tool_calls = await llm_service.run_llm(

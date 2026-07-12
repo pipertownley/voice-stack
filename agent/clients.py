@@ -90,3 +90,29 @@ class HttpClient:
             duration_ms = int((time.monotonic() - start) * 1000)
             stdlib_logger.exception("outgoing request failed: %s (%dms)", url, duration_ms)
             raise
+
+    async def put(self, url, *args, **kwargs):
+        trace_headers = self._trace_headers()
+        if trace_headers:
+            kwargs.setdefault("headers", {}).update(trace_headers)
+
+        body_size = kwargs.get("json") and len(str(kwargs["json"])) or 0
+        logger.info("outgoing request", method="PUT", url=str(url), body_size=body_size)
+        start = time.monotonic()
+
+        try:
+            response = await self.client.put(url, *args, **kwargs)
+            duration_ms = int((time.monotonic() - start) * 1000)
+            logger.info(
+                "outgoing response",
+                method="PUT",
+                url=str(url),
+                status=response.status_code,
+                duration_ms=duration_ms,
+                body_size=len(response.content) if hasattr(response, "content") else 0,
+            )
+            return response
+        except Exception:
+            duration_ms = int((time.monotonic() - start) * 1000)
+            stdlib_logger.exception("outgoing request failed: %s (%dms)", url, duration_ms)
+            raise

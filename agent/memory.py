@@ -168,6 +168,7 @@ class MemoryService:
         self,
         turns: list[dict[str, Any]],
         agent_id: str | None = None,
+        session_id: str = "_session_",
     ) -> None:
         if not turns:
             return
@@ -175,21 +176,23 @@ class MemoryService:
         await self.embed_service.embed_conversation_turns(turns)
 
         speakers: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        current_sid: str | None = None
         for turn in turns:
-            sid = turn.get("speaker_id") or "__agent__"
-            speakers[sid].append(turn)
+            if turn.get("role") == "user":
+                sid = turn.get("speaker_id")
+                if sid:
+                    current_sid = sid
+            if current_sid:
+                speakers[current_sid].append(turn)
 
         for sid, speaker_turns in speakers.items():
-            if sid == "__agent__":
-                continue
-
             embeddings = [t.get("embedding") for t in speaker_turns]
             payload = {
-                "session_id": "_last_",
+                "session_id": session_id,
                 "turns": [
                     {
                         "speaker_id": sid,
-                        "session_id": "_last_",
+                        "session_id": session_id,
                         "role": "agent" if t.get("role") == "agent" else "user",
                         "speaker_label": t.get("speaker"),
                         "text": t.get("text", ""),
@@ -239,3 +242,121 @@ class MemoryService:
         except Exception:
             logger.warning("load_conversation failed", exc_info=True)
             return ""
+
+    async def get_summary(self, speaker_id: str) -> dict | None:
+        if not speaker_id:
+            return None
+        try:
+            response = await self.http_client.get(
+                f"{self.ai_memory_url}/speakers/{urllib.parse.quote(speaker_id, safe='')}/summary",
+            )
+            response.raise_for_status()
+            return response.json()
+        except Exception:
+            logger.warning("get_summary failed", exc_info=True)
+            return None
+
+    async def get_undreamed_turns(
+        self, speaker_id: str, after: str | None = None, limit: int = 20
+    ) -> str:
+        if not speaker_id:
+            return ""
+        try:
+            params: dict[str, Any] = {"limit": limit}
+            if after:
+                params["after"] = after
+            response = await self.http_client.get(
+                f"{self.ai_memory_url}/speakers/{urllib.parse.quote(speaker_id, safe='')}/turns",
+                params=params,
+            )
+            response.raise_for_status()
+            turns = response.json()
+            if not turns:
+                return ""
+            lines = []
+            for t in turns:
+                who = t.get("speaker_label") or "Unknown"
+                role = "Agent" if t.get("role") == "agent" else who
+                lines.append(f"[{role}]: {t['text']}")
+            return "\n".join(lines)
+        except Exception:
+            logger.warning("get_undreamed_turns failed", exc_info=True)
+            return ""
+
+    async def recall_topic(self, query: str, speaker_id: str | None = None) -> str:
+        if not speaker_id:
+            return "no speaker to search turns for"
+
+        embedding = await self.embed_service.embed_text(query)
+
+        try:
+            response = await self.http_client.post(
+                f"{self.ai_memory_url}/speakers/{urllib.parse.quote(speaker_id, safe='')}/turns/search",
+                json={"query_embedding": embedding, "limit": 10},
+            )
+            response.raise_for_status()
+            items = response.json()
+            if not items:
+                return "no matching conversation turns found"
+
+            lines = []
+            for t in items:
+                who = t.get("speaker_label") or "Unknown"
+                role = "Agent" if t.get("role") == "agent" else who
+                lines.append(f"[{role}]: {t['text']}")
+            return "\n".join(lines)
+        except Exception as e:
+            logger.warning("recall_topic failed: %s", e)
+            return f"failed to recall: {e}"
+
+    async def upsert_summary(
+        self,
+        speaker_id: str,
+        summary: str,
+        dreamed_up_to: str | None = None,
+    ) -> bool:
+        if not speaker_id:
+            return False
+        try:
+            payload: dict[str, Any] = {"summary": summary}
+            if dreamed_up_to:
+                payload["dreamed_up_to"] = dreamed_up_to
+            response = await self.http_client.put(
+                f"{self.ai_memory_url}/speakers/{urllib.parse.quote(speaker_id, safe='')}/summary",
+                json=payload,
+            )
+            response.raise_for_status()
+            logger.info("upserted summary for speaker %s (%d chars)", speaker_id, len(summary))
+            return True
+        except Exception as e:
+            logger.warning("upsert_summary failed: %s", e)
+            return False
+
+    async def prune_old_turns(self, speaker_id: str, keep_count: int = 500) -> bool:
+        if not speaker_id:
+            return False
+        try:
+            response = await self.http_client.post(
+                f"{self.ai_memory_url}/speakers/{urllib.parse.quote(speaker_id, safe='')}/turns/prune",
+                json={"keep_count": keep_count},
+            )
+            response.raise_for_status()
+            result = response.json()
+            pruned = result.get("pruned", 0)
+            if pruned:
+                logger.info("pruned %d old turns for speaker %s", pruned, speaker_id)
+            return True
+        except Exception as e:
+            logger.warning("prune_old_turns failed: %s", e)
+            return False
+
+    async def get_dreamable_speakers(self) -> list[dict]:
+        try:
+            response = await self.http_client.get(
+                f"{self.ai_memory_url}/speakers/dreamable",
+            )
+            response.raise_for_status()
+            return response.json()
+        except Exception:
+            logger.warning("get_dreamable_speakers failed", exc_info=True)
+            return []

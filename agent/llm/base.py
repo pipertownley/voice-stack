@@ -55,12 +55,16 @@ class LLMService(ABC):
         self,
         payload: Any,
         profile: AgentProfile,
-        previous: str,
+        summary: str,
+        undreamed_turns: str,
         history: list[dict],
     ) -> list[dict]:
         system_content = profile.prompt
-        if previous:
-            system_content += f"\n\n## Previous conversation\n{previous}"
+        if summary:
+            speaker_name = payload.speaker_label or "this person"
+            system_content += f"\n\n## About {speaker_name}\n{summary}"
+        if undreamed_turns:
+            system_content += f"\n\n## Recent conversation\n{undreamed_turns}"
 
         messages: list[dict] = [{"role": "system", "content": system_content}]
 

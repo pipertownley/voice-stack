@@ -9,93 +9,21 @@ from pipeline import PipelineService
 logger = logging.getLogger(__name__)
 
 
-FACT_TOOL = {
+RECALL_TOPIC_TOOL = {
     "type": "function",
     "function": {
-        "name": "remember_fact",
+        "name": "recall_topic",
         "description": (
-            "Store a memory about the current speaker. Memories are stored with semantic embeddings "
-            "for natural-language recall later. Content can be a string or JSON object. Use categories: "
-            "identity (name, traits), preference (likes, dislikes), context (projects, status), general."
-        ),
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "key": {
-                    "type": "string",
-                    "description": "memory key in lowercase_snake_case, e.g. user_name, favorite_food",
-                },
-                "content": {
-                    "description": (
-                        "memory content — string like 'Piper' or object like {'tone':'casual','verbosity':'short'}"
-                    )
-                },
-                "category": {
-                    "type": "string",
-                    "description": "category: identity, preference, context, general",
-                },
-                "scope": {
-                    "type": "string",
-                    "description": "scope: private (default, only this agent) or shared (all agents)",
-                    "enum": ["private", "shared"],
-                },
-            },
-            "required": ["key", "content"],
-        },
-    },
-}
-
-RECALL_TOOL = {
-    "type": "function",
-    "function": {
-        "name": "recall_fact",
-        "description": (
-            "Search stored memories about the current speaker using a natural language query. "
-            "Returns ranked results by semantic similarity. Use questions like 'what food does Piper like' "
-            "or 'what projects is Piper working on'."
+            "Search past conversations with the current speaker for a specific topic. "
+            "Use when the user asks about something discussed previously that isn't in "
+            "your current context."
         ),
         "parameters": {
             "type": "object",
             "properties": {
                 "query": {
                     "type": "string",
-                    "description": (
-                        "natural language query to search memories, e.g. 'food preferences' or 'what is their name'"
-                    ),
-                },
-            },
-            "required": ["query"],
-        },
-    },
-}
-
-RECALL_ALL_TOOL = {
-    "type": "function",
-    "function": {
-        "name": "recall_all_facts",
-        "description": (
-            "Recall ALL stored memories about the current speaker. "
-            "Use when you need a full view of what you know about them."
-        ),
-        "parameters": {"type": "object", "properties": {}},
-    },
-}
-
-RECALL_CONVERSATION_TOOL = {
-    "type": "function",
-    "function": {
-        "name": "recall_conversation",
-        "description": (
-            "Search past conversation turns with the current speaker using a natural language query. "
-            "Returns ranked results by semantic similarity. Use to find past discussion topics, like "
-            "'what did Piper say about robots' or 'did we talk about the project deadline'."
-        ),
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "query": {
-                    "type": "string",
-                    "description": "natural language query to search past conversations",
+                    "description": "topic or question to search for",
                 },
             },
             "required": ["query"],
@@ -121,7 +49,7 @@ SET_NAME_TOOL = {
     },
 }
 
-TOOLS = [FACT_TOOL, RECALL_TOOL, RECALL_ALL_TOOL, RECALL_CONVERSATION_TOOL, SET_NAME_TOOL]
+TOOLS = [SET_NAME_TOOL, RECALL_TOPIC_TOOL]
 
 
 class ToolService:
@@ -155,16 +83,6 @@ class ToolService:
     def make_tool_map(self, speaker_id: str | None, profile) -> dict[str, Any]:
         """Return a mapping from tool name to callable bound to the current speaker."""
         return {
-            "remember_fact": lambda args: self.memory.remember_fact(
-                args.get("key", ""),
-                args.get("content", ""),
-                args.get("category", "general"),
-                args.get("scope", "private"),
-                speaker_id,
-                profile.id,
-            ),
-            "recall_fact": lambda args: self.memory.recall_fact(args.get("query", ""), speaker_id, profile.id),
-            "recall_all_facts": lambda args: self.memory.recall_all_facts(speaker_id, profile.id),
-            "recall_conversation": lambda args: self.memory.recall_conversation(args.get("query", ""), speaker_id),
+            "recall_topic": lambda args: self.memory.recall_topic(args.get("query", ""), speaker_id),
             "set_speaker_name": lambda args: self.pipeline.set_speaker_name(args.get("name", ""), speaker_id),
         }

@@ -311,6 +311,8 @@ pub async fn save_conversation_turns(
 pub struct LoadConversationQuery {
     #[serde(default = "default_conversation_limit")]
     pub limit: i64,
+    #[serde(default)]
+    pub after: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 fn default_conversation_limit() -> i64 {
@@ -322,11 +324,18 @@ pub async fn load_conversation_turns(
     Path(speaker_id): Path<Uuid>,
     Query(params): Query<LoadConversationQuery>,
 ) -> AppResult<Json<Vec<crate::store::ConversationTurn>>> {
-    let turns = state
-        .storage
-        .load_conversation_turns(speaker_id, params.limit)
-        .await
-        .map_err(crate::error::AppError::internal)?;
+    let turns = if params.after.is_some() {
+        state
+            .storage
+            .load_turns_after(speaker_id, params.after, params.limit)
+            .await
+    } else {
+        state
+            .storage
+            .load_conversation_turns(speaker_id, params.limit)
+            .await
+    }
+    .map_err(crate::error::AppError::internal)?;
     Ok(Json(turns))
 }
 
@@ -352,4 +361,65 @@ pub async fn search_turns(
         .await
         .map_err(crate::error::AppError::internal)?;
     Ok(Json(results))
+}
+
+pub async fn get_summary(
+    State(state): State<AppState>,
+    Path(speaker_id): Path<Uuid>,
+) -> AppResult<Json<Option<crate::store::SpeakerSummary>>> {
+    let summary = state
+        .storage
+        .get_summary(speaker_id)
+        .await
+        .map_err(crate::error::AppError::internal)?;
+    Ok(Json(summary))
+}
+
+#[derive(Deserialize)]
+pub struct UpsertSummaryRequest {
+    pub summary: String,
+    #[serde(default)]
+    pub dreamed_up_to: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+pub async fn upsert_summary(
+    State(state): State<AppState>,
+    Path(speaker_id): Path<Uuid>,
+    Json(req): Json<UpsertSummaryRequest>,
+) -> AppResult<Json<()>> {
+    state
+        .storage
+        .upsert_summary(speaker_id, &req.summary, req.dreamed_up_to)
+        .await
+        .map_err(crate::error::AppError::internal)?;
+    Ok(Json(()))
+}
+
+#[derive(Deserialize)]
+pub struct PruneTurnsRequest {
+    pub keep_count: i64,
+}
+
+pub async fn prune_old_turns(
+    State(state): State<AppState>,
+    Path(speaker_id): Path<Uuid>,
+    Json(req): Json<PruneTurnsRequest>,
+) -> AppResult<Json<serde_json::Value>> {
+    let pruned = state
+        .storage
+        .prune_old_turns(speaker_id, req.keep_count)
+        .await
+        .map_err(crate::error::AppError::internal)?;
+    Ok(Json(serde_json::json!({"pruned": pruned})))
+}
+
+pub async fn list_dreamable_speakers(
+    State(state): State<AppState>,
+) -> AppResult<Json<Vec<crate::store::DreamableSpeaker>>> {
+    let speakers = state
+        .storage
+        .list_dreamable_speakers()
+        .await
+        .map_err(crate::error::AppError::internal)?;
+    Ok(Json(speakers))
 }

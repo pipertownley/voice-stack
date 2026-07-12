@@ -74,7 +74,7 @@ def thinking_profile(sample_profile: AgentProfile) -> AgentProfile:
 
 def test_build_prompt_system_only(payload: SegmentPayload, sample_profile: AgentProfile):
     provider = OpenAIProvider(profile_repo=MagicMock(), tool_service=MagicMock(), base_url="")
-    messages = provider.build_prompt(payload, sample_profile, previous="", history=[])
+    messages = provider.build_prompt(payload, sample_profile, summary="", undreamed_turns="", history=[])
 
     assert messages[0]["role"] == "system"
     assert sample_profile.prompt in messages[0]["content"]
@@ -88,7 +88,7 @@ def test_build_prompt_includes_history(payload: SegmentPayload, sample_profile: 
         {"role": "user", "text": " earlier", "speaker": "User"},
         {"role": "agent", "text": " reply", "reasoning": "because"},
     ]
-    messages = provider.build_prompt(payload, sample_profile, previous="prev", history=history)
+    messages = provider.build_prompt(payload, sample_profile, summary="prev", undreamed_turns="", history=history)
 
     assert any("prev" in m.get("content", "") for m in messages)
     assert any(m.get("role") == "assistant" and m.get("reasoning_content") == "because" for m in messages)
@@ -97,7 +97,7 @@ def test_build_prompt_includes_history(payload: SegmentPayload, sample_profile: 
 @pytest.mark.asyncio
 async def test_run_llm_returns_fallback_when_no_client(payload: SegmentPayload, sample_profile: AgentProfile):
     provider = OpenAIProvider(profile_repo=MagicMock(), tool_service=MagicMock(), base_url="")
-    messages = provider.build_prompt(payload, sample_profile, previous="", history=[])
+    messages = provider.build_prompt(payload, sample_profile, summary="", undreamed_turns="", history=[])
     text, thinking, tool_calls = await provider.run_llm(messages)
 
     assert text == "no LLM configured"
@@ -145,14 +145,14 @@ async def test_run_llm_executes_tool_call(
 
     tc = MagicMock()
     tc.id = "tc1"
-    tc.function.name = "remember_fact"
-    tc.function.arguments = json.dumps({"key": "name", "content": "Alice", "category": "personal", "scope": "speaker"})
+    tc.function.name = "recall_topic"
+    tc.function.arguments = json.dumps({"query": "food preferences"})
 
     first_msg = make_message(tool_calls=[tc])
     second_msg = make_message(content="Done")
     mock_client.chat.completions.create = AsyncMock(side_effect=[make_response(first_msg), make_response(second_msg)])
 
-    memory_service.remember_fact = AsyncMock(return_value="saved")
+    memory_service.recall_topic = AsyncMock(return_value="found: pizza")
 
     text, thinking, tool_calls = await provider.run_llm(
         [{"role": "user", "content": "hi"}], speaker_id="spk1", profile=sample_profile
@@ -160,8 +160,8 @@ async def test_run_llm_executes_tool_call(
 
     assert text == "Done"
     assert tool_calls is not None
-    assert tool_calls[0]["name"] == "remember_fact"
-    memory_service.remember_fact.assert_awaited_once()
+    assert tool_calls[0]["name"] == "recall_topic"
+    memory_service.recall_topic.assert_awaited_once()
 
 
 @pytest.mark.asyncio

@@ -64,7 +64,8 @@ def test_config_update_empty(client: TestClient) -> None:
 
 def test_receive_segment_fallback(client: TestClient) -> None:
     client.app.state.llm_service.client = None
-    client.app.state.memory_service.load_conversation = AsyncMock(return_value="")
+    client.app.state.memory_service.get_summary = AsyncMock(return_value=None)
+    client.app.state.memory_service.get_undreamed_turns = AsyncMock(return_value="")
 
     payload = {
         "session_id": "s1",
@@ -88,7 +89,8 @@ def test_receive_segment_with_llm(client: TestClient) -> None:
     llm.client = object()  # truthy sentinel
     llm.build_prompt = lambda **kwargs: []  # type: ignore[assignment]
     llm.run_llm = AsyncMock(return_value=("hi there", "thinking", None))
-    client.app.state.memory_service.load_conversation = AsyncMock(return_value="")
+    client.app.state.memory_service.get_summary = AsyncMock(return_value=None)
+    client.app.state.memory_service.get_undreamed_turns = AsyncMock(return_value="")
 
     payload = {
         "session_id": "s2",

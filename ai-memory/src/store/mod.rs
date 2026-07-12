@@ -73,6 +73,21 @@ pub struct TurnSearchResult {
     pub created_at: chrono::DateTime<chrono::Utc>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
+pub struct SpeakerSummary {
+    pub speaker_id: Uuid,
+    pub summary: String,
+    pub dreamed_at: chrono::DateTime<chrono::Utc>,
+    pub dreamed_up_to: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
+pub struct DreamableSpeaker {
+    pub speaker_id: Uuid,
+    pub summary: Option<String>,
+    pub dreamed_up_to: Option<chrono::DateTime<chrono::Utc>>,
+}
+
 #[async_trait]
 pub trait StorageBackend: Send + Sync {
     async fn initialize(&self) -> Result<()>;
@@ -147,6 +162,22 @@ pub trait StorageBackend: Send + Sync {
         query_embedding: &[f32],
         limit: i64,
     ) -> Result<Vec<TurnSearchResult>>;
+    // -- dreamed summaries
+    async fn get_summary(&self, speaker_id: Uuid) -> Result<Option<SpeakerSummary>>;
+    async fn upsert_summary(
+        &self,
+        speaker_id: Uuid,
+        summary: &str,
+        dreamed_up_to: Option<chrono::DateTime<chrono::Utc>>,
+    ) -> Result<()>;
+    async fn load_turns_after(
+        &self,
+        speaker_id: Uuid,
+        after: Option<chrono::DateTime<chrono::Utc>>,
+        limit: i64,
+    ) -> Result<Vec<ConversationTurn>>;
+    async fn prune_old_turns(&self, speaker_id: Uuid, keep_count: i64) -> Result<u64>;
+    async fn list_dreamable_speakers(&self) -> Result<Vec<DreamableSpeaker>>;
 }
 
 #[derive(Clone)]
@@ -486,6 +517,22 @@ impl PostgresStorage {
         .await?;
         Ok(())
     }
+
+    async fn create_speaker_summaries_table(&self) -> Result<()> {
+        sqlx::query(
+            r"
+            CREATE TABLE IF NOT EXISTS speaker_summaries (
+                speaker_id UUID PRIMARY KEY REFERENCES speakers(id) ON DELETE CASCADE,
+                summary TEXT NOT NULL,
+                dreamed_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                dreamed_up_to TIMESTAMPTZ
+            )
+            ",
+        )
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
 }
 
 #[async_trait]
@@ -500,6 +547,7 @@ impl StorageBackend for PostgresStorage {
         self.create_speaker_memories_table().await?;
         self.migrate_facts_to_memories().await?;
         self.create_conversation_turns_table().await?;
+        self.create_speaker_summaries_table().await?;
 
         Ok(())
     }
@@ -879,5 +927,92 @@ impl StorageBackend for PostgresStorage {
         .fetch_all(&self.pool)
         .await?;
         Ok(rows.into_iter().map(Into::into).collect())
+    }
+
+    async fn get_summary(&self, speaker_id: Uuid) -> Result<Option<SpeakerSummary>> {
+        let row = sqlx::query_as::<_, SpeakerSummary>(
+            "SELECT speaker_id, summary, dreamed_at, dreamed_up_to
+             FROM speaker_summaries WHERE speaker_id = $1",
+        )
+        .bind(speaker_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row)
+    }
+
+    async fn upsert_summary(
+        &self,
+        speaker_id: Uuid,
+        summary: &str,
+        dreamed_up_to: Option<chrono::DateTime<chrono::Utc>>,
+    ) -> Result<()> {
+        sqlx::query(
+            "INSERT INTO speaker_summaries (speaker_id, summary, dreamed_at, dreamed_up_to)
+             VALUES ($1, $2, now(), $3)
+             ON CONFLICT (speaker_id) DO UPDATE SET summary = EXCLUDED.summary, dreamed_at = now(), dreamed_up_to = EXCLUDED.dreamed_up_to",
+        )
+        .bind(speaker_id)
+        .bind(summary)
+        .bind(dreamed_up_to)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    async fn load_turns_after(
+        &self,
+        speaker_id: Uuid,
+        after: Option<chrono::DateTime<chrono::Utc>>,
+        limit: i64,
+    ) -> Result<Vec<ConversationTurn>> {
+        let rows = sqlx::query_as::<_, TurnRow>(
+            "SELECT speaker_id, session_id, role, speaker_label, text, reasoning, created_at
+             FROM conversation_turns
+             WHERE speaker_id = $1 AND ($2 IS NULL OR created_at > $2)
+             ORDER BY created_at ASC
+             LIMIT $3",
+        )
+        .bind(speaker_id)
+        .bind(after)
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.into_iter().map(Into::into).collect())
+    }
+
+    async fn prune_old_turns(&self, speaker_id: Uuid, keep_count: i64) -> Result<u64> {
+        let result = sqlx::query(
+            r"
+            DELETE FROM conversation_turns
+            WHERE speaker_id = $1
+              AND id NOT IN (
+                SELECT id FROM conversation_turns
+                WHERE speaker_id = $1
+                ORDER BY created_at DESC
+                LIMIT $2
+              )
+            ",
+        )
+        .bind(speaker_id)
+        .bind(keep_count)
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected())
+    }
+
+    async fn list_dreamable_speakers(&self) -> Result<Vec<DreamableSpeaker>> {
+        let rows = sqlx::query_as::<_, DreamableSpeaker>(
+            r"
+            SELECT DISTINCT ct.speaker_id,
+                   ss.summary,
+                   ss.dreamed_up_to
+            FROM conversation_turns ct
+            LEFT JOIN speaker_summaries ss ON ss.speaker_id = ct.speaker_id
+            WHERE ss.dreamed_up_to IS NULL OR ct.created_at > ss.dreamed_up_to
+            ",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows)
     }
 }

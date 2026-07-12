@@ -23,6 +23,7 @@ class SessionService:
         self.timeout = timeout
         self.conversations: dict[str, list[dict]] = defaultdict(list)
         self.session_timers: dict[str, asyncio.Task] = {}
+        self.injected_summaries: dict[str, set[str]] = defaultdict(set)
 
     def get_history(self, session_id: str) -> list[dict]:
         return self.conversations.get(session_id, [])
@@ -36,49 +37,26 @@ class SessionService:
             if turn.get("speaker_id") == old_speaker_id:
                 turn["speaker_id"] = new_speaker_id
 
+    def needs_summary(self, session_id: str, speaker_id: str | None) -> bool:
+        """Check if a speaker's summary hasn't been injected in this session."""
+        if not speaker_id:
+            return False
+        return speaker_id not in self.injected_summaries.get(session_id, set())
+
+    def mark_summary_injected(self, session_id: str, speaker_id: str) -> None:
+        self.injected_summaries[session_id].add(speaker_id)
+
     async def summarize_and_close(self, session_id: str) -> None:
         turns = self.conversations.pop(session_id, [])
+        self.injected_summaries.pop(session_id, None)
         if not turns or len(turns) < 2:
             return
 
         default_profile = self.profile_repo.get_profile()
-        await self.memory.save_conversation_turns(turns, agent_id=default_profile.id)
-
-        speakers_in_session: dict[str, str] = {}
-        for turn in turns:
-            sid = turn.get("speaker_id")
-            label = turn.get("speaker", "Unknown User")
-            if sid and sid not in speakers_in_session:
-                speakers_in_session[sid] = label
-
-        for sid, label in speakers_in_session.items():
-            speaker_turns = [t for t in turns if t.get("speaker_id") == sid]
-            msgs: list[dict] = [
-                {
-                    "role": "system",
-                    "content": (
-                        f"Extract important facts about {label}. "
-                        "Only call remember_fact for things you'd need in future conversations "
-                        "(names, preferences, important context). Skip trivia."
-                    ),
-                },
-            ]
-            for turn in speaker_turns:
-                if turn.get("role") == "user":
-                    msgs.append({"role": "user", "content": turn["text"]})
-                else:
-                    msgs.append({"role": "assistant", "content": turn["text"]})
-
-            try:
-                await self.llm.run_llm(msgs, speaker_id=sid, profile=default_profile)
-                logger.info("session %s summarized for speaker %s", session_id, label)
-            except Exception as e:
-                logger.error(
-                    "session %s summarization failed for speaker %s: %s",
-                    session_id,
-                    label,
-                    e,
-                )
+        await self.memory.save_conversation_turns(
+            turns, agent_id=default_profile.id, session_id=session_id
+        )
+        logger.info("session %s closed, %d turns saved", session_id, len(turns))
 
     def schedule_idle_cleanup(self, session_id: str) -> None:
         existing = self.session_timers.pop(session_id, None)

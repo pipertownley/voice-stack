@@ -62,6 +62,22 @@ pub fn new(state: AppState) -> Router {
             "/speakers/{speaker_id}/turns",
             get(handler::store::load_conversation_turns),
         )
+        .route(
+            "/speakers/{speaker_id}/summary",
+            get(handler::store::get_summary),
+        )
+        .route(
+            "/speakers/{speaker_id}/summary",
+            put(handler::store::upsert_summary),
+        )
+        .route(
+            "/speakers/{speaker_id}/turns/prune",
+            post(handler::store::prune_old_turns),
+        )
+        .route(
+            "/speakers/dreamable",
+            get(handler::store::list_dreamable_speakers),
+        )
         .layer(from_fn(trace_middleware))
         .layer(
             TraceLayer::new_for_http()

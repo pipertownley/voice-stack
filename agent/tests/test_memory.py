@@ -135,7 +135,7 @@ async def test_save_conversation_turns_groups_by_speaker(memory_service, mock_ht
     mock_http_client.post = AsyncMock(return_value=_response("saved"))
     turns = [
         {"role": "user", "speaker_id": "spk-1", "text": "hi"},
-        {"role": "assistant", "speaker_label": "__agent__", "text": "hello"},
+        {"role": "agent", "text": "hello"},
         {"role": "user", "speaker_id": "spk-1", "text": "bye"},
     ]
 
@@ -147,12 +147,15 @@ async def test_save_conversation_turns_groups_by_speaker(memory_service, mock_ht
     call = mock_http_client.post.call_args
     assert call.kwargs["headers"] == {"X-Agent-Id": "agent-1"}
     payload = call.kwargs["json"]
-    assert payload["session_id"] == "_last_"
-    assert len(payload["turns"]) == 2
+    assert payload["session_id"] == "_session_"
+    assert len(payload["turns"]) == 3
     assert payload["turns"][0]["speaker_id"] == "spk-1"
-    assert payload["turns"][1]["speaker_id"] == "spk-1"
     assert payload["turns"][0]["text"] == "hi"
-    assert payload["turns"][1]["text"] == "bye"
+    assert payload["turns"][0]["role"] == "user"
+    assert payload["turns"][1]["text"] == "hello"
+    assert payload["turns"][1]["role"] == "agent"
+    assert payload["turns"][2]["text"] == "bye"
+    assert payload["turns"][2]["role"] == "user"
 
 
 @pytest.mark.asyncio

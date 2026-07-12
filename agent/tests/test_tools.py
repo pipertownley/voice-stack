@@ -13,7 +13,7 @@ def tool_service(memory_service, pipeline_service) -> ToolService:
 
 @pytest.fixture
 def restricted_profile(sample_profile: AgentProfile) -> AgentProfile:
-    sample_profile.allowed_tools = ["remember_fact", "set_speaker_name"]
+    sample_profile.allowed_tools = ["recall_topic", "set_speaker_name"]
     return sample_profile
 
 
@@ -21,7 +21,7 @@ def test_get_profile_tools_filters_by_allowed_tools(tool_service, restricted_pro
     tools = tool_service.get_profile_tools(restricted_profile)
 
     names = {t["function"]["name"] for t in tools}
-    assert names == {"remember_fact", "set_speaker_name"}
+    assert names == {"recall_topic", "set_speaker_name"}
 
 
 def test_get_profile_tools_returns_all_when_none_allowed(tool_service, sample_profile) -> None:
@@ -29,29 +29,34 @@ def test_get_profile_tools_returns_all_when_none_allowed(tool_service, sample_pr
     tools = tool_service.get_profile_tools(sample_profile)
 
     names = {t["function"]["name"] for t in tools}
-    assert "remember_fact" in names
-    assert "recall_fact" in names
+    assert "recall_topic" in names
     assert "set_speaker_name" in names
+
+
+def test_get_profile_tools_omits_set_name_for_known_speaker(tool_service, sample_profile) -> None:
+    sample_profile.allowed_tools = None
+    tools = tool_service.get_profile_tools(sample_profile, speaker_label="Piper")
+
+    names = {t["function"]["name"] for t in tools}
+    assert "set_speaker_name" not in names
+    assert "recall_topic" in names
 
 
 def test_make_tool_map_keys(tool_service, sample_profile) -> None:
     tool_map = tool_service.make_tool_map("spk-1", sample_profile)
 
-    assert "remember_fact" in tool_map
-    assert "recall_fact" in tool_map
-    assert "recall_all_facts" in tool_map
-    assert "recall_conversation" in tool_map
+    assert "recall_topic" in tool_map
     assert "set_speaker_name" in tool_map
 
 
 @pytest.mark.asyncio
-async def test_make_tool_map_runs_remember_fact(tool_service, sample_profile, memory_service) -> None:
+async def test_make_tool_map_runs_recall_topic(tool_service, sample_profile, memory_service) -> None:
     from unittest.mock import AsyncMock
 
-    memory_service.remember_fact = AsyncMock(return_value="stored")
+    memory_service.recall_topic = AsyncMock(return_value="results")
     tool_map = tool_service.make_tool_map("spk-1", sample_profile)
 
-    result = await tool_map["remember_fact"]({"key": "k", "content": "v", "category": "c", "scope": "s"})
+    result = await tool_map["recall_topic"]({"query": "food"})
 
-    assert result == "stored"
-    memory_service.remember_fact.assert_awaited_once_with("k", "v", "c", "s", "spk-1", sample_profile.id)
+    assert result == "results"
+    memory_service.recall_topic.assert_awaited_once_with("food", "spk-1")
