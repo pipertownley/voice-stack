@@ -1,8 +1,10 @@
 """FastAPI application and HTTP routes for the agent service."""
 
+import asyncio
 import logging
 import time
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 
 from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -22,18 +24,18 @@ from config import (
     LLM_API_KEY,
     LLM_PROVIDER,
     LLM_URL,
-    MEMORY_RETENTION_TURNS,
     OLLAMA_URL,
     PIPELINE_URL,
     REASONING_EFFORT,
     SESSION_TIMEOUT,
+    TURNS_RETENTION_DAYS,
     RuntimeConfig,
 )
+from dreaming import DreamingService
 from embed import EmbedService
 from llm import LLMService, create_provider
 from log_config import get_logger, reset_trace_ids, set_trace_ids
 from memory import MemoryService
-from dreaming import DreamingService
 from models import (
     AgentResponse,
     ConfigUpdate,
@@ -111,7 +113,7 @@ async def lifespan(app: FastAPI):
         memory_service=memory_service,
         profile_repo=profile_repo,
         interval_secs=DREAM_INTERVAL_SECS,
-        retention_turns=MEMORY_RETENTION_TURNS,
+        retention_days=TURNS_RETENTION_DAYS,
     )
 
     app.state.runtime_config = runtime_config
@@ -270,8 +272,11 @@ def create_app() -> FastAPI:
 
         session_service.schedule_idle_cleanup(payload.session_id)
 
-        is_first = len(session_service.get_history(payload.session_id)) == 0
         speaker_id = payload.speaker_id or None
+
+        now = datetime.now(timezone.utc)
+        now_display = now.strftime("%Y-%m-%d %H:%M")
+        now_iso = now.isoformat()
 
         summary_text = ""
         undreamed_turns = ""
@@ -280,11 +285,11 @@ def create_app() -> FastAPI:
             if summary_data:
                 summary_text = summary_data.get("summary", "")
                 dreamed_up_to = summary_data.get("dreamed_up_to")
-                undreamed_turns = await memory_service.get_undreamed_turns(
+                undreamed_turns, _ = await memory_service.get_undreamed_turns(
                     speaker_id, after=dreamed_up_to, limit=20
                 )
             else:
-                undreamed_turns = await memory_service.get_undreamed_turns(speaker_id, limit=20)
+                undreamed_turns, _ = await memory_service.get_undreamed_turns(speaker_id, limit=20)
             session_service.mark_summary_injected(payload.session_id, speaker_id)
 
         if llm_service.client is None:
@@ -294,12 +299,13 @@ def create_app() -> FastAPI:
             tool_calls = None
         else:
             history = session_service.get_history(payload.session_id)
-            messages = llm_service.build_prompt(
+            messages = llm_service.build_context(
                 payload=payload,
                 profile=profile,
                 summary=summary_text,
                 undreamed_turns=undreamed_turns,
                 history=history,
+                now=now_display,
             )
             response_text, thinking, tool_calls = await llm_service.run_llm(
                 messages=messages,
@@ -333,6 +339,8 @@ def create_app() -> FastAPI:
                 "text": payload.transcript.get("text", ""),
                 "speaker": payload.speaker_label or "Unknown User",
                 "speaker_id": payload.speaker_id,
+                "timestamp": now_display,
+                "created_at": now_iso,
             },
         )
         session_service.add_turn(
@@ -341,8 +349,30 @@ def create_app() -> FastAPI:
                 "role": "agent",
                 "text": response_text,
                 "reasoning": thinking,
+                "timestamp": now_display,
+                "created_at": now_iso,
             },
         )
+
+        asyncio.create_task(memory_service.save_conversation_turns(
+            [
+                {
+                    "role": "user",
+                    "text": payload.transcript.get("text", ""),
+                    "speaker": payload.speaker_label or "Unknown User",
+                    "speaker_id": payload.speaker_id,
+                    "created_at": now_iso,
+                },
+                {
+                    "role": "agent",
+                    "text": response_text,
+                    "reasoning": thinking,
+                    "created_at": now_iso,
+                },
+            ],
+            agent_id=profile.id,
+            session_id=payload.session_id,
+        ))
 
         session_service.schedule_idle_cleanup(payload.session_id)
 

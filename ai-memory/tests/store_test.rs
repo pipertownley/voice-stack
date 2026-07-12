@@ -318,7 +318,7 @@ async fn test_save_and_load_conversation_turns() {
             speaker_label: None,
             text: "hi there".into(),
             reasoning: Some("user said hello".into()),
-            created_at: now,
+            created_at: now + chrono::Duration::milliseconds(1),
         },
     ];
 
@@ -355,7 +355,7 @@ async fn test_load_conversation_turns_limit() {
             speaker_label: None,
             text: format!("msg-{i}"),
             reasoning: None,
-            created_at: now,
+            created_at: now + chrono::Duration::milliseconds(i as i64),
         }];
         storage
             .save_conversation_turns(speaker, "s", &turns, None)
@@ -734,4 +734,182 @@ async fn test_search_embeddings_role_filter() {
     assert_eq!(agent_results.len(), 1);
     assert_eq!(agent_results[0].speaker_id, agent_speaker);
     assert_eq!(agent_results[0].speaker_role, "agent");
+}
+
+#[tokio::test]
+async fn test_prune_old_turns_by_window() {
+    let (_container, storage) = setup().await;
+
+    let speaker = storage
+        .upsert_speaker("alice", "user")
+        .await
+        .expect("upsert_speaker alice should succeed");
+    let speaker2 = storage
+        .upsert_speaker("bob", "user")
+        .await
+        .expect("upsert_speaker bob should succeed");
+
+    let now = chrono::Utc::now();
+    let old = now - chrono::Duration::days(60);
+    let recent = now - chrono::Duration::days(1);
+
+    sqlx::query(
+        "INSERT INTO conversation_turns (speaker_id, session_id, role, text, created_at) VALUES ($1, $2, $3, $4, $5)",
+    )
+    .bind(speaker)
+    .bind("s")
+    .bind("user")
+    .bind("old turn")
+    .bind(old)
+    .execute(&storage.pool)
+    .await
+    .expect("insert old turn should succeed");
+
+    sqlx::query(
+        "INSERT INTO conversation_turns (speaker_id, session_id, role, text, created_at) VALUES ($1, $2, $3, $4, $5)",
+    )
+    .bind(speaker2)
+    .bind("s")
+    .bind("user")
+    .bind("old turn 2")
+    .bind(old)
+    .execute(&storage.pool)
+    .await
+    .expect("insert old turn 2 should succeed");
+
+    sqlx::query(
+        "INSERT INTO conversation_turns (speaker_id, session_id, role, text, created_at) VALUES ($1, $2, $3, $4, $5)",
+    )
+    .bind(speaker)
+    .bind("s")
+    .bind("user")
+    .bind("recent turn")
+    .bind(recent)
+    .execute(&storage.pool)
+    .await
+    .expect("insert recent turn should succeed");
+
+    let pruned = storage
+        .prune_old_turns(30)
+        .await
+        .expect("prune_old_turns should succeed");
+    assert_eq!(pruned, 2);
+
+    let loaded = storage
+        .load_conversation_turns(speaker, 100)
+        .await
+        .expect("load_conversation_turns speaker should succeed");
+    assert_eq!(loaded.len(), 1);
+    assert_eq!(loaded[0].text, "recent turn");
+
+    let loaded2 = storage
+        .load_conversation_turns(speaker2, 100)
+        .await
+        .expect("load_conversation_turns speaker2 should succeed");
+    assert!(loaded2.is_empty());
+}
+
+#[tokio::test]
+async fn test_upsert_and_get_summary_with_watermark() {
+    let (_container, storage) = setup().await;
+
+    let speaker = storage
+        .upsert_speaker("alice", "user")
+        .await
+        .expect("upsert_speaker should succeed");
+
+    let watermark = chrono::Utc::now();
+    storage
+        .upsert_summary(speaker, "Alice likes pizza", Some(watermark))
+        .await
+        .expect("upsert_summary should succeed");
+
+    let summary = storage
+        .get_summary(speaker)
+        .await
+        .expect("get_summary should succeed")
+        .expect("summary should exist");
+    assert_eq!(summary.speaker_id, speaker);
+    assert_eq!(summary.summary, "Alice likes pizza");
+    assert_eq!(summary.dreamed_up_to, Some(watermark));
+
+    storage
+        .upsert_summary(speaker, "Alice likes sushi", Some(watermark))
+        .await
+        .expect("upsert_summary update should succeed");
+
+    let updated = storage
+        .get_summary(speaker)
+        .await
+        .expect("get_summary should succeed")
+        .expect("summary should exist");
+    assert_eq!(updated.summary, "Alice likes sushi");
+    assert_eq!(updated.dreamed_up_to, Some(watermark));
+}
+
+#[tokio::test]
+async fn test_list_dreamable_speakers_filters_by_watermark() {
+    let (_container, storage) = setup().await;
+
+    let speaker = storage
+        .upsert_speaker("alice", "user")
+        .await
+        .expect("upsert_speaker should succeed");
+
+    let now = chrono::Utc::now();
+    let old_turn_time = now - chrono::Duration::hours(2);
+    let watermark = now - chrono::Duration::hours(1);
+    let new_turn_time = now;
+
+    sqlx::query(
+        "INSERT INTO conversation_turns (speaker_id, session_id, role, text, created_at) VALUES ($1, $2, $3, $4, $5)",
+    )
+    .bind(speaker)
+    .bind("s")
+    .bind("user")
+    .bind("old turn")
+    .bind(old_turn_time)
+    .execute(&storage.pool)
+    .await
+    .expect("insert old turn should succeed");
+
+    let dreamable = storage
+        .list_dreamable_speakers()
+        .await
+        .expect("list_dreamable_speakers no summary should succeed");
+    assert!(dreamable.iter().any(|d| d.speaker_id == speaker));
+
+    storage
+        .upsert_summary(speaker, "summary", Some(watermark))
+        .await
+        .expect("upsert_summary should succeed");
+
+    let dreamable = storage
+        .list_dreamable_speakers()
+        .await
+        .expect("list_dreamable_speakers after watermark should succeed");
+    assert!(!dreamable.iter().any(|d| d.speaker_id == speaker));
+
+    sqlx::query(
+        "INSERT INTO conversation_turns (speaker_id, session_id, role, text, created_at) VALUES ($1, $2, $3, $4, $5)",
+    )
+    .bind(speaker)
+    .bind("s")
+    .bind("user")
+    .bind("new turn")
+    .bind(new_turn_time)
+    .execute(&storage.pool)
+    .await
+    .expect("insert new turn should succeed");
+
+    let dreamable = storage
+        .list_dreamable_speakers()
+        .await
+        .expect("list_dreamable_speakers after new turn should succeed");
+    let entry = dreamable
+        .iter()
+        .find(|d| d.speaker_id == speaker)
+        .expect("speaker should be dreamable after new turn");
+    assert_eq!(entry.dreamed_up_to, Some(watermark));
+    assert_eq!(entry.summary.as_deref(), Some("summary"));
 }

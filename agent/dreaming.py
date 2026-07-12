@@ -39,13 +39,13 @@ class DreamingService:
         memory_service: MemoryService,
         profile_repo: ProfileRepository,
         interval_secs: int,
-        retention_turns: int,
+        retention_days: int,
     ) -> None:
         self.llm = llm_service
         self.memory = memory_service
         self.profile_repo = profile_repo
         self.interval_secs = interval_secs
-        self.retention_turns = retention_turns
+        self.retention_days = retention_days
         self._task: asyncio.Task | None = None
 
     async def start(self) -> None:
@@ -66,11 +66,13 @@ class DreamingService:
         while True:
             await asyncio.sleep(self.interval_secs)
             try:
-                await self.dream_all()
+                await self.dream()
             except Exception:
                 logger.exception("dreaming cycle failed")
 
-    async def dream_all(self) -> None:
+    async def dream(self) -> None:
+        await self.memory.prune_old_turns(self.retention_days)
+
         dreamable = await self.memory.get_dreamable_speakers()
         if not dreamable:
             return
@@ -89,10 +91,9 @@ class DreamingService:
 
     async def _dream_speaker(self, speaker_id: str, speaker_info: dict, profile) -> None:
         existing_summary = speaker_info.get("summary") or "No summary yet."
-        dreamed_up_to = speaker_info.get("dreamed_up_to")
 
-        turns_text = await self.memory.get_undreamed_turns(
-            speaker_id, after=dreamed_up_to, limit=500
+        turns_text, last_created_at = await self.memory.get_undreamed_turns(
+            speaker_id, limit=10000
         )
         if not turns_text:
             return
@@ -122,7 +123,5 @@ class DreamingService:
             logger.warning("dreaming produced empty summary for speaker %s", speaker_id)
             return
 
-        await self.memory.upsert_summary(speaker_id, summary)
+        await self.memory.upsert_summary(speaker_id, summary, dreamed_up_to=last_created_at)
         logger.info("dreamed summary for speaker %s (%d chars)", speaker_id, len(summary))
-
-        await self.memory.prune_old_turns(speaker_id, self.retention_turns)

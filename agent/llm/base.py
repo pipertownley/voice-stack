@@ -5,7 +5,6 @@ import logging
 import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from datetime import datetime
 from typing import Any
 
 from config import AgentProfile, ProfileRepository
@@ -51,39 +50,44 @@ class LLMService(ABC):
     def is_configured(self) -> bool:
         return self.client is not None
 
-    def build_prompt(
+    def build_context(
         self,
         payload: Any,
         profile: AgentProfile,
         summary: str,
         undreamed_turns: str,
         history: list[dict],
+        now: str = "",
     ) -> list[dict]:
-        system_content = profile.prompt
-        if summary:
-            speaker_name = payload.speaker_label or "this person"
-            system_content += f"\n\n## About {speaker_name}\n{summary}"
-        if undreamed_turns:
-            system_content += f"\n\n## Recent conversation\n{undreamed_turns}"
+        messages: list[dict] = [{"role": "system", "content": profile.prompt}]
 
-        messages: list[dict] = [{"role": "system", "content": system_content}]
+        if summary or undreamed_turns:
+            context_parts = []
+            if summary:
+                speaker_name = payload.speaker_label or "this person"
+                context_parts.append(f"## About {speaker_name}\n{summary}")
+            if undreamed_turns:
+                context_parts.append(f"## Recent conversation\n{undreamed_turns}")
+            messages.append({"role": "system", "content": "\n\n".join(context_parts)})
 
         current_speaker = payload.speaker_label or "Unknown"
         for turn in history:
+            ts = turn.get("timestamp", "")
+            prefix = f"[{ts}] " if ts else ""
             if turn.get("role") == "agent":
-                assistant_msg: dict[str, Any] = {"role": "assistant", "content": turn["text"]}
+                assistant_msg: dict[str, Any] = {"role": "assistant", "content": f"{prefix}{turn['text']}"}
                 if turn.get("reasoning"):
                     assistant_msg["reasoning_content"] = turn["reasoning"]
                 messages.append(assistant_msg)
             else:
                 speaker = turn.get("speaker", "Unknown")
-                messages.append({"role": "user", "content": f"[{speaker}]: {turn['text']}"})
+                messages.append({"role": "user", "content": f"{prefix}[{speaker}]: {turn['text']}"})
 
-        date_line = f"{datetime.now().strftime('%Y-%m-%d %H:%M')}. "
+        current_prefix = f"[{now}] " if now else ""
         messages.append(
             {
                 "role": "user",
-                "content": f"{date_line}[{current_speaker}]: {payload.transcript.get('text', '')}",
+                "content": f"{current_prefix}[{current_speaker}]: {payload.transcript.get('text', '')}",
             }
         )
         return messages

@@ -58,6 +58,7 @@ pub struct ConversationTurn {
     pub text: String,
     #[serde(default)]
     pub reasoning: Option<String>,
+    #[serde(default = "chrono::Utc::now")]
     pub created_at: chrono::DateTime<chrono::Utc>,
 }
 
@@ -176,7 +177,7 @@ pub trait StorageBackend: Send + Sync {
         after: Option<chrono::DateTime<chrono::Utc>>,
         limit: i64,
     ) -> Result<Vec<ConversationTurn>>;
-    async fn prune_old_turns(&self, speaker_id: Uuid, keep_count: i64) -> Result<u64>;
+    async fn prune_old_turns(&self, window_days: u32) -> Result<u64>;
     async fn list_dreamable_speakers(&self) -> Result<Vec<DreamableSpeaker>>;
 }
 
@@ -869,8 +870,8 @@ impl StorageBackend for PostgresStorage {
                 .and_then(|embs| embs.get(i))
                 .map(|e| Vector::from(e.clone()));
             sqlx::query(
-                "INSERT INTO conversation_turns (speaker_id, session_id, role, speaker_label, text, reasoning, embedding)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7)",
+                "INSERT INTO conversation_turns (speaker_id, session_id, role, speaker_label, text, reasoning, embedding, created_at)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
             )
             .bind(speaker_id)
             .bind(session_id)
@@ -879,6 +880,7 @@ impl StorageBackend for PostgresStorage {
             .bind(&turn.text)
             .bind(&turn.reasoning)
             .bind(&emb)
+            .bind(&turn.created_at)
             .execute(&self.pool)
             .await?;
         }
@@ -980,21 +982,13 @@ impl StorageBackend for PostgresStorage {
         Ok(rows.into_iter().map(Into::into).collect())
     }
 
-    async fn prune_old_turns(&self, speaker_id: Uuid, keep_count: i64) -> Result<u64> {
+    async fn prune_old_turns(&self, window_days: u32) -> Result<u64> {
+        let window_days_i32 = i32::try_from(window_days)
+            .map_err(|_| StoreError::Internal(anyhow::anyhow!("window_days too large")))?;
         let result = sqlx::query(
-            r"
-            DELETE FROM conversation_turns
-            WHERE speaker_id = $1
-              AND id NOT IN (
-                SELECT id FROM conversation_turns
-                WHERE speaker_id = $1
-                ORDER BY created_at DESC
-                LIMIT $2
-              )
-            ",
+            "DELETE FROM conversation_turns WHERE created_at < now() - ($1 || ' days')::INTERVAL",
         )
-        .bind(speaker_id)
-        .bind(keep_count)
+        .bind(window_days_i32)
         .execute(&self.pool)
         .await?;
         Ok(result.rows_affected())

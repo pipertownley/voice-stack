@@ -49,14 +49,7 @@ class SessionService:
     async def summarize_and_close(self, session_id: str) -> None:
         turns = self.conversations.pop(session_id, [])
         self.injected_summaries.pop(session_id, None)
-        if not turns or len(turns) < 2:
-            return
-
-        default_profile = self.profile_repo.get_profile()
-        await self.memory.save_conversation_turns(
-            turns, agent_id=default_profile.id, session_id=session_id
-        )
-        logger.info("session %s closed, %d turns saved", session_id, len(turns))
+        logger.info("session %s closed, %d turns in memory", session_id, len(turns))
 
     def schedule_idle_cleanup(self, session_id: str) -> None:
         existing = self.session_timers.pop(session_id, None)

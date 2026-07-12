@@ -397,17 +397,16 @@ pub async fn upsert_summary(
 
 #[derive(Deserialize)]
 pub struct PruneTurnsRequest {
-    pub keep_count: i64,
+    pub window_days: u32,
 }
 
 pub async fn prune_old_turns(
     State(state): State<AppState>,
-    Path(speaker_id): Path<Uuid>,
     Json(req): Json<PruneTurnsRequest>,
 ) -> AppResult<Json<serde_json::Value>> {
     let pruned = state
         .storage
-        .prune_old_turns(speaker_id, req.keep_count)
+        .prune_old_turns(req.window_days)
         .await
         .map_err(crate::error::AppError::internal)?;
     Ok(Json(serde_json::json!({"pruned": pruned})))

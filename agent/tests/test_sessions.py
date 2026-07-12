@@ -42,24 +42,15 @@ async def test_summarize_and_close(
         {"role": "agent", "text": "noted", "speaker_id": "__agent__"},
     )
 
-    session_service.memory.save_conversation_turns = AsyncMock()
-
     await session_service.summarize_and_close("s1")
 
-    session_service.memory.save_conversation_turns.assert_awaited_once()
-    call_args = session_service.memory.save_conversation_turns.await_args
-    assert call_args is not None
-    saved_turns = call_args.args[0]
-    assert len(saved_turns) == 2
     assert session_service.get_history("s1") == []
 
 
 @pytest.mark.asyncio
-async def test_summarize_and_close_too_few_turns(session_service: SessionService) -> None:
-    session_service.add_turn("s1", {"role": "user", "text": "hi"})
-    session_service.memory.save_conversation_turns = AsyncMock()
-    await session_service.summarize_and_close("s1")
-    session_service.memory.save_conversation_turns.assert_not_awaited()
+async def test_summarize_and_close_empty_session(session_service: SessionService) -> None:
+    await session_service.summarize_and_close("missing")
+    assert session_service.get_history("missing") == []
 
 
 @pytest.mark.asyncio

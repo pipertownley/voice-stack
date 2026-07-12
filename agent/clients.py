@@ -59,7 +59,11 @@ class HttpClient:
                 body_size=len(response.content) if hasattr(response, "content") else 0,
             )
             if stdlib_logger.isEnabledFor(logging.DEBUG):
-                stdlib_logger.debug("outgoing payload: %s -> %s", kwargs.get("json"), response.text[:2000] if hasattr(response, "text") else None)
+                stdlib_logger.debug(
+                    "outgoing payload: %s -> %s",
+                    kwargs.get("json"),
+                    response.text[:2000] if hasattr(response, "text") else None,
+                )
             return response
         except Exception:
             duration_ms = int((time.monotonic() - start) * 1000)

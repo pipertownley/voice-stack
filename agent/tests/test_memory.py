@@ -177,3 +177,58 @@ async def test_load_conversation_formats_turns(memory_service, mock_http_client)
         params={"limit": 50},
         headers={"X-Agent-Id": "agent"},
     )
+
+
+@pytest.mark.asyncio
+async def test_get_undreamed_turns_returns_tuple_with_created_at(memory_service, mock_http_client) -> None:
+    mock_http_client.get = AsyncMock(
+        return_value=_response(
+            json_data=[
+                {"role": "user", "text": "hi", "speaker_label": "Alice", "created_at": "2025-01-01T10:00:00Z"},
+                {"role": "agent", "text": "hello", "speaker_label": None, "created_at": "2025-01-01T10:01:00Z"},
+            ]
+        )
+    )
+
+    turns_text, last_created_at = await memory_service.get_undreamed_turns("spk-1")
+
+    assert turns_text == "[Alice]: hi\n[Agent]: hello"
+    assert last_created_at == "2025-01-01T10:01:00Z"
+
+
+@pytest.mark.asyncio
+async def test_get_undreamed_turns_empty_returns_empty_tuple(memory_service, mock_http_client) -> None:
+    mock_http_client.get = AsyncMock(return_value=_response(json_data=[]))
+
+    turns_text, last_created_at = await memory_service.get_undreamed_turns("spk-1")
+
+    assert turns_text == ""
+    assert last_created_at is None
+
+
+@pytest.mark.asyncio
+async def test_save_conversation_turns_missing_speaker_id_not_misattributed(
+    memory_service, mock_http_client, mock_embed_service
+) -> None:
+    mock_http_client.post = AsyncMock(return_value=_response("saved"))
+    turns = [
+        {"role": "user", "speaker_id": "spk-1", "text": "hi"},
+        {"role": "agent", "text": "hello"},
+        {"role": "user", "text": "no speaker here"},
+        {"role": "agent", "text": "orphan response"},
+        {"role": "user", "speaker_id": "spk-2", "text": "bye"},
+        {"role": "agent", "text": "see you"},
+    ]
+
+    await memory_service.save_conversation_turns(turns, "agent-1")
+
+    assert mock_http_client.post.await_count == 2
+    calls = mock_http_client.post.call_args_list
+
+    first_payload = calls[0].kwargs["json"]
+    assert first_payload["turns"][0]["speaker_id"] == "spk-1"
+    assert len(first_payload["turns"]) == 2
+
+    second_payload = calls[1].kwargs["json"]
+    assert second_payload["turns"][0]["speaker_id"] == "spk-2"
+    assert len(second_payload["turns"]) == 2

@@ -22,7 +22,7 @@ EMBED_MODEL = os.environ.get("EMBED_MODEL", "nomic-embed-text")
 EMBED_CACHE_SIZE = int(os.environ.get("AGENT_EMBED_CACHE_SIZE", "1000"))
 AGENTS_CONFIG_PATH = os.environ.get("AGENTS_CONFIG_PATH", "agents")
 DREAM_INTERVAL_SECS = int(os.environ.get("DREAM_INTERVAL_SECS", "300"))
-MEMORY_RETENTION_TURNS = int(os.environ.get("MEMORY_RETENTION_TURNS", "500"))
+TURNS_RETENTION_DAYS = int(os.environ.get("TURNS_RETENTION_DAYS", "30"))
 
 DEFAULT_VOICE: str | None = os.environ.get("VOICE")
 _default_temperature_raw: str | None = os.environ.get("TEMPERATURE")

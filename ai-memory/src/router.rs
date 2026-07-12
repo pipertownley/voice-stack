@@ -71,7 +71,7 @@ pub fn new(state: AppState) -> Router {
             put(handler::store::upsert_summary),
         )
         .route(
-            "/speakers/{speaker_id}/turns/prune",
+            "/turns/prune",
             post(handler::store::prune_old_turns),
         )
         .route(

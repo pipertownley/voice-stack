@@ -179,9 +179,7 @@ class MemoryService:
         current_sid: str | None = None
         for turn in turns:
             if turn.get("role") == "user":
-                sid = turn.get("speaker_id")
-                if sid:
-                    current_sid = sid
+                current_sid = turn.get("speaker_id")
             if current_sid:
                 speakers[current_sid].append(turn)
 
@@ -197,6 +195,7 @@ class MemoryService:
                         "speaker_label": t.get("speaker"),
                         "text": t.get("text", ""),
                         "reasoning": t.get("reasoning"),
+                        **({"created_at": t["created_at"]} if t.get("created_at") else {}),
                     }
                     for t in speaker_turns
                 ],
@@ -258,9 +257,9 @@ class MemoryService:
 
     async def get_undreamed_turns(
         self, speaker_id: str, after: str | None = None, limit: int = 20
-    ) -> str:
+    ) -> tuple[str, str | None]:
         if not speaker_id:
-            return ""
+            return ("", None)
         try:
             params: dict[str, Any] = {"limit": limit}
             if after:
@@ -272,16 +271,17 @@ class MemoryService:
             response.raise_for_status()
             turns = response.json()
             if not turns:
-                return ""
+                return ("", None)
             lines = []
             for t in turns:
                 who = t.get("speaker_label") or "Unknown"
                 role = "Agent" if t.get("role") == "agent" else who
                 lines.append(f"[{role}]: {t['text']}")
-            return "\n".join(lines)
+            last_created_at = turns[-1].get("created_at")
+            return ("\n".join(lines), last_created_at)
         except Exception:
             logger.warning("get_undreamed_turns failed", exc_info=True)
-            return ""
+            return ("", None)
 
     async def recall_topic(self, query: str, speaker_id: str | None = None) -> str:
         if not speaker_id:
@@ -332,19 +332,17 @@ class MemoryService:
             logger.warning("upsert_summary failed: %s", e)
             return False
 
-    async def prune_old_turns(self, speaker_id: str, keep_count: int = 500) -> bool:
-        if not speaker_id:
-            return False
+    async def prune_old_turns(self, window_days: int = 30) -> bool:
         try:
             response = await self.http_client.post(
-                f"{self.ai_memory_url}/speakers/{urllib.parse.quote(speaker_id, safe='')}/turns/prune",
-                json={"keep_count": keep_count},
+                f"{self.ai_memory_url}/turns/prune",
+                json={"window_days": window_days},
             )
             response.raise_for_status()
             result = response.json()
             pruned = result.get("pruned", 0)
             if pruned:
-                logger.info("pruned %d old turns for speaker %s", pruned, speaker_id)
+                logger.info("pruned %d old conversation turns", pruned)
             return True
         except Exception as e:
             logger.warning("prune_old_turns failed: %s", e)

@@ -65,7 +65,8 @@ def test_config_update_empty(client: TestClient) -> None:
 def test_receive_segment_fallback(client: TestClient) -> None:
     client.app.state.llm_service.client = None
     client.app.state.memory_service.get_summary = AsyncMock(return_value=None)
-    client.app.state.memory_service.get_undreamed_turns = AsyncMock(return_value="")
+    client.app.state.memory_service.get_undreamed_turns = AsyncMock(return_value=("", None))
+    client.app.state.memory_service.save_conversation_turns = AsyncMock()
 
     payload = {
         "session_id": "s1",
@@ -82,15 +83,18 @@ def test_receive_segment_fallback(client: TestClient) -> None:
     assert len(history) == 2
     assert history[0]["role"] == "user"
     assert history[1]["role"] == "agent"
+    assert "timestamp" in history[0]
+    assert "created_at" in history[0]
 
 
 def test_receive_segment_with_llm(client: TestClient) -> None:
     llm = client.app.state.llm_service
     llm.client = object()  # truthy sentinel
-    llm.build_prompt = lambda **kwargs: []  # type: ignore[assignment]
+    llm.build_context = lambda **kwargs: []  # type: ignore[assignment]
     llm.run_llm = AsyncMock(return_value=("hi there", "thinking", None))
     client.app.state.memory_service.get_summary = AsyncMock(return_value=None)
-    client.app.state.memory_service.get_undreamed_turns = AsyncMock(return_value="")
+    client.app.state.memory_service.get_undreamed_turns = AsyncMock(return_value=("", None))
+    client.app.state.memory_service.save_conversation_turns = AsyncMock()
 
     payload = {
         "session_id": "s2",

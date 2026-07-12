@@ -72,9 +72,9 @@ def thinking_profile(sample_profile: AgentProfile) -> AgentProfile:
     return profile
 
 
-def test_build_prompt_system_only(payload: SegmentPayload, sample_profile: AgentProfile):
+def test_build_context_system_only(payload: SegmentPayload, sample_profile: AgentProfile):
     provider = OpenAIProvider(profile_repo=MagicMock(), tool_service=MagicMock(), base_url="")
-    messages = provider.build_prompt(payload, sample_profile, summary="", undreamed_turns="", history=[])
+    messages = provider.build_context(payload, sample_profile, summary="", undreamed_turns="", history=[])
 
     assert messages[0]["role"] == "system"
     assert sample_profile.prompt in messages[0]["content"]
@@ -82,22 +82,85 @@ def test_build_prompt_system_only(payload: SegmentPayload, sample_profile: Agent
     assert "[User]: hello" in messages[-1]["content"]
 
 
-def test_build_prompt_includes_history(payload: SegmentPayload, sample_profile: AgentProfile):
+def test_build_context_includes_history(payload: SegmentPayload, sample_profile: AgentProfile):
     provider = OpenAIProvider(profile_repo=MagicMock(), tool_service=MagicMock(), base_url="")
     history = [
-        {"role": "user", "text": " earlier", "speaker": "User"},
-        {"role": "agent", "text": " reply", "reasoning": "because"},
+        {"role": "user", "text": " earlier", "speaker": "User", "timestamp": "2026-07-12 06:15"},
+        {"role": "agent", "text": " reply", "reasoning": "because", "timestamp": "2026-07-12 06:15"},
     ]
-    messages = provider.build_prompt(payload, sample_profile, summary="prev", undreamed_turns="", history=history)
+    messages = provider.build_context(payload, sample_profile, summary="prev", undreamed_turns="", history=history)
 
-    assert any("prev" in m.get("content", "") for m in messages)
+    assert "prev" not in messages[0]["content"]
+    assert messages[1]["role"] == "system"
+    assert "prev" in messages[1]["content"]
+    user_msg = next(m for m in messages if m["role"] == "user" and "earlier" in m["content"])
+    assert "[2026-07-12 06:15]" in user_msg["content"]
+    assistant_msg = next(m for m in messages if m["role"] == "assistant")
+    assert "[2026-07-12 06:15]" in assistant_msg["content"]
     assert any(m.get("role") == "assistant" and m.get("reasoning_content") == "because" for m in messages)
+
+
+def test_build_context_includes_now_in_current_message(payload: SegmentPayload, sample_profile: AgentProfile):
+    provider = OpenAIProvider(profile_repo=MagicMock(), tool_service=MagicMock(), base_url="")
+    messages = provider.build_context(
+        payload, sample_profile, summary="", undreamed_turns="", history=[], now="2026-07-12 06:17"
+    )
+
+    assert "[2026-07-12 06:17] [User]: hello" in messages[-1]["content"]
+
+
+def test_build_context_no_timestamps_no_brackets(payload: SegmentPayload, sample_profile: AgentProfile):
+    provider = OpenAIProvider(profile_repo=MagicMock(), tool_service=MagicMock(), base_url="")
+    history = [
+        {"role": "user", "text": "hi", "speaker": "User"},
+    ]
+    messages = provider.build_context(
+        payload, sample_profile, summary="", undreamed_turns="", history=history, now=""
+    )
+
+    user_msg = next(m for m in messages if m["role"] == "user" and "hi" in m["content"])
+    assert user_msg["content"] == "[User]: hi"
+    assert messages[-1]["content"] == "[User]: hello"
+
+
+def test_build_context_includes_undreamed_turns(payload: SegmentPayload, sample_profile: AgentProfile):
+    provider = OpenAIProvider(profile_repo=MagicMock(), tool_service=MagicMock(), base_url="")
+    messages = provider.build_context(
+        payload, sample_profile, summary="", undreamed_turns="[Alice]: hi\n[Agent]: hello", history=[]
+    )
+
+    assert "## Recent conversation" not in messages[0]["content"]
+    assert messages[1]["role"] == "system"
+    assert "## Recent conversation" in messages[1]["content"]
+    assert "[Alice]: hi" in messages[1]["content"]
+    assert "[Agent]: hello" in messages[1]["content"]
+
+
+def test_build_context_separates_context_from_profile(payload: SegmentPayload, sample_profile: AgentProfile):
+    provider = OpenAIProvider(profile_repo=MagicMock(), tool_service=MagicMock(), base_url="")
+    messages = provider.build_context(
+        payload, sample_profile, summary="bio info", undreamed_turns="recent turns", history=[]
+    )
+
+    assert messages[0]["content"] == sample_profile.prompt
+    assert messages[1]["role"] == "system"
+    assert "bio info" in messages[1]["content"]
+    assert "recent turns" in messages[1]["content"]
+
+
+def test_build_context_no_context_single_system_message(payload: SegmentPayload, sample_profile: AgentProfile):
+    provider = OpenAIProvider(profile_repo=MagicMock(), tool_service=MagicMock(), base_url="")
+    messages = provider.build_context(payload, sample_profile, summary="", undreamed_turns="", history=[])
+
+    system_messages = [m for m in messages if m["role"] == "system"]
+    assert len(system_messages) == 1
+    assert system_messages[0]["content"] == sample_profile.prompt
 
 
 @pytest.mark.asyncio
 async def test_run_llm_returns_fallback_when_no_client(payload: SegmentPayload, sample_profile: AgentProfile):
     provider = OpenAIProvider(profile_repo=MagicMock(), tool_service=MagicMock(), base_url="")
-    messages = provider.build_prompt(payload, sample_profile, summary="", undreamed_turns="", history=[])
+    messages = provider.build_context(payload, sample_profile, summary="", undreamed_turns="", history=[])
     text, thinking, tool_calls = await provider.run_llm(messages)
 
     assert text == "no LLM configured"
