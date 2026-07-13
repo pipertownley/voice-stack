@@ -24,9 +24,26 @@ pub struct TtsJob {
     pub cancel: CancellationToken,
 }
 
+/// Synthesizes a turn from a channel of sentence chunks, in order, so audio
+/// can start while the agent is still generating text.
+#[derive(Debug)]
+pub struct TtsStreamJob {
+    pub session_id: Uuid,
+    pub turn_id: Uuid,
+    pub generation: u64,
+    /// Sentence chunks, in playback order. Closing the channel ends the turn.
+    pub text_rx: mpsc::Receiver<String>,
+    /// Optional per-job voice override from the selected agent profile.
+    pub voice: Option<String>,
+    pub tts_out_tx: mpsc::Sender<TtsOutput>,
+    pub reply: mpsc::Sender<SessionEvent>,
+    pub cancel: CancellationToken,
+}
+
 #[derive(Debug)]
 pub enum TtsCommand {
     Job(TtsJob),
+    Stream(TtsStreamJob),
 }
 
 #[derive(Clone)]
@@ -35,6 +52,10 @@ pub struct TtsActorHandle(mpsc::Sender<TtsCommand>);
 impl TtsActorHandle {
     pub async fn synthesize(&self, job: TtsJob) {
         let _ = self.0.send(TtsCommand::Job(job)).await;
+    }
+
+    pub async fn synthesize_stream(&self, job: TtsStreamJob) {
+        let _ = self.0.send(TtsCommand::Stream(job)).await;
     }
 }
 
@@ -57,18 +78,47 @@ impl TtsActor {
         };
 
         tokio::spawn(async move {
-            while let Some(TtsCommand::Job(job)) = rx.recv().await {
-                tokio::spawn(stream_one(
-                    client.clone(),
-                    job,
-                    flush_bytes,
-                    initial_buffer_bytes,
-                ));
+            while let Some(command) = rx.recv().await {
+                match command {
+                    TtsCommand::Job(job) => {
+                        tokio::spawn(stream_one(
+                            client.clone(),
+                            job,
+                            flush_bytes,
+                            initial_buffer_bytes,
+                        ));
+                    }
+                    TtsCommand::Stream(job) => {
+                        tokio::spawn(stream_many(
+                            client.clone(),
+                            job,
+                            flush_bytes,
+                            initial_buffer_bytes,
+                        ));
+                    }
+                }
             }
             info!("tts actor stopped");
         });
 
         TtsActorHandle(tx)
+    }
+}
+
+/// First-byte / initial-buffer state shared across all sentences of one turn.
+struct EmitState {
+    first: bool,
+    first_send_done: bool,
+    tts_start: std::time::Instant,
+}
+
+impl EmitState {
+    fn new() -> Self {
+        Self {
+            first: true,
+            first_send_done: false,
+            tts_start: std::time::Instant::now(),
+        }
     }
 }
 
@@ -78,26 +128,91 @@ async fn stream_one(
     flush_bytes: usize,
     initial_buffer_bytes: usize,
 ) {
-    let tts_start = std::time::Instant::now();
+    let mut emit = EmitState::new();
+    stream_sentence(&client, &job, flush_bytes, initial_buffer_bytes, &mut emit).await;
+    let _ = job
+        .tts_out_tx
+        .send(TtsOutput::End {
+            generation: job.generation,
+        })
+        .await;
+}
+
+/// Consume sentence chunks in order, synthesizing each one; a single `End`
+/// is emitted when the sentence channel closes. Sequential requests keep
+/// audio ordered and avoid concurrent load on the TTS server.
+async fn stream_many(
+    client: TtsClient,
+    mut job: TtsStreamJob,
+    flush_bytes: usize,
+    initial_buffer_bytes: usize,
+) {
+    let mut emit = EmitState::new();
+    let mut sentences = 0u64;
+    loop {
+        let sentence = tokio::select! {
+            () = job.cancel.cancelled() => {
+                debug!(%job.session_id, %job.turn_id, "tts sentence stream cancelled");
+                break;
+            }
+            sentence = job.text_rx.recv() => sentence,
+        };
+        let Some(sentence) = sentence else { break };
+        sentences += 1;
+
+        let sentence_job = TtsJob {
+            session_id: job.session_id,
+            turn_id: job.turn_id,
+            generation: job.generation,
+            text: sentence,
+            voice: job.voice.clone(),
+            tts_out_tx: job.tts_out_tx.clone(),
+            reply: job.reply.clone(),
+            cancel: job.cancel.clone(),
+        };
+        if !stream_sentence(&client, &sentence_job, flush_bytes, initial_buffer_bytes, &mut emit)
+            .await
+        {
+            break;
+        }
+    }
+    debug!(%job.session_id, %job.turn_id, sentences, "tts turn ended");
+    let _ = job
+        .tts_out_tx
+        .send(TtsOutput::End {
+            generation: job.generation,
+        })
+        .await;
+}
+
+/// Synthesize one piece of text, forwarding audio as it arrives. Returns false
+/// when the turn should stop (cancelled, request failed, or channel closed).
+async fn stream_sentence(
+    client: &TtsClient,
+    job: &TtsJob,
+    flush_bytes: usize,
+    initial_buffer_bytes: usize,
+    emit: &mut EmitState,
+) -> bool {
     let session_id = job.session_id;
     let turn_id = job.turn_id;
 
-    let Some(mut stream) = request_stream(&client, &job).await else {
-        return;
+    let Some(mut stream) = request_stream(client, job).await else {
+        return false;
     };
 
     let mut buffer: Vec<u8> = Vec::new();
     let mut leftover: Option<u8> = None;
-    let mut first = true;
-    let mut first_send_done = false;
     let mut chunks = 0u64;
     let mut total_bytes = 0u64;
-    let mut last_chunk_time = tts_start;
+    let mut last_chunk_time = std::time::Instant::now();
+    let mut ok = true;
 
     loop {
         let chunk = tokio::select! {
             () = job.cancel.cancelled() => {
                 debug!(%session_id, %turn_id, "tts stream cancelled");
+                ok = false;
                 break;
             }
             chunk = stream.next() => chunk,
@@ -117,23 +232,25 @@ async fn stream_one(
                 }
 
                 if flush_bytes == 0 {
-                    emit_first_byte(&mut first, tts_start, &job, aligned.len());
-                    if send_audio(&job, aligned).await.is_err() {
+                    emit_first_byte(emit, job, aligned.len());
+                    if send_audio(job, aligned).await.is_err() {
+                        ok = false;
                         break;
                     }
                 } else {
                     buffer.extend_from_slice(&aligned);
-                    let threshold = if first_send_done {
+                    let threshold = if emit.first_send_done {
                         flush_bytes
                     } else {
                         initial_buffer_bytes.max(flush_bytes)
                     };
                     if buffer.len() >= threshold {
-                        emit_first_byte(&mut first, tts_start, &job, buffer.len());
-                        if send_audio(&job, std::mem::take(&mut buffer)).await.is_err() {
+                        emit_first_byte(emit, job, buffer.len());
+                        if send_audio(job, std::mem::take(&mut buffer)).await.is_err() {
+                            ok = false;
                             break;
                         }
-                        first_send_done = true;
+                        emit.first_send_done = true;
                     }
                 }
             }
@@ -147,21 +264,17 @@ async fn stream_one(
                         message: e.to_string(),
                     })
                     .await;
+                ok = false;
                 break;
             }
             None => break,
         }
     }
 
-    flush_remaining(&job, flush_bytes, &mut buffer, &mut leftover, &mut first, tts_start).await;
+    flush_remaining(job, flush_bytes, &mut buffer, &mut leftover, emit).await;
 
     debug!(%session_id, %turn_id, chunks, total_bytes, "tts stream ended");
-    let _ = job
-        .tts_out_tx
-        .send(TtsOutput::End {
-            generation: job.generation,
-        })
-        .await;
+    ok
 }
 
 async fn send_audio(job: &TtsJob, bytes: Vec<u8>) -> Result<(), mpsc::error::SendError<TtsOutput>> {
@@ -206,15 +319,14 @@ async fn flush_remaining(
     flush_bytes: usize,
     buffer: &mut Vec<u8>,
     leftover: &mut Option<u8>,
-    first: &mut bool,
-    tts_start: std::time::Instant,
+    emit: &mut EmitState,
 ) {
     if flush_bytes != 0 {
         if let Some(lo) = leftover.take() {
             buffer.push(lo);
         }
         if !buffer.is_empty() {
-            emit_first_byte(first, tts_start, job, buffer.len());
+            emit_first_byte(emit, job, buffer.len());
             let _ = send_audio(job, std::mem::take(buffer)).await;
         }
     } else {
@@ -222,14 +334,9 @@ async fn flush_remaining(
     }
 }
 
-fn emit_first_byte(
-    first: &mut bool,
-    tts_start: std::time::Instant,
-    job: &TtsJob,
-    bytes: usize,
-) {
-    if std::mem::take(first) {
-        let elapsed_ms = tts_start.elapsed().as_millis();
+fn emit_first_byte(emit: &mut EmitState, job: &TtsJob, bytes: usize) {
+    if std::mem::take(&mut emit.first) {
+        let elapsed_ms = emit.tts_start.elapsed().as_millis();
         debug!(%job.session_id, %job.turn_id, elapsed_ms, bytes, "tts first byte");
         let _ = job.tts_out_tx.try_send(TtsOutput::FirstByte {
             generation: job.generation,

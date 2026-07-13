@@ -12,7 +12,7 @@ use uuid::Uuid;
 use crate::actors::agent::{AgentActorHandle, AgentJob};
 use crate::actors::asr::{AsrActorHandle, AsrJob};
 use crate::actors::speaker_id::{SpeakerIdActorHandle, SpeakerIdJob};
-use crate::actors::tts::{TtsActorHandle, TtsJob};
+use crate::actors::tts::{TtsActorHandle, TtsJob, TtsStreamJob};
 use crate::actors::vad::VadActorHandle;
 use crate::agent_profile::AgentProfile;
 use crate::config::Settings;
@@ -21,9 +21,23 @@ use crate::upstream::{AgentResponse, SegmentResult, ToolCall};
 use crate::vad::VadSegment;
 use crate::whisper::Transcript;
 
+pub mod chunker;
 pub mod sample_buffer;
 
+pub use chunker::SentenceChunker;
 pub use sample_buffer::SampleBuffer;
+
+/// Number of sentence chunks that may queue between the session loop and the
+/// streaming TTS task before deltas apply backpressure.
+const SPEECH_PIPE_CAPACITY: usize = 64;
+
+/// Live text→TTS pipe for the current streamed agent turn. Dropping `tx`
+/// closes the sentence channel, which lets the TTS task finish and emit `End`.
+struct SpeechPipe {
+    generation: u64,
+    tx: mpsc::Sender<String>,
+    chunker: SentenceChunker,
+}
 
 pub const AUDIO_IN_CAPACITY: usize = 64;
 pub const SEGMENT_CAPACITY: usize = 32;
@@ -110,6 +124,11 @@ pub enum SessionEvent {
         segment_generation: u64,
         speaker: SpeakerMatch,
         latency_ms: u128,
+    },
+    AgentDelta {
+        session_id: Uuid,
+        generation: u64,
+        text: String,
     },
     AgentResponse {
         session_id: Uuid,
@@ -287,6 +306,7 @@ async fn run(
         pending_segment_start: None,
         paused: false,
         current_speaker_id: None,
+        speech: None,
     };
 
     while let Some(event) = events_rx.recv().await {
@@ -328,6 +348,7 @@ struct SessionState {
     pending_segment_start: Option<std::time::Instant>,
     paused: bool,
     current_speaker_id: Option<Uuid>,
+    speech: Option<SpeechPipe>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -372,6 +393,13 @@ impl SessionState {
             } => {
                 self.handle_speaker_match(segment_generation, speaker, latency_ms).await;
             }
+            SessionEvent::AgentDelta {
+                generation,
+                text,
+                ..
+            } => {
+                self.handle_agent_delta(generation, text).await;
+            }
             SessionEvent::AgentResponse {
                 generation,
                 response,
@@ -387,6 +415,12 @@ impl SessionState {
                 ..
             } => {
                 error!(%source, %message, "session error");
+                if source == "agent" {
+                    // A failed agent stream never delivers a final response;
+                    // close the speech pipe so TTS finishes and emits End.
+                    let generation = self.generation;
+                    self.finish_speech(generation).await;
+                }
                 if self.settings.forward_errors {
                     self
                         .send_text(json!({"type": "error", "source": source, "message": message}).to_string())
@@ -415,6 +449,9 @@ impl SessionState {
     fn bump_generation(&mut self) {
         self.generation = self.generation.wrapping_add(1);
         self.tts_generation.store(self.generation, Ordering::SeqCst);
+        // Any in-flight speech pipe belongs to the old generation; dropping it
+        // closes the sentence channel so the TTS task ends.
+        self.speech = None;
     }
 
     async fn resume(&mut self) {
@@ -615,6 +652,78 @@ impl SessionState {
             .await;
     }
 
+    async fn handle_agent_delta(&mut self, generation: u64, text: String) {
+        if self.paused || generation != self.generation {
+            debug!(%self.session_id, %self.current_turn_id, generation, current = self.generation, "agent delta dropped for stale turn");
+            return;
+        }
+        self.send_text(json!({"type": "agent_delta", "text": text, "gen": generation}).to_string())
+            .await;
+
+        if self.speech.as_ref().is_none_or(|p| p.generation != generation) {
+            let Some(turn_token) = self.turn_token.clone() else {
+                return;
+            };
+            // Exactly one Start per generation: the client resets its audio
+            // context on every tts_start and would drop queued audio.
+            let _ = self
+                .tts_out_tx
+                .send(TtsOutput::Start {
+                    generation,
+                    sample_rate: 24_000,
+                })
+                .await;
+            let (tx, text_rx) = mpsc::channel(SPEECH_PIPE_CAPACITY);
+            self.tts
+                .synthesize_stream(TtsStreamJob {
+                    session_id: self.session_id,
+                    turn_id: self.current_turn_id,
+                    generation,
+                    text_rx,
+                    voice: self.agent_profile.as_ref().and_then(|p| p.voice.clone()),
+                    tts_out_tx: self.tts_out_tx.clone(),
+                    reply: self.events_tx.clone(),
+                    cancel: turn_token,
+                })
+                .await;
+            self.speech = Some(SpeechPipe {
+                generation,
+                tx,
+                chunker: SentenceChunker::new(
+                    self.settings.tts.sentence_min_chars,
+                    self.settings.tts.sentence_max_chars,
+                ),
+            });
+        }
+
+        let mut pipe_closed = false;
+        if let Some(pipe) = self.speech.as_mut() {
+            for sentence in pipe.chunker.push(&text) {
+                if pipe.tx.send(sentence).await.is_err() {
+                    pipe_closed = true;
+                    break;
+                }
+            }
+        }
+        if pipe_closed {
+            self.speech = None;
+        }
+    }
+
+    /// Close the streamed-speech pipe for the current turn, sending any
+    /// unterminated remainder first. No-op when nothing was streamed.
+    async fn finish_speech(&mut self, generation: u64) -> bool {
+        if self.speech.as_ref().is_none_or(|p| p.generation != generation) {
+            return false;
+        }
+        if let Some(mut pipe) = self.speech.take() {
+            if let Some(rest) = pipe.chunker.flush() {
+                let _ = pipe.tx.send(rest).await;
+            }
+        }
+        true
+    }
+
     async fn handle_agent_response(
         &mut self,
         generation: u64,
@@ -639,6 +748,11 @@ impl SessionState {
             .await;
 
         self.vad.reset_session(self.session_id).await;
+
+        if self.finish_speech(generation).await {
+            // Turn was spoken incrementally from deltas; the pipe close ends it.
+            return;
+        }
 
         if !response.text.is_empty() {
             if let Some(turn_token) = self.turn_token.clone() {

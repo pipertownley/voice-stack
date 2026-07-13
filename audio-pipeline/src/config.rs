@@ -70,6 +70,8 @@ pub struct UpstreamConfig {
     pub url: String,
     pub timeout_ms: u64,
     pub api_key: Option<String>,
+    /// Advertise NDJSON streaming support to the agent (Accept header).
+    pub streaming: bool,
 }
 
 #[derive(Debug, Deserialize, Clone)]
@@ -97,6 +99,10 @@ pub struct TtsConfig {
     pub initial_codec_chunk_frames: Option<u32>,
     pub flush_ms: u64,
     pub initial_buffer_ms: u64,
+    /// Minimum characters before a sentence chunk is sent to TTS.
+    pub sentence_min_chars: usize,
+    /// Hard split threshold for unterminated text.
+    pub sentence_max_chars: usize,
 }
 
 #[derive(Debug, Deserialize, Clone)]
@@ -178,8 +184,10 @@ impl Default for UpstreamConfig {
     fn default() -> Self {
         Self {
             url: "http://127.0.0.1:3002".into(),
-            timeout_ms: 10000,
+            // Covers the whole streamed body, i.e. full LLM generation time.
+            timeout_ms: 60000,
             api_key: None,
+            streaming: true,
         }
     }
 }
@@ -213,6 +221,8 @@ impl Default for TtsConfig {
             initial_codec_chunk_frames: None,
             flush_ms: 200,
             initial_buffer_ms: 500,
+            sentence_min_chars: 20,
+            sentence_max_chars: 400,
         }
     }
 }
@@ -290,6 +300,7 @@ impl Settings {
         if let Ok(val) = std::env::var("UPSTREAM_API_KEY") {
             self.upstream.api_key = if val.is_empty() { None } else { Some(val) };
         }
+        from_env(&mut self.upstream.streaming, "UPSTREAM_STREAMING");
         from_env(&mut self.ai_memory.url, "AI_MEMORY_URL");
         from_env(&mut self.ai_memory.agent_id, "AI_MEMORY_AGENT_ID");
         from_env(&mut self.ai_memory.timeout_ms, "AI_MEMORY_TIMEOUT_MS");
@@ -313,6 +324,14 @@ impl Settings {
         from_env(
             &mut self.tts.initial_buffer_ms,
             "TTS_INITIAL_BUFFER_MS",
+        );
+        from_env(
+            &mut self.tts.sentence_min_chars,
+            "TTS_SENTENCE_MIN_CHARS",
+        );
+        from_env(
+            &mut self.tts.sentence_max_chars,
+            "TTS_SENTENCE_MAX_CHARS",
         );
         from_env(
             &mut self.embedding.min_duration_ms,

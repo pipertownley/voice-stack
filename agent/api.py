@@ -1,6 +1,7 @@
 """FastAPI application and HTTP routes for the agent service."""
 
 import asyncio
+import json
 import logging
 import time
 from contextlib import asynccontextmanager
@@ -8,6 +9,7 @@ from datetime import datetime, timezone
 
 from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
 
 from clients import HttpClient
 from config import (
@@ -50,6 +52,96 @@ from tools import ToolService
 
 logger = get_logger(__name__)
 stdlib_logger = logging.getLogger(__name__)
+
+
+async def _echo_events(text: str):
+    yield {"type": "delta", "text": text}
+    yield {"type": "final", "text": text, "thinking": None, "tool_calls": None}
+
+
+def _finalize_turn(
+    session_service: SessionService,
+    memory_service: MemoryService,
+    payload: SegmentPayload,
+    profile,
+    speaker_id: str | None,
+    response_text: str,
+    thinking: str | None,
+    tool_calls: list[dict] | None,
+    now_display: str,
+    now_iso: str,
+) -> None:
+    """Record a completed turn: speaker-merge bookkeeping, session history, memory save."""
+    if tool_calls:
+        for tc in tool_calls:
+            if tc.get("name") == "set_speaker_name":
+                result = tc.get("result", "")
+                if "merged into " in result:
+                    canonical_id = result.split("merged into ")[-1].rstrip(")")
+                    if speaker_id and canonical_id != speaker_id:
+                        session_service.reassign_speaker(
+                            payload.session_id, speaker_id, canonical_id
+                        )
+                        speaker_id = canonical_id
+                        logger.info(
+                            "speaker merged %s -> %s, session turns reassigned",
+                            payload.speaker_id,
+                            canonical_id,
+                        )
+                        payload.speaker_id = canonical_id
+
+    session_service.add_turn(
+        payload.session_id,
+        {
+            "role": "user",
+            "text": payload.transcript.get("text", ""),
+            "speaker": payload.speaker_label or "Unknown User",
+            "speaker_id": payload.speaker_id,
+            "timestamp": now_display,
+            "created_at": now_iso,
+        },
+    )
+    session_service.add_turn(
+        payload.session_id,
+        {
+            "role": "agent",
+            "text": response_text,
+            "reasoning": thinking,
+            "timestamp": now_display,
+            "created_at": now_iso,
+        },
+    )
+
+    asyncio.create_task(memory_service.save_conversation_turns(
+        [
+            {
+                "role": "user",
+                "text": payload.transcript.get("text", ""),
+                "speaker": payload.speaker_label or "Unknown User",
+                "speaker_id": payload.speaker_id,
+                "created_at": now_iso,
+            },
+            {
+                "role": "agent",
+                "text": response_text,
+                "reasoning": thinking,
+                "created_at": now_iso,
+            },
+        ],
+        agent_id=profile.id,
+        session_id=payload.session_id,
+    ))
+
+    session_service.schedule_idle_cleanup(payload.session_id)
+
+    logger.info(
+        "agent response sending",
+        text_length=len(response_text),
+        has_thinking=thinking is not None,
+        tool_calls_count=len(tool_calls) if tool_calls else 0,
+    )
+    if stdlib_logger.isEnabledFor(logging.DEBUG):
+        stdlib_logger.debug("agent response body: %s", response_text[:2000])
 
 
 @asynccontextmanager
@@ -292,11 +384,9 @@ def create_app() -> FastAPI:
                 undreamed_turns, _ = await memory_service.get_undreamed_turns(speaker_id, limit=20)
             session_service.mark_summary_injected(payload.session_id, speaker_id)
 
+        messages: list[dict] | None = None
         if llm_service.client is None:
             stdlib_logger.warning("LLM client not configured, echoing input")
-            response_text = payload.transcript.get("text", "")
-            thinking = None
-            tool_calls = None
         else:
             history = session_service.get_history(payload.session_id)
             messages = llm_service.build_context(
@@ -307,6 +397,45 @@ def create_app() -> FastAPI:
                 history=history,
                 now=now_display,
             )
+
+        wants_stream = profile.stream and "application/x-ndjson" in request.headers.get("accept", "")
+
+        if wants_stream:
+            async def event_stream():
+                if messages is None:
+                    events = _echo_events(payload.transcript.get("text", ""))
+                else:
+                    events = llm_service.run_llm_stream(
+                        messages=messages,
+                        speaker_id=speaker_id,
+                        profile=profile,
+                        speaker_label=payload.speaker_label,
+                    )
+                async for event in events:
+                    # Finalize before yielding "final" so a client disconnect
+                    # mid-stream can't skip turn recording.
+                    if event.get("type") == "final":
+                        _finalize_turn(
+                            session_service,
+                            memory_service,
+                            payload,
+                            profile,
+                            speaker_id,
+                            event.get("text", ""),
+                            event.get("thinking"),
+                            event.get("tool_calls"),
+                            now_display,
+                            now_iso,
+                        )
+                    yield json.dumps(event) + "\n"
+
+            return StreamingResponse(event_stream(), media_type="application/x-ndjson")
+
+        if messages is None:
+            response_text = payload.transcript.get("text", "")
+            thinking = None
+            tool_calls = None
+        else:
             response_text, thinking, tool_calls = await llm_service.run_llm(
                 messages=messages,
                 speaker_id=speaker_id,
@@ -314,76 +443,18 @@ def create_app() -> FastAPI:
                 speaker_label=payload.speaker_label,
             )
 
-        if tool_calls:
-            for tc in tool_calls:
-                if tc.get("name") == "set_speaker_name":
-                    result = tc.get("result", "")
-                    if "merged into " in result:
-                        canonical_id = result.split("merged into ")[-1].rstrip(")")
-                        if speaker_id and canonical_id != speaker_id:
-                            session_service.reassign_speaker(
-                                payload.session_id, speaker_id, canonical_id
-                            )
-                            speaker_id = canonical_id
-                            logger.info(
-                                "speaker merged %s -> %s, session turns reassigned",
-                                payload.speaker_id,
-                                canonical_id,
-                            )
-                            payload.speaker_id = canonical_id
-
-        session_service.add_turn(
-            payload.session_id,
-            {
-                "role": "user",
-                "text": payload.transcript.get("text", ""),
-                "speaker": payload.speaker_label or "Unknown User",
-                "speaker_id": payload.speaker_id,
-                "timestamp": now_display,
-                "created_at": now_iso,
-            },
+        _finalize_turn(
+            session_service,
+            memory_service,
+            payload,
+            profile,
+            speaker_id,
+            response_text,
+            thinking,
+            tool_calls,
+            now_display,
+            now_iso,
         )
-        session_service.add_turn(
-            payload.session_id,
-            {
-                "role": "agent",
-                "text": response_text,
-                "reasoning": thinking,
-                "timestamp": now_display,
-                "created_at": now_iso,
-            },
-        )
-
-        asyncio.create_task(memory_service.save_conversation_turns(
-            [
-                {
-                    "role": "user",
-                    "text": payload.transcript.get("text", ""),
-                    "speaker": payload.speaker_label or "Unknown User",
-                    "speaker_id": payload.speaker_id,
-                    "created_at": now_iso,
-                },
-                {
-                    "role": "agent",
-                    "text": response_text,
-                    "reasoning": thinking,
-                    "created_at": now_iso,
-                },
-            ],
-            agent_id=profile.id,
-            session_id=payload.session_id,
-        ))
-
-        session_service.schedule_idle_cleanup(payload.session_id)
-
-        logger.info(
-            "agent response sending",
-            text_length=len(response_text),
-            has_thinking=thinking is not None,
-            tool_calls_count=len(tool_calls) if tool_calls else 0,
-        )
-        if stdlib_logger.isEnabledFor(logging.DEBUG):
-            stdlib_logger.debug("agent response body: %s", response_text[:2000])
 
         return AgentResponse(text=response_text, thinking=thinking, tool_calls=tool_calls)
 

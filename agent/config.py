@@ -75,6 +75,7 @@ class AgentProfile:
     max_tokens: int | None = None
     thinking: bool | None = None
     reasoning_effort: str | None = None
+    stream: bool = True
     allowed_tools: list[str] | None = None
     allowed_skills: list[str] = field(default_factory=list)
     allowed_mcps: list[str] = field(default_factory=list)
@@ -91,6 +92,7 @@ class AgentProfile:
         default_max_tokens: int | None,
         default_thinking: bool,
         default_reasoning_effort: str,
+        default_stream: bool = True,
     ) -> "AgentProfile":
         allowed_tools = data.get("allowed_tools")
         if allowed_tools is not None and not isinstance(allowed_tools, list):
@@ -111,6 +113,9 @@ class AgentProfile:
         thinking = data.get("thinking")
         if thinking is not None:
             thinking = bool(thinking)
+        stream = data.get("stream")
+        if stream is not None:
+            stream = bool(stream)
 
         return cls(
             id=id,
@@ -124,6 +129,7 @@ class AgentProfile:
             max_tokens=max_tokens if max_tokens is not None else default_max_tokens,
             thinking=thinking if thinking is not None else default_thinking,
             reasoning_effort=data.get("reasoning_effort") or default_reasoning_effort,
+            stream=stream if stream is not None else default_stream,
             allowed_tools=allowed_tools,
             allowed_skills=allowed_skills,
             allowed_mcps=allowed_mcps,
@@ -197,6 +203,7 @@ class ProfileRepository:
         if not isinstance(root, dict):
             raise ValueError("agents.yaml must be a YAML mapping")
         default_profile = root.get("default_profile")
+        default_stream = bool(root.get("stream", True))
 
         shared_dir = config_dir / "_shared"
 
@@ -230,6 +237,7 @@ class ProfileRepository:
                 self.default_max_tokens,
                 self.runtime_config.thinking_enabled,
                 self.runtime_config.reasoning_effort,
+                default_stream,
             )
             if profile.id in profiles:
                 raise ValueError(f"duplicate profile id: {profile.id}")

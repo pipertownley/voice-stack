@@ -10,7 +10,7 @@ from config import ProfileRepository
 from log_config import get_logger, session_id_var, turn_id_var
 from tools import ToolService
 
-from .base import CompletionResult, LLMService, ToolCallInfo
+from .base import CompletionResult, LLMService, TextDelta, ToolCallInfo
 
 logger = get_logger(__name__)
 stdlib_logger = logging.getLogger(__name__)
@@ -136,6 +136,104 @@ class OllamaProvider(LLMService):
             thinking=thinking,
             tool_calls=tool_calls,
             raw_message=msg,
+        )
+
+    async def _complete_stream(
+        self,
+        messages: list[dict],
+        model: str | None,
+        tools: list[dict],
+        temperature: float | None,
+        max_tokens: int | None,
+        thinking_enabled: bool,
+        reasoning_effort: str | None,
+    ):
+        kwargs: dict[str, Any] = dict(
+            model=model or "",
+            messages=messages,
+            stream=True,
+        )
+        if tools:
+            kwargs["tools"] = tools
+
+        options: dict[str, Any] = {}
+        if temperature is not None:
+            options["temperature"] = temperature
+        if max_tokens is not None:
+            options["num_predict"] = max_tokens
+        if options:
+            kwargs["options"] = options
+
+        if thinking_enabled:
+            kwargs["think"] = reasoning_effort or True
+        else:
+            kwargs["think"] = False
+
+        logger.info(
+            "llm stream request",
+            model=model or "",
+            message_count=len(messages),
+            tools_count=len(tools) if tools else 0,
+            thinking_enabled=thinking_enabled,
+        )
+        if stdlib_logger.isEnabledFor(logging.DEBUG):
+            stdlib_logger.debug("llm request messages: %s", messages)
+
+        assert self.client is not None
+        start = time.monotonic()
+
+        text_parts: list[str] = []
+        thinking_parts: list[str] = []
+        raw_tool_calls: list[Any] = []
+        async for part in await self.client.chat(**kwargs):
+            msg = part.message
+            if msg.content:
+                text_parts.append(msg.content)
+                yield TextDelta(msg.content)
+            chunk_thinking = getattr(msg, "thinking", None)
+            if chunk_thinking:
+                thinking_parts.append(chunk_thinking)
+            if msg.tool_calls:
+                raw_tool_calls.extend(msg.tool_calls)
+
+        duration_ms = int((time.monotonic() - start) * 1000)
+        full_text = "".join(text_parts)
+        thinking = "".join(thinking_parts) if thinking_parts and thinking_enabled else None
+
+        tool_calls: list[ToolCallInfo] | None = None
+        if raw_tool_calls:
+            tool_calls = []
+            for tc in raw_tool_calls:
+                args = tc.function.arguments
+                if not isinstance(args, dict):
+                    args = {}
+                tool_calls.append(
+                    ToolCallInfo(id="", name=tc.function.name, arguments=args)
+                )
+
+        # Stream chunks never carry the assembled message, so rebuild it for the tool loop.
+        raw_message: dict[str, Any] = {"role": "assistant", "content": full_text}
+        if thinking_parts:
+            raw_message["thinking"] = "".join(thinking_parts)
+        if raw_tool_calls:
+            raw_message["tool_calls"] = raw_tool_calls
+
+        logger.info(
+            "llm stream response",
+            model=model or "",
+            response_text_length=len(full_text),
+            has_thinking=thinking is not None,
+            tool_calls_count=len(tool_calls) if tool_calls else 0,
+            duration_ms=duration_ms,
+        )
+        if stdlib_logger.isEnabledFor(logging.DEBUG):
+            stdlib_logger.debug("llm response text: %s", full_text[:2000])
+
+        yield CompletionResult(
+            text=full_text,
+            thinking=thinking,
+            tool_calls=tool_calls,
+            raw_message=raw_message,
         )
 
     def _make_tool_result_message(self, tool_call: ToolCallInfo, result: str) -> dict:

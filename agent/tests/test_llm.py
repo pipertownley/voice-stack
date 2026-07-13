@@ -7,6 +7,7 @@ import pytest
 
 from config import AgentProfile
 from llm import OllamaProvider, OpenAIProvider
+from llm.base import CompletionResult, LLMService, TextDelta, ToolCallInfo
 from memory import MemoryService
 from models import SegmentPayload
 from tools import ToolService
@@ -354,6 +355,268 @@ async def test_ollama_thinking_disabled_sends_think_false(
     assert "extra_body" not in call_kwargs
     assert text == "ok"
     assert thinking is None
+
+
+class ScriptedStreamProvider(LLMService):
+    """Provider whose _complete_stream yields pre-scripted items per call."""
+
+    def __init__(self, scripts, profile_repo, tool_service):
+        super().__init__(profile_repo, tool_service)
+        self.client = object()
+        self._scripts = list(scripts)
+
+    async def _complete(self, **kwargs) -> CompletionResult:
+        raise AssertionError("_complete should not be called")
+
+    async def _complete_stream(self, **kwargs):
+        script = self._scripts.pop(0)
+        for item in script:
+            if isinstance(item, Exception):
+                raise item
+            yield item
+
+    def _make_tool_result_message(self, tool_call: ToolCallInfo, result: str) -> dict:
+        return {"role": "tool", "content": result, "tool_name": tool_call.name}
+
+
+class DefaultStreamProvider(LLMService):
+    """Provider without a _complete_stream override, to exercise the base default."""
+
+    def __init__(self, result, profile_repo, tool_service):
+        super().__init__(profile_repo, tool_service)
+        self.client = object()
+        self._result = result
+
+    async def _complete(self, **kwargs) -> CompletionResult:
+        return self._result
+
+    def _make_tool_result_message(self, tool_call: ToolCallInfo, result: str) -> dict:
+        return {"role": "tool", "content": result, "tool_name": tool_call.name}
+
+
+async def collect_events(gen) -> list[dict]:
+    return [event async for event in gen]
+
+
+def make_async_stream(items):
+    async def gen():
+        for item in items:
+            yield item
+
+    return gen()
+
+
+@pytest.mark.asyncio
+async def test_run_llm_stream_no_client(sample_profile: AgentProfile):
+    provider = OpenAIProvider(profile_repo=MagicMock(), tool_service=MagicMock(), base_url="")
+    events = await collect_events(provider.run_llm_stream([{"role": "user", "content": "hi"}]))
+
+    assert [e["type"] for e in events] == ["delta", "final"]
+    assert events[0]["text"] == "no LLM configured"
+    assert events[1]["text"] == "no LLM configured"
+
+
+@pytest.mark.asyncio
+async def test_run_llm_stream_deltas_then_final(
+    mock_profile_repo: MagicMock,
+    tool_service: ToolService,
+    sample_profile: AgentProfile,
+):
+    result = CompletionResult(
+        text="Hello world.", thinking="hidden", tool_calls=None, raw_message={"role": "assistant"}
+    )
+    provider = ScriptedStreamProvider(
+        [[TextDelta("Hello "), TextDelta("world."), result]],
+        mock_profile_repo,
+        tool_service,
+    )
+    events = await collect_events(
+        provider.run_llm_stream([{"role": "user", "content": "hi"}], profile=sample_profile)
+    )
+
+    assert [e["type"] for e in events] == ["delta", "delta", "final"]
+    assert events[0]["text"] == "Hello "
+    assert events[1]["text"] == "world."
+    final = events[-1]
+    assert final["text"] == "Hello world."
+    assert final["text"] == "".join(e["text"] for e in events[:-1]).strip()
+    assert final["thinking"] == "hidden"
+    assert final["tool_calls"] is None
+
+
+@pytest.mark.asyncio
+async def test_run_llm_stream_default_impl_emits_full_text_as_one_delta(
+    mock_profile_repo: MagicMock,
+    tool_service: ToolService,
+    sample_profile: AgentProfile,
+):
+    result = CompletionResult(
+        text="  Complete answer  ", thinking=None, tool_calls=None, raw_message={"role": "assistant"}
+    )
+    provider = DefaultStreamProvider(result, mock_profile_repo, tool_service)
+    events = await collect_events(
+        provider.run_llm_stream([{"role": "user", "content": "hi"}], profile=sample_profile)
+    )
+
+    assert [e["type"] for e in events] == ["delta", "final"]
+    assert events[0]["text"] == "Complete answer"
+    assert events[1]["text"] == "Complete answer"
+
+
+@pytest.mark.asyncio
+async def test_run_llm_stream_tool_loop(
+    mock_profile_repo: MagicMock,
+    tool_service: ToolService,
+    sample_profile: AgentProfile,
+    memory_service: MemoryService,
+):
+    tool_turn = CompletionResult(
+        text="",
+        thinking=None,
+        tool_calls=[ToolCallInfo(id="tc1", name="recall_topic", arguments={"query": "food"})],
+        raw_message={"role": "assistant", "tool_calls": []},
+    )
+    final_turn = CompletionResult(
+        text="Done", thinking=None, tool_calls=None, raw_message={"role": "assistant"}
+    )
+    provider = ScriptedStreamProvider(
+        [[tool_turn], [TextDelta("Done"), final_turn]],
+        mock_profile_repo,
+        tool_service,
+    )
+    memory_service.recall_topic = AsyncMock(return_value="found: pizza")
+
+    events = await collect_events(
+        provider.run_llm_stream(
+            [{"role": "user", "content": "hi"}], speaker_id="spk1", profile=sample_profile
+        )
+    )
+
+    assert [e["type"] for e in events] == ["tool_call", "delta", "final"]
+    assert events[0]["name"] == "recall_topic"
+    assert events[0]["result"] == "found: pizza"
+    assert events[1]["text"] == "Done"
+    final = events[-1]
+    assert final["text"] == "Done"
+    assert final["tool_calls"][0]["name"] == "recall_topic"
+    memory_service.recall_topic.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_run_llm_stream_error_yields_fallback_final(
+    mock_profile_repo: MagicMock,
+    tool_service: ToolService,
+    sample_profile: AgentProfile,
+):
+    provider = ScriptedStreamProvider(
+        [[TextDelta("Partial "), RuntimeError("boom")]],
+        mock_profile_repo,
+        tool_service,
+    )
+    events = await collect_events(
+        provider.run_llm_stream([{"role": "user", "content": "hi"}], profile=sample_profile)
+    )
+
+    assert [e["type"] for e in events] == ["delta", "delta", "final"]
+    assert events[1]["text"] == "Sorry, trouble processing."
+    # final text covers everything that was spoken
+    assert events[-1]["text"] == "Partial  Sorry, trouble processing.".strip()
+
+
+@pytest.mark.asyncio
+async def test_ollama_complete_stream_yields_deltas_excludes_thinking(
+    mock_profile_repo: MagicMock,
+    tool_service: ToolService,
+    sample_profile: AgentProfile,
+    mock_ollama_client: MagicMock,
+):
+    provider = OllamaProvider(
+        profile_repo=mock_profile_repo,
+        tool_service=tool_service,
+        base_url="",
+    )
+    provider.client = mock_ollama_client
+    profile = thinking_profile(sample_profile)
+    parts = [
+        make_ollama_response(make_ollama_message(content="", thinking="let me think")),
+        make_ollama_response(make_ollama_message(content="Hello ")),
+        make_ollama_response(make_ollama_message(content="there.", thinking=" more")),
+    ]
+    mock_ollama_client.chat = AsyncMock(return_value=make_async_stream(parts))
+
+    events = await collect_events(
+        provider.run_llm_stream([{"role": "user", "content": "hi"}], profile=profile)
+    )
+
+    call_kwargs = mock_ollama_client.chat.await_args.kwargs
+    assert call_kwargs["stream"] is True
+    assert call_kwargs["think"] == "high"
+    assert [e["type"] for e in events] == ["delta", "delta", "final"]
+    assert events[0]["text"] == "Hello "
+    assert events[1]["text"] == "there."
+    assert events[-1]["text"] == "Hello there."
+    assert events[-1]["thinking"] == "let me think more"
+
+
+@pytest.mark.asyncio
+async def test_openai_complete_stream_accumulates_tool_call_fragments(
+    mock_profile_repo: MagicMock,
+    tool_service: ToolService,
+    sample_profile: AgentProfile,
+    mock_client: MagicMock,
+    memory_service: MemoryService,
+):
+    provider = OpenAIProvider(
+        profile_repo=mock_profile_repo,
+        tool_service=tool_service,
+        base_url="",
+    )
+    provider.client = mock_client
+
+    def make_chunk(content=None, reasoning=None, tool_calls=None):
+        delta = MagicMock()
+        delta.content = content
+        delta.reasoning_content = reasoning
+        delta.tool_calls = tool_calls
+        chunk = MagicMock()
+        chunk.choices = [MagicMock(delta=delta)]
+        return chunk
+
+    def make_tc_fragment(index, id=None, name=None, arguments=None):
+        tc = MagicMock()
+        tc.index = index
+        tc.id = id
+        tc.function = MagicMock()
+        tc.function.name = name
+        tc.function.arguments = arguments
+        return tc
+
+    first_stream = [
+        make_chunk(tool_calls=[make_tc_fragment(0, id="tc1", name="recall_topic", arguments='{"que')]),
+        make_chunk(tool_calls=[make_tc_fragment(0, arguments='ry": "food"}')]),
+    ]
+    second_stream = [
+        make_chunk(content="All "),
+        make_chunk(content="done."),
+    ]
+    mock_client.chat.completions.create = AsyncMock(
+        side_effect=[make_async_stream(first_stream), make_async_stream(second_stream)]
+    )
+    memory_service.recall_topic = AsyncMock(return_value="found: pizza")
+
+    events = await collect_events(
+        provider.run_llm_stream(
+            [{"role": "user", "content": "hi"}], speaker_id="spk1", profile=sample_profile
+        )
+    )
+
+    call_kwargs = mock_client.chat.completions.create.await_args.kwargs
+    assert call_kwargs["stream"] is True
+    assert [e["type"] for e in events] == ["tool_call", "delta", "delta", "final"]
+    assert events[0]["name"] == "recall_topic"
+    assert json.loads(events[0]["arguments"]) == {"query": "food"}
+    assert events[-1]["text"] == "All done."
+    memory_service.recall_topic.assert_awaited_once()
 
 
 @pytest.mark.asyncio

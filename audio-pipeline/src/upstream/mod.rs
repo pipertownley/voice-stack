@@ -38,7 +38,50 @@ pub struct AgentResponse {
     pub tool_calls: Option<Vec<ToolCall>>,
 }
 
+/// One NDJSON line from a streaming agent response.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum AgentStreamEvent {
+    Delta {
+        text: String,
+    },
+    ToolCall {
+        name: String,
+        arguments: String,
+        result: String,
+    },
+    Final {
+        text: String,
+        #[serde(default)]
+        thinking: Option<String>,
+        #[serde(default)]
+        tool_calls: Option<Vec<ToolCall>>,
+    },
+    Error {
+        message: String,
+    },
+}
+
+pub type AgentEventStream =
+    std::pin::Pin<Box<dyn futures::Stream<Item = anyhow::Result<AgentStreamEvent>> + Send>>;
+
 #[async_trait::async_trait]
 pub trait UpstreamSender: Send + Sync {
     async fn send(&self, result: SegmentResult) -> anyhow::Result<Option<AgentResponse>>;
+
+    /// Send a segment and receive agent events incrementally. The default
+    /// implementation wraps `send` and yields at most one `Final` event, so
+    /// non-streaming senders work unchanged.
+    async fn send_stream(&self, result: SegmentResult) -> anyhow::Result<AgentEventStream> {
+        let response = self.send(result).await?;
+        let events: Vec<anyhow::Result<AgentStreamEvent>> = match response {
+            Some(resp) => vec![Ok(AgentStreamEvent::Final {
+                text: resp.text,
+                thinking: resp.thinking,
+                tool_calls: resp.tool_calls,
+            })],
+            None => vec![],
+        };
+        Ok(Box::pin(futures::stream::iter(events)))
+    }
 }
