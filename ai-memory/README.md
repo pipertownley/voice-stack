@@ -92,7 +92,7 @@ speakers
   UNIQUE (name, role)
 
 voice_embeddings
-  id, speaker_id → speakers(id), embedding vector(256), created_at
+  id, speaker_id → speakers(id), embedding vector(192), created_at
 
 speaker_facts
   id, speaker_id → speakers(id), key, value, created_at

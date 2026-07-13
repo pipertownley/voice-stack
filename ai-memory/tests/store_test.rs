@@ -146,8 +146,8 @@ async fn test_insert_and_search_embeddings() {
         .await
         .expect("upsert_speaker bob should succeed");
 
-    let emb_a: Vec<f32> = vec![1.0; 256];
-    let emb_b: Vec<f32> = vec![-1.0; 256];
+    let emb_a: Vec<f32> = vec![1.0; 192];
+    let emb_b: Vec<f32> = vec![-1.0; 192];
 
     storage
         .insert_embedding(speaker_a, &emb_a)
@@ -177,14 +177,14 @@ async fn test_search_embeddings_max_distance_filter() {
         .upsert_speaker("alice", "user")
         .await
         .expect("upsert_speaker should succeed");
-    let mut emb: Vec<f32> = vec![0.0; 256];
+    let mut emb: Vec<f32> = vec![0.0; 192];
     emb[0] = 1.0;
     storage
         .insert_embedding(speaker, &emb)
         .await
         .expect("insert_embedding should succeed");
 
-    let mut query: Vec<f32> = vec![0.0; 256];
+    let mut query: Vec<f32> = vec![0.0; 192];
     query[1] = 1.0;
     let results = storage
         .search_embeddings(&query, 10, Some(0.01), None)
@@ -201,7 +201,7 @@ async fn test_purge_old_embeddings() {
         .upsert_speaker("alice", "user")
         .await
         .expect("upsert_speaker should succeed");
-    let emb: Vec<f32> = vec![0.5; 256];
+    let emb: Vec<f32> = vec![0.5; 192];
 
     for _ in 0..5 {
         storage
@@ -573,7 +573,7 @@ async fn test_merge_speakers() {
         .await
         .expect("create_user_speaker should succeed");
 
-    let emb: Vec<f32> = vec![1.0; 256];
+    let emb: Vec<f32> = vec![1.0; 192];
     storage
         .insert_embedding(source, &emb)
         .await
@@ -703,7 +703,7 @@ async fn test_search_embeddings_role_filter() {
         .await
         .expect("upsert_speaker agent should succeed");
 
-    let emb: Vec<f32> = vec![1.0; 256];
+    let emb: Vec<f32> = vec![1.0; 192];
     storage
         .insert_embedding(user_speaker, &emb)
         .await

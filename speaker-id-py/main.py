@@ -1,8 +1,10 @@
 import os
+import tempfile
 import time
 from contextlib import asynccontextmanager
 
 import numpy as np
+import soundfile as sf
 import torch
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
@@ -10,20 +12,20 @@ from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
 from log_config import configure_logging, get_logger, reset_trace_ids, set_trace_ids
-from model import SpeakerEmbeddingCNN
+from model import TitaNetEmbedder
 
 configure_logging("speaker-id")
 logger = get_logger(__name__)
 
 EXPECTED_CONTENT_TYPE = "audio/L16;rate=16000"
-MODEL_PATH = os.environ.get("MODEL_PATH", "model/speakerCNN.plt")
+MODEL_NAME = os.environ.get("MODEL_NAME", "titanet_large")
 
-model: SpeakerEmbeddingCNN | None = None
+model: TitaNetEmbedder | None = None
 model_device: torch.device = torch.device("cpu")
 
 
-def load_model(path: str) -> SpeakerEmbeddingCNN:
-    return SpeakerEmbeddingCNN.from_pretrained(path)
+def load_model(model_name: str) -> TitaNetEmbedder:
+    return TitaNetEmbedder.from_pretrained(model_name)
 
 
 def infer_device() -> torch.device:
@@ -43,8 +45,8 @@ def infer_device() -> torch.device:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     global model, model_device
-    logger.info("loading model", path=MODEL_PATH)
-    model = load_model(MODEL_PATH)
+    logger.info("loading model", model_name=MODEL_NAME)
+    model = load_model(MODEL_NAME)
     model_device = infer_device()
     model = model.to(model_device)
     logger.info("model loaded", device=str(model_device))
@@ -125,8 +127,9 @@ async def embed(request: Request):
 
     try:
         samples = np.frombuffer(body, dtype=np.int16).astype(np.float32) / 32768.0
-        waveform = torch.from_numpy(samples).unsqueeze(0).to(model_device)
-        embedding = await run_in_threadpool(model.embed, waveform)
+        with tempfile.NamedTemporaryFile(suffix=".wav") as tmp:
+            sf.write(tmp.name, samples, samplerate=16000, subtype="PCM_16")
+            embedding = await run_in_threadpool(model.embed, tmp.name)
         logger.info("embed completed", sample_count=len(samples), embedding_dim=len(embedding))
         return EmbedResponse(embedding=embedding)
     except Exception as e:
