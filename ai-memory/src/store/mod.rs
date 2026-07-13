@@ -396,7 +396,7 @@ impl PostgresStorage {
             CREATE TABLE IF NOT EXISTS voice_embeddings (
                 id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
                 speaker_id UUID NOT NULL REFERENCES speakers(id) ON DELETE CASCADE,
-                embedding vector(256) NOT NULL,
+                embedding vector(192) NOT NULL,
                 created_at TIMESTAMPTZ NOT NULL DEFAULT now()
             )
             ",
@@ -412,6 +412,50 @@ impl PostgresStorage {
         )
         .execute(&self.pool)
         .await?;
+        Ok(())
+    }
+
+    // Voice embeddings switched models (homemade CNN -> NVIDIA TitaNet), which changed
+    // the embedding dimension from 256 to 192. Old embeddings are from an incompatible
+    // vector space, so on the one deploy where the column is still the old width, wipe
+    // the pool and widen/narrow the column. No-op once the column already matches, and
+    // no-op on a fresh DB (create_voice_embeddings_table creates it at 192 directly).
+    async fn migrate_voice_embedding_dim(&self, target_dim: i32) -> Result<()> {
+        let table_exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM information_schema.tables WHERE table_name = 'voice_embeddings')",
+        )
+        .fetch_one(&self.pool)
+        .await?;
+
+        if !table_exists {
+            return Ok(());
+        }
+
+        let current_dim: Option<i32> = sqlx::query_scalar(
+            "SELECT atttypmod FROM pg_attribute
+             WHERE attrelid = 'voice_embeddings'::regclass AND attname = 'embedding'",
+        )
+        .fetch_optional(&self.pool)
+        .await?;
+
+        if current_dim == Some(target_dim) {
+            return Ok(());
+        }
+
+        tracing::info!(
+            "migrating voice_embeddings.embedding from {:?} to vector({target_dim}) dims (model change); discarding existing embeddings",
+            current_dim
+        );
+
+        sqlx::query("TRUNCATE TABLE voice_embeddings")
+            .execute(&self.pool)
+            .await?;
+        sqlx::query(&format!(
+            "ALTER TABLE voice_embeddings ALTER COLUMN embedding TYPE vector({target_dim})"
+        ))
+        .execute(&self.pool)
+        .await?;
+
         Ok(())
     }
 
@@ -544,6 +588,7 @@ impl StorageBackend for PostgresStorage {
             .await?;
 
         self.create_speakers_table().await?;
+        self.migrate_voice_embedding_dim(192).await?;
         self.create_voice_embeddings_table().await?;
         self.create_speaker_memories_table().await?;
         self.migrate_facts_to_memories().await?;

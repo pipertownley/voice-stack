@@ -1,1 +1,1 @@
-from .model import ArcFaceLoss, SpeakerEmbeddingCNN, mel_spectrogram
+from .titanet import TitaNetEmbedder

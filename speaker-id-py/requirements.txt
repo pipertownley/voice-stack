@@ -1,6 +1,6 @@
 fastapi>=0.110
 uvicorn[standard]>=0.29
 numpy>=1.26
-torch>=2.0,<3.0
-torchaudio>=2.0,<3.0
+nemo_toolkit[asr]>=1.23
+soundfile>=0.14
 structlog>=24.1
