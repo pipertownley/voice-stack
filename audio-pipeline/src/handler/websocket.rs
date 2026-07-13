@@ -20,6 +20,12 @@ const MAX_FRAME_BYTES: usize = 2_097_152;
 enum ClientMessage {
     Pause,
     Resume,
+    SetAgentConfig {
+        #[serde(default)]
+        thinking_enabled: Option<bool>,
+        #[serde(default)]
+        reasoning_effort: Option<String>,
+    },
 }
 
 #[derive(Debug, Deserialize)]
@@ -107,6 +113,21 @@ async fn run_reader_loop(
                     }
                     Ok(ClientMessage::Resume) => {
                         if events_tx.send(SessionEvent::Resume).await.is_err() {
+                            break;
+                        }
+                    }
+                    Ok(ClientMessage::SetAgentConfig {
+                        thinking_enabled,
+                        reasoning_effort,
+                    }) => {
+                        if events_tx
+                            .send(SessionEvent::SetAgentConfig {
+                                thinking_enabled,
+                                reasoning_effort,
+                            })
+                            .await
+                            .is_err()
+                        {
                             break;
                         }
                     }

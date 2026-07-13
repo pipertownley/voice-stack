@@ -1,16 +1,11 @@
 """Tests for configuration and profile loading."""
 
-from config import AgentProfile, ProfileRepository, RuntimeConfig
+import pytest
 
-
-def test_runtime_config_defaults() -> None:
-    cfg = RuntimeConfig.from_env()
-    assert isinstance(cfg.thinking_enabled, bool)
-    assert isinstance(cfg.reasoning_effort, str)
+from config import AgentProfile, ProfileRepository
 
 
 def test_agent_profile_defaults() -> None:
-    cfg = RuntimeConfig(thinking_enabled=False, reasoning_effort="low")
     profile = AgentProfile.from_dict(
         id="test",
         prompt="hello",
@@ -22,8 +17,8 @@ def test_agent_profile_defaults() -> None:
         default_model="gpt-4o-mini",
         default_temperature=0.7,
         default_max_tokens=256,
-        default_thinking=cfg.thinking_enabled,
-        default_reasoning_effort=cfg.reasoning_effort,
+        default_thinking=False,
+        default_reasoning_effort="low",
     )
     assert profile.id == "test"
     assert profile.voice == "alloy"
@@ -32,6 +27,21 @@ def test_agent_profile_defaults() -> None:
     assert profile.max_tokens == 256
     assert profile.thinking is False
     assert profile.reasoning_effort == "low"
+
+
+def test_agent_profile_thinking_true_without_reasoning_effort_raises() -> None:
+    with pytest.raises(ValueError, match="reasoning_effort"):
+        AgentProfile.from_dict(
+            id="test",
+            prompt="hello",
+            data={"name": "Test", "description": "A test profile", "thinking": True},
+            default_voice=None,
+            default_model="gpt-4o-mini",
+            default_temperature=None,
+            default_max_tokens=None,
+            default_thinking=False,
+            default_reasoning_effort=None,
+        )
 
 
 def test_profile_repository_loads_agents(tmp_path) -> None:
@@ -111,3 +121,62 @@ def test_agent_stream_false_overrides_global_true(tmp_path) -> None:
     repo.load()
     assert repo.get_profile("a").stream is False
     assert repo.get_profile("b").stream is True
+
+
+def test_thinking_defaults_false_when_unset(tmp_path) -> None:
+    path = _write_agents_dir(
+        tmp_path,
+        "default_profile: a\n",
+        {"a": "name: A\ndescription: d\n"},
+    )
+    repo = ProfileRepository(path)
+    repo.load()
+    assert repo.get_profile("a").thinking is False
+
+
+def test_global_thinking_applies_to_profile_without_own_value(tmp_path) -> None:
+    path = _write_agents_dir(
+        tmp_path,
+        "default_profile: a\nthinking: true\nreasoning_effort: high\n",
+        {"a": "name: A\ndescription: d\n", "b": "name: B\ndescription: d\nthinking: false\n"},
+    )
+    repo = ProfileRepository(path)
+    repo.load()
+    assert repo.get_profile("a").thinking is True
+    assert repo.get_profile("a").reasoning_effort == "high"
+    assert repo.get_profile("b").thinking is False
+
+
+def test_profile_thinking_overrides_global(tmp_path) -> None:
+    path = _write_agents_dir(
+        tmp_path,
+        "default_profile: a\n",
+        {"a": "name: A\ndescription: d\nthinking: true\nreasoning_effort: max\n"},
+    )
+    repo = ProfileRepository(path)
+    repo.load()
+    profile = repo.get_profile("a")
+    assert profile.thinking is True
+    assert profile.reasoning_effort == "max"
+
+
+def test_global_thinking_true_without_reasoning_effort_raises(tmp_path) -> None:
+    path = _write_agents_dir(
+        tmp_path,
+        "default_profile: a\nthinking: true\n",
+        {"a": "name: A\ndescription: d\n"},
+    )
+    repo = ProfileRepository(path)
+    with pytest.raises(ValueError, match="reasoning_effort"):
+        repo.load()
+
+
+def test_profile_thinking_true_without_reasoning_effort_raises(tmp_path) -> None:
+    path = _write_agents_dir(
+        tmp_path,
+        "default_profile: a\n",
+        {"a": "name: A\ndescription: d\nthinking: true\n"},
+    )
+    repo = ProfileRepository(path)
+    with pytest.raises(ValueError, match="reasoning_effort"):
+        repo.load()

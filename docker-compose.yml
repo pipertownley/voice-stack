@@ -60,19 +60,17 @@ services:
       context: ./agent
       dockerfile: Dockerfile
     environment:
-      #LLM_URL: https://api.deepseek.com
-      #LLM_API_KEY: ${LLM_API_KEY}
-      #LLM_MODEL: deepseek-v4-flash
-      LLM_URL: http://riptide.local:11434/v1
-      LLM_MODEL: "qwen3.5:4b"
-      LLM_PROVIDER: "ollama"
-      LLM_API_KEY: "none"
+      LLM_URL: https://api.deepseek.com
+      LLM_API_KEY: ${LLM_API_KEY}
+      LLM_MODEL: deepseek-v4-flash
+      #LLM_URL: http://riptide.local:11434/v1
+      #LLM_MODEL: "qwen3.5:4b"
+      #LLM_PROVIDER: "ollama"
+      #LLM_API_KEY: "none"
       AI_MEMORY_URL: http://ai-memory:3000
       PIPELINE_URL: http://audio-pipeline:3002
       AGENT_SESSION_TIMEOUT_SECS: "1800"
       AGENTS_CONFIG_PATH: /app/agents
-      THINKING_ENABLED: "false"
-      REASONING_EFFORT: high
       OLLAMA_URL: http://riptide.local:11434
       EMBED_MODEL: nomic-embed-text
       LOG_LEVEL: info

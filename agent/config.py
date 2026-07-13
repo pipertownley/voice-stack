@@ -40,26 +40,14 @@ if _default_max_tokens_raw is not None:
     except ValueError:
         DEFAULT_MAX_TOKENS = None
 
-THINKING_ENABLED_DEFAULT = os.environ.get("THINKING_ENABLED", "true").lower() == "true"
-REASONING_EFFORT_DEFAULT = os.environ.get("REASONING_EFFORT", "high")
-
 # Aliases used by the API layer.
 DEFAULT_MODEL = LLM_MODEL
-DEFAULT_THINKING = THINKING_ENABLED_DEFAULT
-REASONING_EFFORT = REASONING_EFFORT_DEFAULT
 
-
-@dataclass
-class RuntimeConfig:
-    thinking_enabled: bool
-    reasoning_effort: str
-
-    @classmethod
-    def from_env(cls) -> "RuntimeConfig":
-        return cls(
-            thinking_enabled=THINKING_ENABLED_DEFAULT,
-            reasoning_effort=REASONING_EFFORT_DEFAULT,
-        )
+# Bottom of the thinking/reasoning-effort precedence chain: an individual profile's own
+# agent.yaml wins, then the deployment-wide default in agents.yaml, then these. Unset by
+# any deployment today; kept as an ops-level escape hatch that doesn't require a code change.
+DEFAULT_THINKING_ENABLED = os.environ.get("DEFAULT_THINKING_ENABLED", "false").lower() == "true"
+DEFAULT_REASONING_EFFORT = os.environ.get("DEFAULT_REASONING_EFFORT") or None
 
 
 @dataclass
@@ -91,7 +79,7 @@ class AgentProfile:
         default_temperature: float | None,
         default_max_tokens: int | None,
         default_thinking: bool,
-        default_reasoning_effort: str,
+        default_reasoning_effort: str | None,
         default_stream: bool = True,
     ) -> "AgentProfile":
         allowed_tools = data.get("allowed_tools")
@@ -113,6 +101,8 @@ class AgentProfile:
         thinking = data.get("thinking")
         if thinking is not None:
             thinking = bool(thinking)
+        if thinking is True and not data.get("reasoning_effort"):
+            raise ValueError(f"agent.yaml for {id} sets thinking: true but no reasoning_effort")
         stream = data.get("stream")
         if stream is not None:
             stream = bool(stream)
@@ -177,14 +167,12 @@ class ProfileRepository:
         default_temperature: float | None = DEFAULT_TEMPERATURE,
         default_max_tokens: int | None = DEFAULT_MAX_TOKENS,
         default_model: str = LLM_MODEL,
-        runtime_config: RuntimeConfig | None = None,
     ):
         self.config_path = config_path
         self.default_voice = default_voice
         self.default_temperature = default_temperature
         self.default_max_tokens = default_max_tokens
         self.default_model = default_model
-        self.runtime_config = runtime_config or RuntimeConfig.from_env()
         self.profiles: dict[str, AgentProfile] = {}
         self.default_profile_id: str = ""
 
@@ -204,6 +192,11 @@ class ProfileRepository:
             raise ValueError("agents.yaml must be a YAML mapping")
         default_profile = root.get("default_profile")
         default_stream = bool(root.get("stream", True))
+        global_thinking_raw = root.get("thinking")
+        global_thinking = bool(global_thinking_raw) if global_thinking_raw is not None else DEFAULT_THINKING_ENABLED
+        global_reasoning_effort = root.get("reasoning_effort") or DEFAULT_REASONING_EFFORT
+        if global_thinking and not global_reasoning_effort:
+            raise ValueError("agents.yaml sets thinking: true but no reasoning_effort")
 
         shared_dir = config_dir / "_shared"
 
@@ -235,8 +228,8 @@ class ProfileRepository:
                 self.default_model,
                 self.default_temperature,
                 self.default_max_tokens,
-                self.runtime_config.thinking_enabled,
-                self.runtime_config.reasoning_effort,
+                global_thinking,
+                global_reasoning_effort,
                 default_stream,
             )
             if profile.id in profiles:

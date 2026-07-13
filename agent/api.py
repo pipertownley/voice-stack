@@ -11,6 +11,8 @@ from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 
+import dataclasses
+
 from clients import HttpClient
 from config import (
     AGENTS_CONFIG_PATH,
@@ -18,7 +20,6 @@ from config import (
     DEFAULT_MAX_TOKENS,
     DEFAULT_MODEL,
     DEFAULT_TEMPERATURE,
-    DEFAULT_THINKING,
     DEFAULT_VOICE,
     DREAM_INTERVAL_SECS,
     EMBED_CACHE_SIZE,
@@ -28,10 +29,8 @@ from config import (
     LLM_URL,
     OLLAMA_URL,
     PIPELINE_URL,
-    REASONING_EFFORT,
     SESSION_TIMEOUT,
     TURNS_RETENTION_DAYS,
-    RuntimeConfig,
 )
 from dreaming import DreamingService
 from embed import EmbedService
@@ -40,7 +39,6 @@ from log_config import get_logger, reset_trace_ids, set_trace_ids
 from memory import MemoryService
 from models import (
     AgentResponse,
-    ConfigUpdate,
     HealthResponse,
     ProfileDetail,
     ProfileSummary,
@@ -147,16 +145,10 @@ def _finalize_turn(
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Initialize and tear down service dependencies."""
-    runtime_config = RuntimeConfig(
-        thinking_enabled=DEFAULT_THINKING,
-        reasoning_effort=REASONING_EFFORT,
-    )
-
     from config import ProfileRepository
 
     profile_repo = ProfileRepository(
         config_path=AGENTS_CONFIG_PATH,
-        runtime_config=runtime_config,
         default_voice=DEFAULT_VOICE,
         default_temperature=DEFAULT_TEMPERATURE,
         default_max_tokens=DEFAULT_MAX_TOKENS,
@@ -208,7 +200,6 @@ async def lifespan(app: FastAPI):
         retention_days=TURNS_RETENTION_DAYS,
     )
 
-    app.state.runtime_config = runtime_config
     app.state.profile_repo = profile_repo
     app.state.http_client = http_client
     app.state.embed_service = embed_service
@@ -314,23 +305,6 @@ def create_app() -> FastAPI:
             reasoning_effort=profile.reasoning_effort,
         )
 
-    @app.get("/config")
-    async def get_config(request: Request):
-        cfg: RuntimeConfig = request.app.state.runtime_config
-        return {"thinking_enabled": cfg.thinking_enabled, "reasoning_effort": cfg.reasoning_effort}
-
-    @app.post("/config")
-    async def update_config(update: ConfigUpdate, request: Request):
-        cfg: RuntimeConfig = request.app.state.runtime_config
-        if update.thinking_enabled is None and update.reasoning_effort is None:
-            raise HTTPException(status_code=400, detail="No config values provided")
-        if update.thinking_enabled is not None:
-            cfg.thinking_enabled = update.thinking_enabled
-        if update.reasoning_effort is not None:
-            cfg.reasoning_effort = update.reasoning_effort
-        logger.info("config updated: thinking=%s effort=%s", cfg.thinking_enabled, cfg.reasoning_effort)
-        return {"thinking_enabled": cfg.thinking_enabled, "reasoning_effort": cfg.reasoning_effort}
-
     @app.get("/health", response_model=HealthResponse)
     async def health_check():
         return HealthResponse(text="ok")
@@ -348,9 +322,21 @@ def create_app() -> FastAPI:
         payload: SegmentPayload,
         request: Request,
         x_agent_profile: str | None = Header(default=None, alias="X-Agent-Profile"),
+        x_thinking_enabled: str | None = Header(default=None, alias="X-Thinking-Enabled"),
+        x_reasoning_effort: str | None = Header(default=None, alias="X-Reasoning-Effort"),
     ):
         repo = request.app.state.profile_repo
         profile = repo.get_profile(x_agent_profile)
+
+        overrides = {}
+        if x_thinking_enabled is not None:
+            overrides["thinking"] = x_thinking_enabled.lower() == "true"
+        if x_reasoning_effort is not None:
+            overrides["reasoning_effort"] = x_reasoning_effort
+        if overrides:
+            profile = dataclasses.replace(profile, **overrides)
+        if profile.thinking and not profile.reasoning_effort:
+            profile = dataclasses.replace(profile, reasoning_effort="high")
         logger.info(
             "segment from %s (profile=%s): %s",
             payload.speaker_label or payload.speaker_id,

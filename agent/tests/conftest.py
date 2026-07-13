@@ -6,7 +6,7 @@ import pytest
 from openai import AsyncOpenAI
 
 from clients import HttpClient
-from config import AgentProfile, ProfileRepository, RuntimeConfig
+from config import AgentProfile, ProfileRepository
 from embed import EmbedService
 from llm import LLMService, OpenAIProvider
 from memory import MemoryService
@@ -16,13 +16,8 @@ from tools import ToolService
 
 
 @pytest.fixture
-def runtime_config() -> RuntimeConfig:
-    return RuntimeConfig(thinking_enabled=False, reasoning_effort="low")
-
-
-@pytest.fixture
-def profile_repo(runtime_config: RuntimeConfig) -> ProfileRepository:
-    repo = ProfileRepository("agents", runtime_config=runtime_config)
+def profile_repo() -> ProfileRepository:
+    repo = ProfileRepository("agents")
     repo.load()
     return repo
 

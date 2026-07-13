@@ -47,20 +47,65 @@ def test_get_profile_detail_missing(client: TestClient) -> None:
     assert response.status_code == 404
 
 
-def test_config_round_trip(client: TestClient) -> None:
-    get_response = client.get("/config")
-    assert get_response.status_code == 200
+def test_receive_segment_thinking_header_overrides_profile(client: TestClient) -> None:
+    llm = client.app.state.llm_service
+    llm.client = object()  # truthy sentinel
+    llm.build_context = lambda **kwargs: []  # type: ignore[assignment]
+    llm.run_llm = AsyncMock(return_value=("hi there", "thinking", None))
+    client.app.state.memory_service.get_summary = AsyncMock(return_value=None)
+    client.app.state.memory_service.get_undreamed_turns = AsyncMock(return_value=("", None))
+    client.app.state.memory_service.save_conversation_turns = AsyncMock()
 
-    update_response = client.post("/config", json={"thinking_enabled": False, "reasoning_effort": "low"})
-    assert update_response.status_code == 200
-    data = update_response.json()
-    assert data["thinking_enabled"] is False
-    assert data["reasoning_effort"] == "low"
+    payload = {
+        "session_id": "s2b",
+        "transcript": {"text": "hello"},
+        "speaker_id": "u2b",
+        "speaker_label": "Bob",
+    }
+    response = client.post(
+        "/",
+        json=payload,
+        headers={
+            "X-Agent-Profile": "general",
+            "X-Thinking-Enabled": "true",
+            "X-Reasoning-Effort": "max",
+        },
+    )
+    assert response.status_code == 200
+    used_profile = llm.run_llm.call_args.kwargs["profile"]
+    assert used_profile.thinking is True
+    assert used_profile.reasoning_effort == "max"
+
+    # the stored profile itself is untouched by the per-turn override
+    assert client.app.state.profile_repo.get_profile("general").thinking is False
 
 
-def test_config_update_empty(client: TestClient) -> None:
-    response = client.post("/config", json={})
-    assert response.status_code == 400
+def test_receive_segment_thinking_header_disable_only(client: TestClient) -> None:
+    llm = client.app.state.llm_service
+    llm.client = object()
+    llm.build_context = lambda **kwargs: []  # type: ignore[assignment]
+    llm.run_llm = AsyncMock(return_value=("hi there", None, None))
+    client.app.state.memory_service.get_summary = AsyncMock(return_value=None)
+    client.app.state.memory_service.get_undreamed_turns = AsyncMock(return_value=("", None))
+    client.app.state.memory_service.save_conversation_turns = AsyncMock()
+
+    profile = client.app.state.profile_repo.get_profile("general")
+    original_effort = profile.reasoning_effort
+    payload = {
+        "session_id": "s2c",
+        "transcript": {"text": "hello"},
+        "speaker_id": "u2c",
+        "speaker_label": "Bob",
+    }
+    response = client.post(
+        "/",
+        json=payload,
+        headers={"X-Agent-Profile": "general", "X-Thinking-Enabled": "false"},
+    )
+    assert response.status_code == 200
+    used_profile = llm.run_llm.call_args.kwargs["profile"]
+    assert used_profile.thinking is False
+    assert used_profile.reasoning_effort == original_effort
 
 
 def test_receive_segment_fallback(client: TestClient) -> None:

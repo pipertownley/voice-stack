@@ -34,6 +34,14 @@ impl HttpUpstreamSender {
             request = request.header("X-Agent-Profile", profile_id);
         }
 
+        if let Some(thinking) = result.thinking_enabled_override {
+            request = request.header("X-Thinking-Enabled", thinking.to_string());
+        }
+
+        if let Some(effort) = &result.reasoning_effort_override {
+            request = request.header("X-Reasoning-Effort", effort);
+        }
+
         request
     }
 }

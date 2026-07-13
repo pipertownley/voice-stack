@@ -25,6 +25,8 @@ fn segment_result() -> SegmentResult {
         seg_start_epoch_ms: 0,
         seg_start: std::time::Instant::now(),
         agent_profile_id: None,
+        thinking_enabled_override: None,
+        reasoning_effort_override: None,
     }
 }
 

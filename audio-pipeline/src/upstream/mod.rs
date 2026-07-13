@@ -20,6 +20,12 @@ pub struct SegmentResult {
     /// Optional agent profile id selected for this session via the `?agent_id=` query param.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent_profile_id: Option<String>,
+    /// Per-session thinking override set via a `set_agent_config` client message, if any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thinking_enabled_override: Option<bool>,
+    /// Per-session reasoning-effort override set via a `set_agent_config` client message, if any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort_override: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

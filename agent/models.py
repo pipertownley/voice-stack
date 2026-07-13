@@ -36,8 +36,3 @@ class ProfileDetail(ProfileSummary):
     max_tokens: int | None
     thinking: bool | None
     reasoning_effort: str | None
-
-
-class ConfigUpdate(BaseModel):
-    thinking_enabled: bool | None = None
-    reasoning_effort: str | None = None

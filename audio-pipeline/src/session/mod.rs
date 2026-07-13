@@ -125,6 +125,10 @@ pub enum SessionEvent {
         speaker: SpeakerMatch,
         latency_ms: u128,
     },
+    SetAgentConfig {
+        thinking_enabled: Option<bool>,
+        reasoning_effort: Option<String>,
+    },
     AgentDelta {
         session_id: Uuid,
         generation: u64,
@@ -285,6 +289,8 @@ async fn run(
         current_turn_id: Uuid::nil(),
         settings: settings.clone(),
         agent_profile,
+        thinking_override: None,
+        reasoning_effort_override: None,
         vad,
         asr,
         speaker_id,
@@ -327,6 +333,8 @@ struct SessionState {
     current_turn_id: Uuid,
     settings: Settings,
     agent_profile: Option<AgentProfile>,
+    thinking_override: Option<bool>,
+    reasoning_effort_override: Option<String>,
     vad: VadActorHandle,
     asr: AsrActorHandle,
     speaker_id: SpeakerIdActorHandle,
@@ -374,6 +382,17 @@ impl SessionState {
             SessionEvent::Pause => self.pause().await,
             SessionEvent::Resume => self.resume().await,
             SessionEvent::Close => return EventLoopControl::Break,
+            SessionEvent::SetAgentConfig {
+                thinking_enabled,
+                reasoning_effort,
+            } => {
+                if let Some(v) = thinking_enabled {
+                    self.thinking_override = Some(v);
+                }
+                if let Some(v) = reasoning_effort {
+                    self.reasoning_effort_override = Some(v);
+                }
+            }
             SessionEvent::Segment { segment, audio } => {
                 self.handle_segment(segment, audio).await;
             }
@@ -633,6 +652,8 @@ impl SessionState {
             seg_start_epoch_ms,
             seg_start,
             agent_profile_id: self.agent_profile.as_ref().map(|p| p.id.clone()),
+            thinking_enabled_override: self.thinking_override,
+            reasoning_effort_override: self.reasoning_effort_override.clone(),
         };
 
         self.send_text(json!({"type": "interrupt"}).to_string()).await;

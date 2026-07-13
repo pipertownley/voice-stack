@@ -1,2 +1,7 @@
 default_profile: general
 stream: true
+# Deployment-wide defaults for individual profiles that don't set their own `thinking`/
+# `reasoning_effort` in their agent.yaml. If unset here, falls back to the code default
+# (thinking: false). If `thinking: true` is set here, `reasoning_effort` is required.
+# thinking: false
+# reasoning_effort: high

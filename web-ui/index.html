@@ -161,6 +161,9 @@ let currentProfileId = null;
 let ttsCtx = null;
 let ttsNextTime = null;
 let activeGen = 0;
+let streamingAgentTurn = null; // { gen, div, textEl, text }
+let userThinkingOverride = null; // null = no override, use profile default
+let userReasoningEffortOverride = null;
 let ttsQueue = [];
 let ttsPlaybackStarted = false;
 let ttsEndReceived = false;
@@ -180,16 +183,21 @@ const EFFORT_DEFAULT = 'high';
 async function loadConfig() {
   const r = await fetch('/config');
   Object.assign(CONFIG, await r.json());
-  await Promise.all([loadAgentConfig(), loadProfiles()]);
+  await loadProfiles();
+  if (currentProfileId) {
+    await loadAgentConfig(currentProfileId);
+  }
 }
 
-async function loadAgentConfig() {
+async function loadAgentConfig(profileId) {
   try {
-    const r = await fetch(CONFIG.agent_url + '/config');
-    const cfg = await r.json();
-    document.getElementById('think-toggle').checked = cfg.thinking_enabled;
-    document.getElementById('effort-slider').value = EFFORT_MAP.indexOf(cfg.reasoning_effort);
-    document.getElementById('effort-label').textContent = cfg.reasoning_effort;
+    const r = await fetch(CONFIG.agent_url + '/profiles/' + encodeURIComponent(profileId));
+    if (!r.ok) throw new Error('profile fetch failed: ' + r.status);
+    const profile = await r.json();
+    document.getElementById('think-toggle').checked = !!profile.thinking;
+    const effortIdx = EFFORT_MAP.indexOf(profile.reasoning_effort);
+    document.getElementById('effort-slider').value = effortIdx >= 0 ? effortIdx : EFFORT_MAP.indexOf(EFFORT_DEFAULT);
+    document.getElementById('effort-label').textContent = profile.reasoning_effort || EFFORT_DEFAULT;
   } catch (_) {}
 }
 
@@ -220,30 +228,32 @@ async function loadProfiles() {
   }
 }
 
-function onAgentChange() {
+async function onAgentChange() {
   currentProfileId = document.getElementById('agent-select').value || null;
+  userThinkingOverride = null;
+  userReasoningEffortOverride = null;
+  if (currentProfileId) {
+    await loadAgentConfig(currentProfileId);
+  }
 }
 
-async function onThinkToggle() {
-  const enabled = document.getElementById('think-toggle').checked;
-  try {
-    await fetch(CONFIG.agent_url + '/config', {
-      method: 'POST', headers: {'Content-Type':'application/json'},
-      body: JSON.stringify({thinking_enabled: enabled})
-    });
-  } catch (_) {}
+function sendAgentConfigOverride(fields) {
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify(Object.assign({type: 'set_agent_config'}, fields)));
+  }
 }
 
-async function onEffortChange() {
+function onThinkToggle() {
+  userThinkingOverride = document.getElementById('think-toggle').checked;
+  sendAgentConfigOverride({thinking_enabled: userThinkingOverride});
+}
+
+function onEffortChange() {
   const v = parseInt(document.getElementById('effort-slider').value);
   const effort = EFFORT_MAP[v];
   document.getElementById('effort-label').textContent = effort;
-  try {
-    await fetch(CONFIG.agent_url + '/config', {
-      method: 'POST', headers: {'Content-Type':'application/json'},
-      body: JSON.stringify({reasoning_effort: effort})
-    });
-  } catch (_) {}
+  userReasoningEffortOverride = effort;
+  sendAgentConfigOverride({reasoning_effort: effort});
 }
 
 function onShowThinking() {
@@ -436,6 +446,13 @@ async function startSession() {
 
       mediaRecorder = { stream, scriptNode, source };
       sessionActive = true;
+
+      if (userThinkingOverride !== null || userReasoningEffortOverride !== null) {
+        const fields = {};
+        if (userThinkingOverride !== null) fields.thinking_enabled = userThinkingOverride;
+        if (userReasoningEffortOverride !== null) fields.reasoning_effort = userReasoningEffortOverride;
+        sendAgentConfigOverride(fields);
+      }
     };
 
     ws.onmessage = (e) => {
@@ -447,7 +464,7 @@ async function startSession() {
           console.error('invalid json message:', e.data);
           return;
         }
-        if (msg.type === 'interrupt') { stopCurrentAudio(); return; }
+        if (msg.type === 'interrupt') { stopCurrentAudio(); streamingAgentTurn = null; return; }
         if (msg.type === 'tts_start') { handleTtsStart(msg.sample_rate || 24000, msg.gen || 0); return; }
         if (msg.type === 'tts_end') { handleTtsEnd(); return; }
         if (msg.type === 'tts_first_byte') {
@@ -465,10 +482,35 @@ async function startSession() {
           addTurn(msg.speaker_label || 'User', msg.text, false, null, null, msg.latency_ms);
           return;
         }
+        if (msg.type === 'agent_delta') {
+          if (!streamingAgentTurn || streamingAgentTurn.gen !== msg.gen) {
+            const chat = document.getElementById('chat');
+            const div = document.createElement('div');
+            div.className = 'turn agent';
+            const spk = document.createElement('div');
+            spk.className = 'speaker agent-s';
+            spk.textContent = 'Agent';
+            div.appendChild(spk);
+            const textEl = document.createElement('div');
+            textEl.className = 'text';
+            div.appendChild(textEl);
+            chat.appendChild(div);
+            streamingAgentTurn = { gen: msg.gen, div, textEl, text: '' };
+          }
+          streamingAgentTurn.text += msg.text;
+          streamingAgentTurn.textEl.textContent = streamingAgentTurn.text;
+          const chat = document.getElementById('chat');
+          chat.scrollTop = chat.scrollHeight;
+          return;
+        }
         if (msg.type === 'agent_response') {
           if (msg.latency_ms != null) { agentLatencies.push(msg.latency_ms); }
           if (msg.total_ms != null) { totalLatencies.push(msg.total_ms); }
           updateStats();
+          if (streamingAgentTurn) {
+            streamingAgentTurn.div.remove();
+            streamingAgentTurn = null;
+          }
           addTurn('Agent', msg.text, true, msg.thinking, msg.tool_calls, msg.latency_ms);
           return;
         }
