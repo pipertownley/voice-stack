@@ -65,7 +65,14 @@ class LLMService(ABC):
         history: list[dict],
         now: str = "",
     ) -> list[dict]:
-        messages: list[dict] = [{"role": "system", "content": profile.prompt}]
+        # The current time lives in the system prompt, NOT as a prefix on the
+        # user's message — models mirror the format of the message they're
+        # replying to, and a timestamped user message produces timestamped
+        # (spoken!) replies.
+        system = profile.prompt
+        if now:
+            system = f"{system}\n\nCurrent time: {now}."
+        messages: list[dict] = [{"role": "system", "content": system}]
 
         if summary or undreamed_turns:
             context_parts = []
@@ -78,22 +85,23 @@ class LLMService(ABC):
 
         current_speaker = payload.speaker_label or "Unknown"
         for turn in history:
-            ts = turn.get("timestamp", "")
-            prefix = f"[{ts}] " if ts else ""
             if turn.get("role") == "agent":
-                assistant_msg: dict[str, Any] = {"role": "assistant", "content": f"{prefix}{turn['text']}"}
+                # Never show the model its own replies with a timestamp
+                # prefix — that's a template it will imitate out loud.
+                assistant_msg: dict[str, Any] = {"role": "assistant", "content": turn["text"]}
                 if turn.get("reasoning"):
                     assistant_msg["reasoning_content"] = turn["reasoning"]
                 messages.append(assistant_msg)
             else:
+                ts = turn.get("timestamp", "")
+                prefix = f"[{ts}] " if ts else ""
                 speaker = turn.get("speaker", "Unknown")
                 messages.append({"role": "user", "content": f"{prefix}[{speaker}]: {turn['text']}"})
 
-        current_prefix = f"[{now}] " if now else ""
         messages.append(
             {
                 "role": "user",
-                "content": f"{current_prefix}[{current_speaker}]: {payload.transcript.get('text', '')}",
+                "content": f"[{current_speaker}]: {payload.transcript.get('text', '')}",
             }
         )
         return messages

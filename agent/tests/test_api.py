@@ -56,6 +56,10 @@ def test_receive_segment_thinking_header_overrides_profile(client: TestClient) -
     client.app.state.memory_service.get_undreamed_turns = AsyncMock(return_value=("", None))
     client.app.state.memory_service.save_conversation_turns = AsyncMock()
 
+    # Whatever the deployment config says today, the override must win for
+    # the turn and leave the stored profile exactly as it was.
+    stored_before = client.app.state.profile_repo.get_profile("general").thinking
+
     payload = {
         "session_id": "s2b",
         "transcript": {"text": "hello"},
@@ -77,7 +81,7 @@ def test_receive_segment_thinking_header_overrides_profile(client: TestClient) -
     assert used_profile.reasoning_effort == "max"
 
     # the stored profile itself is untouched by the per-turn override
-    assert client.app.state.profile_repo.get_profile("general").thinking is False
+    assert client.app.state.profile_repo.get_profile("general").thinking is stored_before
 
 
 def test_receive_segment_thinking_header_disable_only(client: TestClient) -> None:

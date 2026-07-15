@@ -96,18 +96,26 @@ def test_build_context_includes_history(payload: SegmentPayload, sample_profile:
     assert "prev" in messages[1]["content"]
     user_msg = next(m for m in messages if m["role"] == "user" and "earlier" in m["content"])
     assert "[2026-07-12 06:15]" in user_msg["content"]
+    # The model's own past replies are shown WITHOUT timestamps — a
+    # timestamped assistant turn is a template it will imitate out loud.
     assistant_msg = next(m for m in messages if m["role"] == "assistant")
-    assert "[2026-07-12 06:15]" in assistant_msg["content"]
+    assert "[2026-07-12 06:15]" not in assistant_msg["content"]
+    assert assistant_msg["content"] == " reply"
     assert any(m.get("role") == "assistant" and m.get("reasoning_content") == "because" for m in messages)
 
 
-def test_build_context_includes_now_in_current_message(payload: SegmentPayload, sample_profile: AgentProfile):
+def test_build_context_puts_now_in_system_prompt_not_user_message(
+    payload: SegmentPayload, sample_profile: AgentProfile
+):
     provider = OpenAIProvider(profile_repo=MagicMock(), tool_service=MagicMock(), base_url="")
     messages = provider.build_context(
         payload, sample_profile, summary="", undreamed_turns="", history=[], now="2026-07-12 06:17"
     )
 
-    assert "[2026-07-12 06:17] [User]: hello" in messages[-1]["content"]
+    # The model knows the time from the system prompt; the user message it
+    # replies to carries no timestamp for it to mirror.
+    assert "Current time: 2026-07-12 06:17." in messages[0]["content"]
+    assert messages[-1]["content"] == "[User]: hello"
 
 
 def test_build_context_no_timestamps_no_brackets(payload: SegmentPayload, sample_profile: AgentProfile):

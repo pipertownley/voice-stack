@@ -23,10 +23,23 @@ def profile_repo() -> ProfileRepository:
 
 
 @pytest.fixture
-def sample_profile(profile_repo: ProfileRepository) -> AgentProfile:
-    profile = profile_repo.get_profile()
-    profile.allowed_tools = None
-    return profile
+def sample_profile() -> AgentProfile:
+    """A fully explicit profile. Never loaded from the real agents/ config —
+    behavior tests must not change meaning when deployment settings change."""
+    return AgentProfile(
+        id="general",
+        name="General",
+        description="Hermetic test profile",
+        prompt="You are a test agent.",
+        is_default=True,
+        voice="general",
+        model="test-model",
+        temperature=0.7,
+        max_tokens=None,
+        thinking=False,
+        reasoning_effort=None,
+        allowed_tools=None,
+    )
 
 
 @pytest.fixture
