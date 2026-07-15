@@ -2,8 +2,5 @@ name: Spanish Tutor
 description: A patient Spanish conversation tutor
 voice: spanish_female_01
 allowed_tools:
-  - remember_fact
-  - recall_fact
-  - recall_all_facts
-  - recall_conversation
+  - recall_topic
   - set_speaker_name
