@@ -6,9 +6,9 @@ Monorepo for the real-time voice pipeline.
 
 | Service | Port | Description |
 |---------|------|-------------|
-| `ai-memory` | 3000 | Persistent memory store with pgvector search for speaker profiles. |
-| `speaker-id` | 3001 | Speaker embedding extraction from 16 kHz PCM (speaker-id-py). |
-| `audio-pipeline` | 3002 | WebSocket entry point: VAD, Whisper ASR, speaker matching, upstream sender, TTS egress. |
+| `ai-memory` | 3000 | Persistent memory store (facts, turns, summaries) keyed by speaker UUID. |
+| `speaker-id` | 3001 | Voice identity: hand it 16 kHz PCM, get back who is speaking. Owns embeddings (TitaNet), matching, enrollment, and merging (speaker-id-py). |
+| `audio-pipeline` | 3002 | WebSocket entry point: VAD, Whisper ASR, session policy (speaker stickiness, echo drop), upstream sender, TTS egress. |
 
 ## Quick start
 
@@ -58,12 +58,12 @@ voice-stack/
 ├── docker-compose.yml         # Local dev / integration stack
 ├── ai-memory/
 │   └── Dockerfile
-├── speaker-id-py/             # Speaker embedding extraction (Python)
+├── speaker-id-py/             # Voice-identity service (Python)
 │   ├── Dockerfile
-│   ├── main.py
-│   ├── model/
-│   │   ├── model.py
-│   │   └── speakerCNN.plt
+│   ├── main.py                # FastAPI routes
+│   ├── identity.py            # Matching, identify-or-create, merging
+│   ├── store.py               # SQLite persistence (volume-mounted /data)
+│   ├── model/                 # TitaNet embedder (NeMo)
 │   └── requirements.txt
 └── audio-pipeline/
     └── Dockerfile

@@ -13,8 +13,14 @@ ENV MODEL_NAME=titanet_large
 RUN python -c "from nemo.collections.asr.models import EncDecSpeakerLabelModel; EncDecSpeakerLabelModel.from_pretrained(model_name='${MODEL_NAME}')"
 
 COPY model/ ./model/
-COPY main.py log_config.py .
+COPY main.py log_config.py settings.py store.py identity.py .
+
+RUN mkdir -p /data
+VOLUME /data
 
 EXPOSE 3001
 ENV DEVICE=cpu
+ENV DB_PATH=/data/voice_identity.db
+# Single worker required: IdentityService serializes matching behind an
+# in-process lock; multiple workers would reintroduce duplicate-speaker races.
 CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "3001"]

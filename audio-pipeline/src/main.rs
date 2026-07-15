@@ -9,9 +9,8 @@ use audio_pipeline::ai_memory::AiMemoryClient;
 use audio_pipeline::config::Settings;
 use audio_pipeline::router;
 use audio_pipeline::server;
-use audio_pipeline::speaker::{AiMemorySpeakerMatcher, MockSpeakerMatcher};
-use audio_pipeline::speaker_id::http::HttpSpeakerIdClient;
-use audio_pipeline::speaker_id::mock::MockSpeakerIdClient;
+use audio_pipeline::speaker_id::http::HttpVoiceIdentityClient;
+use audio_pipeline::speaker_id::mock::MockVoiceIdentityClient;
 use audio_pipeline::state::AppState;
 use audio_pipeline::telemetry;
 use audio_pipeline::upstream::http::HttpUpstreamSender;
@@ -37,15 +36,15 @@ async fn main() -> anyhow::Result<()> {
         ))
     };
 
-    let speaker_id: Arc<dyn audio_pipeline::speaker_id::SpeakerIdClient> = if settings.dev.use_mocks
-    {
-        Arc::new(MockSpeakerIdClient::new(vec![0.1; 128]))
-    } else {
-        Arc::new(HttpSpeakerIdClient::new(
-            http.clone(),
-            settings.speaker_id.clone(),
-        ))
-    };
+    let voice_identity: Arc<dyn audio_pipeline::speaker_id::VoiceIdentityClient> =
+        if settings.dev.use_mocks {
+            Arc::new(MockVoiceIdentityClient::new())
+        } else {
+            Arc::new(HttpVoiceIdentityClient::new(
+                http.clone(),
+                settings.speaker_id.clone(),
+            ))
+        };
 
     let upstream: Arc<dyn audio_pipeline::upstream::UpstreamSender> = if settings.dev.use_mocks {
         Arc::new(MockUpstreamSender::new())
@@ -56,24 +55,11 @@ async fn main() -> anyhow::Result<()> {
         ))
     };
 
-    let speaker_matcher: Arc<dyn audio_pipeline::speaker::SpeakerMatcher> =
-        if settings.dev.use_mocks {
-            Arc::new(MockSpeakerMatcher::new())
-        } else {
-            let ai_memory = AiMemoryClient::new(http.clone(), settings.ai_memory.clone());
-            Arc::new(AiMemorySpeakerMatcher::new(
-                settings.speaker_matcher.clone(),
-                ai_memory,
-            ))
-        };
+    let ai_memory = Arc::new(AiMemoryClient::new(http.clone(), settings.ai_memory.clone()));
 
     let vad = VadActor::start(settings.vad.clone(), settings.dev.clone())?;
     let asr = AsrActor::start(whisper.clone());
-    let speaker_id_actor = SpeakerIdActor::start(
-        speaker_id.clone(),
-        speaker_matcher.clone(),
-        settings.embedding.min_duration_ms,
-    );
+    let speaker_id_actor = SpeakerIdActor::start(voice_identity.clone());
     let agent = AgentActor::start(upstream.clone());
     let tts = TtsActor::start(http.clone(), &settings.tts);
 
@@ -81,8 +67,8 @@ async fn main() -> anyhow::Result<()> {
         settings: settings.clone(),
         http_client: http,
         whisper,
-        speaker_id,
-        speaker_matcher,
+        voice_identity,
+        ai_memory,
         upstream,
         vad,
         asr,

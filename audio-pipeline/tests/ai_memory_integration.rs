@@ -4,10 +4,13 @@ use std::time::Duration;
 use audio_pipeline::ai_memory::AiMemoryClient;
 use audio_pipeline::config::AiMemoryConfig;
 use reqwest::Client;
+use serde_json::json;
 use uuid::Uuid;
 
+/// Exercises the surviving ai-memory surface the pipeline uses: storing a
+/// fact and following a speaker merge. Skips when the service isn't running.
 #[tokio::test]
-async fn test_ai_memory_speaker_lifecycle() {
+async fn test_ai_memory_memory_and_merge() {
     let url = env::var("AI_MEMORY_TEST_URL").unwrap_or_else(|_| "http://127.0.0.1:3000".into());
     let agent_id =
         env::var("AI_MEMORY_TEST_AGENT_ID").unwrap_or_else(|_| "audio-pipeline-test".into());
@@ -23,34 +26,46 @@ async fn test_ai_memory_speaker_lifecycle() {
         return;
     }
 
+    // A pre-carve-out ai-memory still serves /embeddings/search and enforces
+    // FK constraints on speaker ids; this test only holds for the new surface.
+    let legacy_probe = Client::new()
+        .post(format!("{url}/embeddings/search"))
+        .json(&json!({"embedding": vec![0.0f32; 192], "limit": 1}))
+        .timeout(Duration::from_secs(2))
+        .send()
+        .await;
+    if let Ok(resp) = legacy_probe {
+        if resp.status() != reqwest::StatusCode::NOT_FOUND {
+            eprintln!("legacy ai-memory detected at {url}; skipping integration test");
+            return;
+        }
+    }
+
     let config = AiMemoryConfig {
         url,
         agent_id,
         timeout_ms: 10000,
     };
-
     let client = AiMemoryClient::new(Client::new(), config);
 
-    let embedding: Vec<f32> = (0..256u16).map(|i| f32::from(i) / 256.0).collect();
+    // Speaker ids are opaque to ai-memory now — no speakers table, no FK.
+    let source = Uuid::new_v4();
+    let target = Uuid::new_v4();
 
-    let speaker_id = client
-        .enroll_agent("test-agent", &embedding, Uuid::nil(), Uuid::nil())
+    client
+        .upsert_memory(
+            source,
+            "user_name",
+            json!("integration-test"),
+            "identity",
+            Uuid::nil(),
+            Uuid::nil(),
+        )
         .await
-        .expect("enroll agent failed");
+        .expect("upsert_memory for an unseen speaker id should succeed");
 
-    let result = client
-        .identify_speaker(&embedding, Some(0.1), Uuid::nil(), Uuid::nil())
+    client
+        .merge_speakers(source, target, Uuid::nil(), Uuid::nil())
         .await
-        .expect("identify failed");
-
-    assert!(result.is_some(), "expected a match");
-    let match_result = result.expect("checked is_some above");
-    assert_eq!(match_result.speaker_id, speaker_id);
-    assert_eq!(match_result.speaker_role, "agent");
-
-    let id2 = client
-        .enroll_agent("test-agent", &embedding, Uuid::nil(), Uuid::nil())
-        .await
-        .expect("second enroll failed");
-    assert_eq!(id2, speaker_id, "same agent name should dedup");
+        .expect("merge_speakers should succeed");
 }

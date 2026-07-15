@@ -35,40 +35,89 @@ struct SetLabelRequest {
     label: String,
 }
 
+/// Label a speaker in the voice-identity service, then bring the memory side
+/// along: if the label collided and merged, reassign the source speaker's
+/// memories to the canonical id, and record the name as a `user_name` fact.
 async fn set_speaker_label(
     State(state): State<AppState>,
     Json(req): Json<SetLabelRequest>,
 ) -> impl IntoResponse {
-    let nil = uuid::Uuid::nil();
-    match state
-        .speaker_matcher
-        .set_label(req.speaker_id, &req.label, nil, nil)
-        .await
-    {
-        Ok(canonical_id) => {
-            let merged = canonical_id != req.speaker_id;
-            if merged {
-                tracing::info!(
-                    source = %req.speaker_id,
-                    canonical = %canonical_id,
-                    "speaker merged during set_label"
-                );
-            }
-            (
-                StatusCode::OK,
-                Json(serde_json::json!({
-                    "ok": true,
-                    "speaker_id": canonical_id,
-                    "merged": merged,
-                })),
-            )
-        }
+    let outcome = match state.voice_identity.set_label(req.speaker_id, &req.label).await {
+        Ok(outcome) => outcome,
         Err(e) => {
             tracing::error!(error = %e, "set speaker label failed");
-            (
+            return (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(serde_json::json!({"error": "set speaker label failed"})),
+            );
+        }
+    };
+
+    if outcome.merged {
+        tracing::info!(
+            source = ?outcome.merged_from,
+            canonical = %outcome.canonical_id,
+            "speaker merged during set_label"
+        );
+    }
+
+    // Dev mode mocks the whole voice/memory backend; skip real memory calls.
+    if !state.settings.dev.use_mocks {
+        let nil = uuid::Uuid::nil();
+        if let Some(source) = outcome.merged_from {
+            if let Err(e) = state
+                .ai_memory
+                .merge_speakers(source, outcome.canonical_id, nil, nil)
+                .await
+            {
+                // The voice merge already happened; retrying the whole
+                // set-label flow is safe (re-label is a no-op, merging an
+                // already-merged speaker moves zero rows).
+                tracing::error!(
+                    error = %e,
+                    source = %source,
+                    canonical = %outcome.canonical_id,
+                    "voice pools merged but memory merge failed; retry set-label"
+                );
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(serde_json::json!({
+                        "error": "memory merge failed",
+                        "speaker_id": outcome.canonical_id,
+                    })),
+                );
+            }
+        }
+
+        if let Err(e) = state
+            .ai_memory
+            .upsert_memory(
+                outcome.canonical_id,
+                "user_name",
+                serde_json::Value::String(req.label.clone()),
+                "identity",
+                nil,
+                nil,
             )
+            .await
+        {
+            tracing::error!(error = %e, "storing user_name fact failed; retry set-label");
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({
+                    "error": "storing user_name fact failed",
+                    "speaker_id": outcome.canonical_id,
+                })),
+            );
         }
     }
+
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "ok": true,
+            "speaker_id": outcome.canonical_id,
+            "merged": outcome.merged,
+        })),
+    )
 }

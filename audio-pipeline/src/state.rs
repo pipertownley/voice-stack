@@ -5,9 +5,9 @@ use crate::actors::asr::AsrActorHandle;
 use crate::actors::speaker_id::SpeakerIdActorHandle;
 use crate::actors::tts::TtsActorHandle;
 use crate::actors::vad::VadActorHandle;
+use crate::ai_memory::AiMemoryClient;
 use crate::config::Settings;
-use crate::speaker::SpeakerMatcher;
-use crate::speaker_id::SpeakerIdClient;
+use crate::speaker_id::VoiceIdentityClient;
 use crate::upstream::UpstreamSender;
 use crate::whisper::WhisperClient;
 
@@ -16,8 +16,8 @@ pub struct AppState {
     pub settings: Settings,
     pub http_client: reqwest::Client,
     pub whisper: Arc<dyn WhisperClient>,
-    pub speaker_id: Arc<dyn SpeakerIdClient>,
-    pub speaker_matcher: Arc<dyn SpeakerMatcher>,
+    pub voice_identity: Arc<dyn VoiceIdentityClient>,
+    pub ai_memory: Arc<AiMemoryClient>,
     pub upstream: Arc<dyn UpstreamSender>,
     pub vad: VadActorHandle,
     pub asr: AsrActorHandle,

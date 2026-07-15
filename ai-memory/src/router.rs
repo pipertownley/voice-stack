@@ -15,24 +15,9 @@ use crate::state::AppState;
 pub fn new(state: AppState) -> Router {
     Router::new()
         .route("/health", get(handler::health::health_check))
-        .route("/speakers", post(handler::store::upsert_speaker))
-        .route("/speakers/user", post(handler::store::create_user_speaker))
-        .route("/speakers/{speaker_id}", get(handler::store::get_speaker))
-        .route(
-            "/speakers/{speaker_id}/name",
-            put(handler::store::set_speaker_name),
-        )
         .route(
             "/speakers/{source_id}/merge-into/{target_id}",
             post(handler::store::merge_speakers),
-        )
-        .route(
-            "/speakers/{speaker_id}/embeddings",
-            post(handler::store::insert_embedding),
-        )
-        .route(
-            "/embeddings/search",
-            post(handler::store::search_embeddings),
         )
         .route(
             "/speakers/{speaker_id}/memories",

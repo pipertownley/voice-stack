@@ -6,7 +6,7 @@ use serde::Serialize;
 use serde_json::json;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
-use tracing::{debug, error, info, instrument, trace};
+use tracing::{debug, error, info, instrument, trace, warn};
 use uuid::Uuid;
 
 use crate::actors::agent::{AgentActorHandle, AgentJob};
@@ -16,7 +16,8 @@ use crate::actors::tts::{TtsActorHandle, TtsJob, TtsStreamJob};
 use crate::actors::vad::VadActorHandle;
 use crate::agent_profile::AgentProfile;
 use crate::config::Settings;
-use crate::speaker::SpeakerMatch;
+use crate::ai_memory::AiMemoryClient;
+use crate::speaker_id::SpeakerMatch;
 use crate::upstream::{AgentResponse, SegmentResult, ToolCall};
 use crate::vad::VadSegment;
 use crate::whisper::Transcript;
@@ -161,6 +162,7 @@ pub struct SessionActorDeps {
     pub vad: VadActorHandle,
     pub asr: AsrActorHandle,
     pub speaker_id: SpeakerIdActorHandle,
+    pub ai_memory: std::sync::Arc<AiMemoryClient>,
     pub agent: AgentActorHandle,
     pub tts: TtsActorHandle,
     pub agent_profile: Option<AgentProfile>,
@@ -265,6 +267,7 @@ async fn run(
         vad,
         asr,
         speaker_id,
+        ai_memory,
         agent,
         tts,
         agent_profile,
@@ -294,6 +297,7 @@ async fn run(
         vad,
         asr,
         speaker_id,
+        ai_memory,
         agent,
         tts,
         ws_out_tx,
@@ -338,6 +342,7 @@ struct SessionState {
     vad: VadActorHandle,
     asr: AsrActorHandle,
     speaker_id: SpeakerIdActorHandle,
+    ai_memory: std::sync::Arc<AiMemoryClient>,
     agent: AgentActorHandle,
     tts: TtsActorHandle,
     ws_out_tx: mpsc::Sender<Message>,
@@ -502,14 +507,13 @@ impl SessionState {
             })
             .await;
 
-        let duration_ms = audio_duration_ms(&audio, self.settings.vad.sample_rate);
         self.speaker_id
             .identify(SpeakerIdJob {
                 session_id: self.session_id,
                 turn_id,
                 segment_generation,
                 audio,
-                duration_ms,
+                current_speaker: self.current_speaker_id,
                 reply: self.events_tx.clone(),
             })
             .await;
@@ -542,7 +546,7 @@ impl SessionState {
             debug!(%self.session_id, %self.current_turn_id, segment_generation, pending = self.pending_segment_generation, "dropping stale speaker result");
             return;
         }
-        if speaker.role == crate::ai_memory::SpeakerRole::Agent {
+        if speaker.role == crate::speaker_id::SpeakerRole::Agent {
             debug!(%self.session_id, %self.current_turn_id, "dropping agent segment (echo)");
             self.vad.reset_session(self.session_id).await;
             self.pending_asr = None;
@@ -553,30 +557,38 @@ impl SessionState {
             return;
         }
 
-        let resolved = if speaker.label.is_some() {
-            self.current_speaker_id = Some(speaker.id);
-            speaker
-        } else if let Some(cached_id) = self.current_speaker_id {
-            if cached_id != speaker.id {
-                debug!(
-                    %self.session_id,
-                    %self.current_turn_id,
-                    cached = %cached_id,
-                    identified = %speaker.id,
-                    "using cached speaker_id instead of new anonymous match"
-                );
-            }
-            SpeakerMatch {
-                id: cached_id,
-                role: speaker.role,
-                label: speaker.label,
-            }
-        } else {
-            self.current_speaker_id = Some(speaker.id);
-            speaker
-        };
+        // The service's verdict is authoritative: it saw the acoustics, the
+        // continuity hint we sent, and every known voice. The session only
+        // has to follow through on a resolution — when a provisional
+        // participant just turned out to be a known person, their memories
+        // must move to the permanent id.
+        if let Some(source) = speaker.resolved_from {
+            info!(
+                %self.session_id,
+                %self.current_turn_id,
+                provisional = %source,
+                speaker_id = %speaker.id,
+                label = ?speaker.label,
+                "provisional participant resolved; merging memories"
+            );
+            let ai_memory = self.ai_memory.clone();
+            let (session_id, turn_id) = (self.session_id, self.current_turn_id);
+            let target = speaker.id;
+            tokio::spawn(async move {
+                if let Err(e) = ai_memory
+                    .merge_speakers(source, target, session_id, turn_id)
+                    .await
+                {
+                    warn!(
+                        %session_id, %source, %target, error = %e,
+                        "memory merge after resolution failed; retried on next resolution"
+                    );
+                }
+            });
+        }
 
-        self.pending_speaker = Some(resolved);
+        self.current_speaker_id = Some(speaker.id);
+        self.pending_speaker = Some(speaker);
         self.pending_speaker_latency_ms = Some(latency_ms);
         if self.pending_asr.is_some() {
             self.process_user_turn().await;

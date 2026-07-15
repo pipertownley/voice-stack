@@ -17,14 +17,6 @@ pub enum StoreError {
 pub type Result<T> = std::result::Result<T, StoreError>;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SpeakerInfo {
-    pub id: Uuid,
-    pub name: Option<String>,
-    pub role: String,
-    pub created_at: chrono::DateTime<chrono::Utc>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SpeakerMemory {
     pub key: String,
     pub content: Value,
@@ -36,15 +28,6 @@ pub struct MemorySearchResult {
     pub key: String,
     pub content: Value,
     pub category: String,
-    pub distance: f64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct VoiceEmbeddingSearch {
-    pub speaker_id: Uuid,
-    pub embedding_id: Uuid,
-    pub speaker_name: Option<String>,
-    pub speaker_role: String,
     pub distance: f64,
 }
 
@@ -93,23 +76,9 @@ pub struct DreamableSpeaker {
 pub trait StorageBackend: Send + Sync {
     async fn initialize(&self) -> Result<()>;
     async fn health_check(&self) -> Result<String>;
-    // -- speaker API
-    async fn upsert_speaker(&self, name: &str, role: &str) -> Result<Uuid>;
-    async fn create_user_speaker(&self) -> Result<Uuid>;
-    async fn set_speaker_name(&self, speaker_id: Uuid, name: &str) -> Result<()>;
+    // -- speaker ids are opaque keys minted by the voice-identity service;
+    //    the only speaker-level operation here is following a merge.
     async fn merge_speakers(&self, source_id: Uuid, target_id: Uuid) -> Result<()>;
-    async fn find_speaker_by_name(&self, name: &str, role: &str) -> Result<Option<Uuid>>;
-    async fn get_speaker(&self, speaker_id: Uuid) -> Result<Option<SpeakerInfo>>;
-    async fn insert_embedding(&self, speaker_id: Uuid, embedding: &[f32]) -> Result<()>;
-    async fn search_embeddings(
-        &self,
-        embedding: &[f32],
-        limit: i64,
-        max_distance: Option<f64>,
-        role: Option<&str>,
-    ) -> Result<Vec<VoiceEmbeddingSearch>>;
-    async fn purge_old_embeddings(&self, min_per_speaker: usize, window_days: u32)
-    -> Result<usize>;
     // -- memories with optional semantic embedding
     async fn upsert_memory(
         &self,
@@ -259,46 +228,6 @@ impl From<TurnRow> for ConversationTurn {
 }
 
 #[derive(sqlx::FromRow)]
-struct SpeakerRow {
-    id: Uuid,
-    name: Option<String>,
-    role: String,
-    created_at: chrono::DateTime<chrono::Utc>,
-}
-
-impl From<SpeakerRow> for SpeakerInfo {
-    fn from(r: SpeakerRow) -> Self {
-        Self {
-            id: r.id,
-            name: r.name,
-            role: r.role,
-            created_at: r.created_at,
-        }
-    }
-}
-
-#[derive(sqlx::FromRow)]
-struct EmbeddingSearchRow {
-    speaker_id: Uuid,
-    embedding_id: Uuid,
-    speaker_name: Option<String>,
-    speaker_role: String,
-    distance: f64,
-}
-
-impl From<EmbeddingSearchRow> for VoiceEmbeddingSearch {
-    fn from(r: EmbeddingSearchRow) -> Self {
-        Self {
-            speaker_id: r.speaker_id,
-            embedding_id: r.embedding_id,
-            speaker_name: r.speaker_name,
-            speaker_role: r.speaker_role,
-            distance: r.distance,
-        }
-    }
-}
-
-#[derive(sqlx::FromRow)]
 struct MemoryRow {
     key: String,
     content: Value,
@@ -362,100 +291,18 @@ impl From<TurnSearchRow> for TurnSearchResult {
 }
 
 impl PostgresStorage {
-    async fn create_speakers_table(&self) -> Result<()> {
-        sqlx::query(
-            r"
-            CREATE TABLE IF NOT EXISTS speakers (
-                id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-                name TEXT,
-                role TEXT NOT NULL DEFAULT 'user',
-                created_at TIMESTAMPTZ NOT NULL DEFAULT now()
-            )
-            ",
-        )
-        .execute(&self.pool)
-        .await?;
-
-        // Anonymous speakers must not collapse into a single row; only named
-        // speakers need uniqueness. Drop the old NULLS NOT DISTINCT constraint
-        // if it exists from previous deployments.
-        sqlx::query(r"ALTER TABLE speakers DROP CONSTRAINT IF EXISTS speakers_name_role_key")
-            .execute(&self.pool)
-            .await?;
-        sqlx::query(
-            r"CREATE UNIQUE INDEX IF NOT EXISTS idx_speakers_named_role ON speakers (name, role) WHERE name IS NOT NULL",
-        )
-        .execute(&self.pool)
-        .await?;
-        Ok(())
-    }
-
-    async fn create_voice_embeddings_table(&self) -> Result<()> {
-        sqlx::query(
-            r"
-            CREATE TABLE IF NOT EXISTS voice_embeddings (
-                id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-                speaker_id UUID NOT NULL REFERENCES speakers(id) ON DELETE CASCADE,
-                embedding vector(192) NOT NULL,
-                created_at TIMESTAMPTZ NOT NULL DEFAULT now()
-            )
-            ",
-        )
-        .execute(&self.pool)
-        .await?;
-
-        sqlx::query(
-            r"
-            CREATE INDEX IF NOT EXISTS idx_voice_embeddings_speaker
-            ON voice_embeddings (speaker_id)
-            ",
-        )
-        .execute(&self.pool)
-        .await?;
-        Ok(())
-    }
-
-    // Voice embeddings switched models (homemade CNN -> NVIDIA TitaNet), which changed
-    // the embedding dimension from 256 to 192. Old embeddings are from an incompatible
-    // vector space, so on the one deploy where the column is still the old width, wipe
-    // the pool and widen/narrow the column. No-op once the column already matches, and
-    // no-op on a fresh DB (create_voice_embeddings_table creates it at 192 directly).
-    async fn migrate_voice_embedding_dim(&self, target_dim: i32) -> Result<()> {
-        let table_exists: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM information_schema.tables WHERE table_name = 'voice_embeddings')",
-        )
-        .fetch_one(&self.pool)
-        .await?;
-
-        if !table_exists {
-            return Ok(());
+    // Speaker identity (the speakers table and voice-embedding pools) moved to
+    // the voice-identity service; speaker_id columns here are opaque keys. The
+    // old FK constraints must go, otherwise writes fail for any speaker id the
+    // voice-identity service mints after this deploy.
+    async fn drop_speaker_foreign_keys(&self) -> Result<()> {
+        for stmt in [
+            "ALTER TABLE speaker_memories DROP CONSTRAINT IF EXISTS speaker_memories_speaker_id_fkey",
+            "ALTER TABLE conversation_turns DROP CONSTRAINT IF EXISTS conversation_turns_speaker_id_fkey",
+            "ALTER TABLE speaker_summaries DROP CONSTRAINT IF EXISTS speaker_summaries_speaker_id_fkey",
+        ] {
+            sqlx::query(stmt).execute(&self.pool).await?;
         }
-
-        let current_dim: Option<i32> = sqlx::query_scalar(
-            "SELECT atttypmod FROM pg_attribute
-             WHERE attrelid = 'voice_embeddings'::regclass AND attname = 'embedding'",
-        )
-        .fetch_optional(&self.pool)
-        .await?;
-
-        if current_dim == Some(target_dim) {
-            return Ok(());
-        }
-
-        tracing::info!(
-            "migrating voice_embeddings.embedding from {:?} to vector({target_dim}) dims (model change); discarding existing embeddings",
-            current_dim
-        );
-
-        sqlx::query("TRUNCATE TABLE voice_embeddings")
-            .execute(&self.pool)
-            .await?;
-        sqlx::query(&format!(
-            "ALTER TABLE voice_embeddings ALTER COLUMN embedding TYPE vector({target_dim})"
-        ))
-        .execute(&self.pool)
-        .await?;
-
         Ok(())
     }
 
@@ -464,7 +311,7 @@ impl PostgresStorage {
             r"
             CREATE TABLE IF NOT EXISTS speaker_memories (
                 id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-                speaker_id UUID NOT NULL REFERENCES speakers(id) ON DELETE CASCADE,
+                speaker_id UUID NOT NULL,
                 key TEXT NOT NULL,
                 content JSONB NOT NULL DEFAULT '{}'::jsonb,
                 category TEXT NOT NULL DEFAULT 'general',
@@ -529,7 +376,7 @@ impl PostgresStorage {
             r"
             CREATE TABLE IF NOT EXISTS conversation_turns (
                 id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-                speaker_id UUID NOT NULL REFERENCES speakers(id) ON DELETE CASCADE,
+                speaker_id UUID NOT NULL,
                 session_id TEXT NOT NULL,
                 role TEXT NOT NULL,
                 speaker_label TEXT,
@@ -567,7 +414,7 @@ impl PostgresStorage {
         sqlx::query(
             r"
             CREATE TABLE IF NOT EXISTS speaker_summaries (
-                speaker_id UUID PRIMARY KEY REFERENCES speakers(id) ON DELETE CASCADE,
+                speaker_id UUID PRIMARY KEY,
                 summary TEXT NOT NULL,
                 dreamed_at TIMESTAMPTZ NOT NULL DEFAULT now(),
                 dreamed_up_to TIMESTAMPTZ
@@ -587,13 +434,15 @@ impl StorageBackend for PostgresStorage {
             .execute(&self.pool)
             .await?;
 
-        self.create_speakers_table().await?;
-        self.migrate_voice_embedding_dim(192).await?;
-        self.create_voice_embeddings_table().await?;
         self.create_speaker_memories_table().await?;
         self.migrate_facts_to_memories().await?;
         self.create_conversation_turns_table().await?;
         self.create_speaker_summaries_table().await?;
+        self.drop_speaker_foreign_keys().await?;
+
+        // The old `speakers` and `voice_embeddings` tables are intentionally
+        // NOT dropped here: scripts/seed_voice_speakers.sh reads the named
+        // speaker rows into the voice-identity service, then drops both.
 
         Ok(())
     }
@@ -603,54 +452,6 @@ impl StorageBackend for PostgresStorage {
             .fetch_one(&self.pool)
             .await?;
         Ok(result)
-    }
-
-    async fn upsert_speaker(&self, name: &str, role: &str) -> Result<Uuid> {
-        let row = sqlx::query_scalar::<_, Uuid>(
-            "INSERT INTO speakers (name, role) VALUES ($1, $2)
-             ON CONFLICT (name, role) WHERE name IS NOT NULL
-             DO UPDATE SET name = EXCLUDED.name
-             RETURNING id",
-        )
-        .bind(name)
-        .bind(role)
-        .fetch_one(&self.pool)
-        .await?;
-        Ok(row)
-    }
-
-    async fn create_user_speaker(&self) -> Result<Uuid> {
-        let row = sqlx::query_scalar::<_, Uuid>(
-            "INSERT INTO speakers (name, role) VALUES (NULL, 'user') RETURNING id",
-        )
-        .fetch_one(&self.pool)
-        .await?;
-        Ok(row)
-    }
-
-    async fn set_speaker_name(&self, speaker_id: Uuid, name: &str) -> Result<()> {
-        let normalized = if name.trim().is_empty() {
-            None
-        } else {
-            Some(name.trim())
-        };
-        sqlx::query("UPDATE speakers SET name = $1 WHERE id = $2")
-            .bind(normalized)
-            .bind(speaker_id)
-            .execute(&self.pool)
-            .await?;
-        Ok(())
-    }
-
-    async fn find_speaker_by_name(&self, name: &str, role: &str) -> Result<Option<Uuid>> {
-        let row = sqlx::query_scalar::<_, Uuid>(
-            "SELECT id FROM speakers WHERE name = $1 AND role = $2 LIMIT 1",
-        )
-        .bind(name)
-        .bind(role)
-        .fetch_optional(&self.pool)
-        .await?;
-        Ok(row)
     }
 
     async fn merge_speakers(&self, source_id: Uuid, target_id: Uuid) -> Result<()> {
@@ -698,108 +499,34 @@ impl StorageBackend for PostgresStorage {
             .execute(&mut *tx)
             .await?;
 
-        sqlx::query("UPDATE voice_embeddings SET speaker_id = $2 WHERE speaker_id = $1")
-            .bind(source_id)
-            .bind(target_id)
-            .execute(&mut *tx)
-            .await?;
-
         sqlx::query("UPDATE conversation_turns SET speaker_id = $2 WHERE speaker_id = $1")
             .bind(source_id)
             .bind(target_id)
             .execute(&mut *tx)
             .await?;
 
-        sqlx::query("UPDATE speakers SET name = NULL WHERE id = $1")
+        // A speaker has at most one summary row; keep the target's if it has
+        // one, otherwise inherit the source's.
+        sqlx::query(
+            r"
+            DELETE FROM speaker_summaries
+            WHERE speaker_id = $1
+              AND EXISTS (SELECT 1 FROM speaker_summaries WHERE speaker_id = $2)
+            ",
+        )
+        .bind(source_id)
+        .bind(target_id)
+        .execute(&mut *tx)
+        .await?;
+
+        sqlx::query("UPDATE speaker_summaries SET speaker_id = $2 WHERE speaker_id = $1")
             .bind(source_id)
+            .bind(target_id)
             .execute(&mut *tx)
             .await?;
 
         tx.commit().await?;
         Ok(())
-    }
-
-    async fn get_speaker(&self, speaker_id: Uuid) -> Result<Option<SpeakerInfo>> {
-        let row = sqlx::query_as::<_, SpeakerRow>(
-            "SELECT id, name, role, created_at FROM speakers WHERE id = $1",
-        )
-        .bind(speaker_id)
-        .fetch_optional(&self.pool)
-        .await?;
-        Ok(row.map(Into::into))
-    }
-
-    async fn insert_embedding(&self, speaker_id: Uuid, embedding: &[f32]) -> Result<()> {
-        let emb = Vector::from(embedding.to_vec());
-        sqlx::query("INSERT INTO voice_embeddings (speaker_id, embedding) VALUES ($1, $2)")
-            .bind(speaker_id)
-            .bind(&emb)
-            .execute(&self.pool)
-            .await?;
-        Ok(())
-    }
-
-    async fn search_embeddings(
-        &self,
-        embedding: &[f32],
-        limit: i64,
-        max_distance: Option<f64>,
-        role: Option<&str>,
-    ) -> Result<Vec<VoiceEmbeddingSearch>> {
-        let emb = Vector::from(embedding.to_vec());
-        let rows = sqlx::query_as::<_, EmbeddingSearchRow>(
-            r"
-            SELECT s.id AS speaker_id, ve.id AS embedding_id,
-                   s.name AS speaker_name, s.role AS speaker_role,
-                   ve.embedding <=> $1::vector AS distance
-            FROM voice_embeddings ve
-            JOIN speakers s ON s.id = ve.speaker_id
-            WHERE ($3 IS NULL OR ve.embedding <=> $1::vector < $3)
-              AND ($4 IS NULL OR s.role = $4)
-            ORDER BY distance
-            LIMIT $2
-            ",
-        )
-        .bind(&emb)
-        .bind(limit)
-        .bind(max_distance)
-        .bind(role)
-        .fetch_all(&self.pool)
-        .await?;
-        Ok(rows.into_iter().map(Into::into).collect())
-    }
-
-    async fn purge_old_embeddings(
-        &self,
-        min_per_speaker: usize,
-        window_days: u32,
-    ) -> Result<usize> {
-        let min_per_speaker_i64 = i64::try_from(min_per_speaker)
-            .map_err(|_| StoreError::Internal(anyhow::anyhow!("min_per_speaker too large")))?;
-        let window_days_i32 = i32::try_from(window_days)
-            .map_err(|_| StoreError::Internal(anyhow::anyhow!("window_days too large")))?;
-        let result = sqlx::query(
-            r"
-            DELETE FROM voice_embeddings
-            WHERE id IN (
-                SELECT id FROM (
-                    SELECT id,
-                           ROW_NUMBER() OVER (PARTITION BY speaker_id ORDER BY created_at DESC) AS rn,
-                           created_at
-                    FROM voice_embeddings
-                ) sub
-                WHERE sub.rn > $1
-                  AND sub.created_at < now() - ($2 || ' days')::INTERVAL
-            )
-            ",
-        )
-        .bind(min_per_speaker_i64)
-        .bind(window_days_i32)
-        .execute(&self.pool)
-        .await?;
-        let rows = usize::try_from(result.rows_affected())
-            .map_err(|_| StoreError::Internal(anyhow::anyhow!("rows affected exceeds usize")))?;
-        Ok(rows)
     }
 
     async fn upsert_memory(

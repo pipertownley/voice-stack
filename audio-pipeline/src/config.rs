@@ -10,9 +10,7 @@ pub struct Settings {
     pub speaker_id: SpeakerIdConfig,
     pub upstream: UpstreamConfig,
     pub ai_memory: AiMemoryConfig,
-    pub speaker_matcher: SpeakerMatcherConfig,
     pub tts: TtsConfig,
-    pub embedding: EmbeddingConfig,
     pub session: SessionConfig,
     pub dev: DevConfig,
     pub forward_errors: bool,
@@ -84,13 +82,6 @@ pub struct AiMemoryConfig {
 
 #[derive(Debug, Deserialize, Clone)]
 #[serde(default)]
-pub struct SpeakerMatcherConfig {
-    pub match_threshold: f64,
-    pub cache_size: usize,
-}
-
-#[derive(Debug, Deserialize, Clone)]
-#[serde(default)]
 pub struct TtsConfig {
     pub url: String,
     pub timeout_ms: u64,
@@ -103,12 +94,6 @@ pub struct TtsConfig {
     pub sentence_min_chars: usize,
     /// Hard split threshold for unterminated text.
     pub sentence_max_chars: usize,
-}
-
-#[derive(Debug, Deserialize, Clone)]
-#[serde(default)]
-pub struct EmbeddingConfig {
-    pub min_duration_ms: u64,
 }
 
 #[derive(Debug, Deserialize, Clone)]
@@ -174,7 +159,8 @@ impl Default for WhisperConfig {
 impl Default for SpeakerIdConfig {
     fn default() -> Self {
         Self {
-            url: "http://127.0.0.1:3001/embed".into(),
+            // Base URL of the voice-identity service (no path).
+            url: "http://127.0.0.1:3001".into(),
             timeout_ms: 10000,
         }
     }
@@ -202,15 +188,6 @@ impl Default for AiMemoryConfig {
     }
 }
 
-impl Default for SpeakerMatcherConfig {
-    fn default() -> Self {
-        Self {
-            match_threshold: 0.5,
-            cache_size: 32,
-        }
-    }
-}
-
 impl Default for TtsConfig {
     fn default() -> Self {
         Self {
@@ -223,14 +200,6 @@ impl Default for TtsConfig {
             initial_buffer_ms: 500,
             sentence_min_chars: 20,
             sentence_max_chars: 400,
-        }
-    }
-}
-
-impl Default for EmbeddingConfig {
-    fn default() -> Self {
-        Self {
-            min_duration_ms: 1000,
         }
     }
 }
@@ -304,14 +273,6 @@ impl Settings {
         from_env(&mut self.ai_memory.url, "AI_MEMORY_URL");
         from_env(&mut self.ai_memory.agent_id, "AI_MEMORY_AGENT_ID");
         from_env(&mut self.ai_memory.timeout_ms, "AI_MEMORY_TIMEOUT_MS");
-        from_env(
-            &mut self.speaker_matcher.match_threshold,
-            "SPEAKER_MATCH_THRESHOLD",
-        );
-        from_env(
-            &mut self.speaker_matcher.cache_size,
-            "SPEAKER_MATCH_CACHE_SIZE",
-        );
         from_env(&mut self.tts.url, "TTS_URL");
         from_env(&mut self.tts.timeout_ms, "TTS_TIMEOUT_MS");
         from_env(&mut self.tts.voice, "TTS_VOICE");
@@ -332,10 +293,6 @@ impl Settings {
         from_env(
             &mut self.tts.sentence_max_chars,
             "TTS_SENTENCE_MAX_CHARS",
-        );
-        from_env(
-            &mut self.embedding.min_duration_ms,
-            "EMBEDDING_MIN_DURATION_MS",
         );
         from_env(
             &mut self.session.min_turn_duration_ms,

@@ -7,10 +7,10 @@ use audio_pipeline::actors::asr::AsrActor;
 use audio_pipeline::actors::speaker_id::SpeakerIdActor;
 use audio_pipeline::actors::tts::TtsActor;
 use audio_pipeline::actors::vad::VadActor;
+use audio_pipeline::ai_memory::AiMemoryClient;
 use audio_pipeline::config::Settings;
 use audio_pipeline::router;
-use audio_pipeline::speaker::MockSpeakerMatcher;
-use audio_pipeline::speaker_id::mock::MockSpeakerIdClient;
+use audio_pipeline::speaker_id::mock::MockVoiceIdentityClient;
 use audio_pipeline::state::AppState;
 use audio_pipeline::upstream::SegmentResult;
 use audio_pipeline::upstream::mock::MockUpstreamSender;
@@ -54,18 +54,14 @@ async fn spawn_test_server(upstream_tx: mpsc::UnboundedSender<SegmentResult>) ->
     settings.vad.audio_in_ring_ms = 3000;
 
     let whisper = Arc::new(MockWhisperClient::new("hello from websocket test"));
-    let speaker_id = Arc::new(MockSpeakerIdClient::new(vec![0.2; 128]));
-    let speaker_matcher = Arc::new(MockSpeakerMatcher::new());
+    let voice_identity = Arc::new(MockVoiceIdentityClient::new());
     let upstream = Arc::new(MockUpstreamSender::with_sender(upstream_tx));
 
     let http = reqwest::Client::new();
+    let ai_memory = Arc::new(AiMemoryClient::new(http.clone(), settings.ai_memory.clone()));
     let vad = VadActor::start(settings.vad.clone(), settings.dev.clone()).unwrap();
     let asr = AsrActor::start(whisper.clone());
-    let speaker_id_actor = SpeakerIdActor::start(
-        speaker_id.clone(),
-        speaker_matcher.clone(),
-        settings.embedding.min_duration_ms,
-    );
+    let speaker_id_actor = SpeakerIdActor::start(voice_identity.clone());
     let agent = AgentActor::start(upstream.clone());
     let tts = TtsActor::start(http.clone(), &settings.tts);
 
@@ -73,8 +69,8 @@ async fn spawn_test_server(upstream_tx: mpsc::UnboundedSender<SegmentResult>) ->
         settings,
         http_client: http,
         whisper,
-        speaker_id,
-        speaker_matcher,
+        voice_identity,
+        ai_memory,
         upstream,
         vad,
         asr,

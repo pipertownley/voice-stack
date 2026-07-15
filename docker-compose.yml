@@ -43,11 +43,15 @@ services:
     environment:
       DEVICE: cpu
       LOG_LEVEL: info
+      DB_PATH: /data/voice_identity.db
+      MATCH_THRESHOLD: "0.4"
+      MIN_ACCUMULATION_MS: "1000"
+      POOL_MIN_SIZE: "3"
+      POOL_WINDOW_DAYS: "30"
+    volumes:
+      - speaker_id_data:/data
     ports:
       - "3001:3001"
-    depends_on:
-      ai-memory:
-        condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "curl -f http://localhost:3001/health || exit 1"]
       interval: 5s
@@ -99,11 +103,9 @@ services:
       WHISPER_URL: http://riptide.local:9000/v1
       WHISPER_API_KEY: whisper-local
       WHISPER_MODEL: "large-v3-turbo"
-      SPEAKER_ID_URL: http://speaker-id:3001/embed
+      SPEAKER_ID_URL: http://speaker-id:3001
       AI_MEMORY_URL: http://ai-memory:3000
       AI_MEMORY_AGENT_ID: audio-pipeline
-      SPEAKER_MATCH_THRESHOLD: "0.4"
-      EMBEDDING_MIN_DURATION_MS: "1000"
       SESSION_MIN_TURN_DURATION_MS: "500"
       SESSION_MIN_TURN_WORDS: "2"
       VAD_MIN_SILENCE_DURATION_MS: "800"
@@ -147,3 +149,4 @@ services:
 
 volumes:
   postgres_data:
+  speaker_id_data:

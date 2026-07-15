@@ -8,7 +8,6 @@ pub mod handler;
 pub mod router;
 pub mod server;
 pub mod session;
-pub mod speaker;
 pub mod speaker_id;
 pub mod state;
 pub mod telemetry;

@@ -7,6 +7,7 @@ use testcontainers::{
     core::{IntoContainerPort, WaitFor},
     runners::AsyncRunner,
 };
+use uuid::Uuid;
 
 async fn setup() -> (ContainerAsync<GenericImage>, PostgresStorage) {
     let container = GenericImage::new("pgvector/pgvector", "pg17")
@@ -45,81 +46,16 @@ async fn setup() -> (ContainerAsync<GenericImage>, PostgresStorage) {
     (container, storage)
 }
 
-#[tokio::test]
-async fn test_upsert_and_get_speaker() {
-    let (_container, storage) = setup().await;
-
-    let id = storage
-        .upsert_speaker("test-agent", "agent")
-        .await
-        .expect("upsert_speaker should succeed");
-    assert!(!id.is_nil());
-
-    let speaker = storage
-        .get_speaker(id)
-        .await
-        .expect("get_speaker should succeed")
-        .expect("speaker should exist");
-    assert_eq!(speaker.name.as_deref(), Some("test-agent"));
-    assert_eq!(speaker.role, "agent");
-
-    let id2 = storage
-        .upsert_speaker("test-agent", "agent")
-        .await
-        .expect("second upsert_speaker should succeed");
-    assert_eq!(id2, id);
-}
-
-#[tokio::test]
-async fn test_get_speaker_not_found() {
-    let (_container, storage) = setup().await;
-
-    let result = storage
-        .get_speaker(uuid::Uuid::new_v4())
-        .await
-        .expect("get_speaker should succeed");
-    assert!(result.is_none());
-}
-
-#[tokio::test]
-async fn test_create_user_speaker() {
-    let (_container, storage) = setup().await;
-
-    let id = storage
-        .create_user_speaker()
-        .await
-        .expect("create_user_speaker should succeed");
-    assert!(!id.is_nil());
-
-    let speaker = storage
-        .get_speaker(id)
-        .await
-        .expect("get_speaker should succeed")
-        .expect("speaker should exist");
-    assert!(speaker.name.is_none());
-    assert_eq!(speaker.role, "user");
-}
-
-#[tokio::test]
-async fn test_set_speaker_name() {
-    let (_container, storage) = setup().await;
-
-    let id = storage
-        .upsert_speaker("old-name", "user")
-        .await
-        .expect("upsert_speaker should succeed");
-
-    storage
-        .set_speaker_name(id, "new-name")
-        .await
-        .expect("set_speaker_name should succeed");
-
-    let speaker = storage
-        .get_speaker(id)
-        .await
-        .expect("get_speaker should succeed")
-        .expect("speaker should exist");
-    assert_eq!(speaker.name.as_deref(), Some("new-name"));
+fn turn(speaker: Uuid, text: &str, at: chrono::DateTime<chrono::Utc>) -> ConversationTurn {
+    ConversationTurn {
+        speaker_id: speaker,
+        session_id: "s".into(),
+        role: "user".into(),
+        speaker_label: None,
+        text: text.into(),
+        reasoning: None,
+        created_at: at,
+    }
 }
 
 #[tokio::test]
@@ -133,105 +69,90 @@ async fn test_health_check() {
     assert_eq!(result, "ok");
 }
 
+/// Speaker ids are opaque UUIDs minted by the voice-identity service — no
+/// speakers table exists, so writes for a never-seen id must just work.
 #[tokio::test]
-async fn test_insert_and_search_embeddings() {
+async fn test_memories_work_without_speakers_row() {
     let (_container, storage) = setup().await;
 
-    let speaker_a = storage
-        .upsert_speaker("alice", "user")
-        .await
-        .expect("upsert_speaker alice should succeed");
-    let speaker_b = storage
-        .upsert_speaker("bob", "user")
-        .await
-        .expect("upsert_speaker bob should succeed");
-
-    let emb_a: Vec<f32> = vec![1.0; 192];
-    let emb_b: Vec<f32> = vec![-1.0; 192];
-
+    let speaker = Uuid::new_v4();
     storage
-        .insert_embedding(speaker_a, &emb_a)
+        .upsert_memory(speaker, "user_name", json!("Alice"), "identity", None, None)
         .await
-        .expect("insert_embedding for alice should succeed");
-    storage
-        .insert_embedding(speaker_b, &emb_b)
-        .await
-        .expect("insert_embedding for bob should succeed");
+        .expect("upsert_memory for unseen speaker id should succeed");
 
-    let results = storage
-        .search_embeddings(&emb_a, 10, None, None)
+    let mem = storage
+        .get_memory(speaker, "user_name", None)
         .await
-        .expect("search_embeddings should succeed");
-    assert_eq!(results.len(), 2);
-    assert_eq!(results[0].speaker_id, speaker_a);
-    assert!(results[0].distance < results[1].distance);
-    assert_eq!(results[0].speaker_name.as_deref(), Some("alice"));
-    assert_eq!(results[0].speaker_role, "user");
+        .expect("get_memory should succeed")
+        .expect("memory should exist");
+    assert_eq!(mem.content, json!("Alice"));
 }
 
 #[tokio::test]
-async fn test_search_embeddings_max_distance_filter() {
+async fn test_turns_work_without_speakers_row() {
     let (_container, storage) = setup().await;
 
-    let speaker = storage
-        .upsert_speaker("alice", "user")
-        .await
-        .expect("upsert_speaker should succeed");
-    let mut emb: Vec<f32> = vec![0.0; 192];
-    emb[0] = 1.0;
+    let speaker = Uuid::new_v4();
+    let turns = vec![turn(speaker, "hello", chrono::Utc::now())];
     storage
-        .insert_embedding(speaker, &emb)
+        .save_conversation_turns(speaker, "s", &turns, None)
         .await
-        .expect("insert_embedding should succeed");
+        .expect("save_conversation_turns for unseen speaker id should succeed");
 
-    let mut query: Vec<f32> = vec![0.0; 192];
-    query[1] = 1.0;
-    let results = storage
-        .search_embeddings(&query, 10, Some(0.01), None)
+    let loaded = storage
+        .load_conversation_turns(speaker, 10)
         .await
-        .expect("search_embeddings should succeed");
-    assert!(results.is_empty());
+        .expect("load_conversation_turns should succeed");
+    assert_eq!(loaded.len(), 1);
 }
 
+/// A database created by the previous version has FK constraints from the
+/// memory tables to the (now-removed) speakers table. initialize() must drop
+/// them so ids minted by the voice-identity service are writable.
 #[tokio::test]
-async fn test_purge_old_embeddings() {
+async fn test_initialize_drops_legacy_speaker_foreign_keys() {
     let (_container, storage) = setup().await;
 
-    let speaker = storage
-        .upsert_speaker("alice", "user")
+    // Recreate the legacy shape: speakers table + FK from speaker_memories.
+    sqlx::query(
+        "CREATE TABLE speakers (id UUID PRIMARY KEY DEFAULT gen_random_uuid(), name TEXT, role TEXT NOT NULL DEFAULT 'user', created_at TIMESTAMPTZ NOT NULL DEFAULT now())",
+    )
+    .execute(&storage.pool)
+    .await
+    .expect("create legacy speakers table");
+    for table in ["speaker_memories", "conversation_turns", "speaker_summaries"] {
+        sqlx::query(&format!(
+            "ALTER TABLE {table} ADD CONSTRAINT {table}_speaker_id_fkey FOREIGN KEY (speaker_id) REFERENCES speakers(id) ON DELETE CASCADE"
+        ))
+        .execute(&storage.pool)
         .await
-        .expect("upsert_speaker should succeed");
-    let emb: Vec<f32> = vec![0.5; 192];
-
-    for _ in 0..5 {
-        storage
-            .insert_embedding(speaker, &emb)
-            .await
-            .expect("insert_embedding should succeed");
-        tokio::time::sleep(Duration::from_millis(10)).await;
+        .expect("add legacy FK");
     }
 
-    let purged = storage
-        .purge_old_embeddings(2, 0)
-        .await
-        .expect("purge_old_embeddings should succeed");
-    assert!(purged > 0);
+    // With the FK in place, an unseen speaker id must fail...
+    let unseen = Uuid::new_v4();
+    assert!(
+        storage
+            .upsert_memory(unseen, "k", json!("v"), "general", None, None)
+            .await
+            .is_err(),
+        "legacy FK should reject unseen speaker ids"
+    );
 
-    let results = storage
-        .search_embeddings(&emb, 10, None, None)
+    // ...and after re-initialize (the migration), it must succeed.
+    storage.initialize().await.expect("re-initialize");
+    storage
+        .upsert_memory(unseen, "k", json!("v"), "general", None, None)
         .await
-        .expect("search_embeddings should succeed");
-    assert_eq!(results.len(), 2);
+        .expect("post-migration upsert should succeed");
 }
 
 #[tokio::test]
 async fn test_upsert_get_list_memories() {
     let (_container, storage) = setup().await;
 
-    let speaker = storage
-        .upsert_speaker("alice", "user")
-        .await
-        .expect("upsert_speaker should succeed");
+    let speaker = Uuid::new_v4();
 
     storage
         .upsert_memory(speaker, "user_name", json!("Alice"), "identity", None, None)
@@ -279,13 +200,8 @@ async fn test_upsert_get_list_memories() {
 async fn test_get_memory_not_found() {
     let (_container, storage) = setup().await;
 
-    let speaker = storage
-        .upsert_speaker("alice", "user")
-        .await
-        .expect("upsert_speaker should succeed");
-
     let result = storage
-        .get_memory(speaker, "nonexistent", None)
+        .get_memory(Uuid::new_v4(), "nonexistent", None)
         .await
         .expect("get_memory should succeed");
     assert!(result.is_none());
@@ -295,11 +211,7 @@ async fn test_get_memory_not_found() {
 async fn test_save_and_load_conversation_turns() {
     let (_container, storage) = setup().await;
 
-    let speaker = storage
-        .upsert_speaker("alice", "user")
-        .await
-        .expect("upsert_speaker should succeed");
-
+    let speaker = Uuid::new_v4();
     let now = chrono::Utc::now();
     let turns = vec![
         ConversationTurn {
@@ -341,22 +253,15 @@ async fn test_save_and_load_conversation_turns() {
 async fn test_load_conversation_turns_limit() {
     let (_container, storage) = setup().await;
 
-    let speaker = storage
-        .upsert_speaker("alice", "user")
-        .await
-        .expect("upsert_speaker should succeed");
+    let speaker = Uuid::new_v4();
     let now = chrono::Utc::now();
 
     for i in 0..5 {
-        let turns = vec![ConversationTurn {
-            speaker_id: speaker,
-            session_id: "s".into(),
-            role: "user".into(),
-            speaker_label: None,
-            text: format!("msg-{i}"),
-            reasoning: None,
-            created_at: now + chrono::Duration::milliseconds(i as i64),
-        }];
+        let turns = vec![turn(
+            speaker,
+            &format!("msg-{i}"),
+            now + chrono::Duration::milliseconds(i64::from(i)),
+        )];
         storage
             .save_conversation_turns(speaker, "s", &turns, None)
             .await
@@ -382,10 +287,7 @@ async fn test_load_conversation_turns_limit() {
 async fn test_facts_to_memories_migration() {
     let (_container, storage) = setup().await;
 
-    let speaker = storage
-        .upsert_speaker("alice", "user")
-        .await
-        .expect("upsert_speaker should succeed");
+    let speaker = Uuid::new_v4();
 
     sqlx::query(
         r"
@@ -437,10 +339,7 @@ async fn test_facts_to_memories_migration() {
 async fn test_search_memories_by_embedding() {
     let (_container, storage) = setup().await;
 
-    let speaker = storage
-        .upsert_speaker("alice", "user")
-        .await
-        .expect("upsert_speaker should succeed");
+    let speaker = Uuid::new_v4();
     let emb_food: Vec<f32> = vec![0.1; 768];
     let emb_name: Vec<f32> = vec![0.5; 768];
 
@@ -480,10 +379,7 @@ async fn test_search_memories_by_embedding() {
 async fn test_search_memories_no_embeddings_returns_empty() {
     let (_container, storage) = setup().await;
 
-    let speaker = storage
-        .upsert_speaker("alice", "user")
-        .await
-        .expect("upsert_speaker should succeed");
+    let speaker = Uuid::new_v4();
     storage
         .upsert_memory(speaker, "old_fact", json!("no embedding"), "general", None, None)
         .await
@@ -500,21 +396,8 @@ async fn test_search_memories_no_embeddings_returns_empty() {
 async fn test_search_turns_by_embedding() {
     let (_container, storage) = setup().await;
 
-    let speaker = storage
-        .upsert_speaker("alice", "user")
-        .await
-        .expect("upsert_speaker should succeed");
-    let now = chrono::Utc::now();
-
-    let turns = vec![ConversationTurn {
-        speaker_id: speaker,
-        session_id: "s".into(),
-        role: "user".into(),
-        speaker_label: None,
-        text: "I love pizza".into(),
-        reasoning: None,
-        created_at: now,
-    }];
+    let speaker = Uuid::new_v4();
+    let turns = vec![turn(speaker, "I love pizza", chrono::Utc::now())];
     let embeddings: Vec<Vec<f32>> = vec![vec![0.2; 768]];
     storage
         .save_conversation_turns(speaker, "s", &turns, Some(&embeddings))
@@ -533,21 +416,8 @@ async fn test_search_turns_by_embedding() {
 async fn test_search_turns_empty_when_no_embeddings() {
     let (_container, storage) = setup().await;
 
-    let speaker = storage
-        .upsert_speaker("alice", "user")
-        .await
-        .expect("upsert_speaker should succeed");
-    let now = chrono::Utc::now();
-
-    let turns = vec![ConversationTurn {
-        speaker_id: speaker,
-        session_id: "s".into(),
-        role: "user".into(),
-        speaker_label: None,
-        text: "no embedding turn".into(),
-        reasoning: None,
-        created_at: now,
-    }];
+    let speaker = Uuid::new_v4();
+    let turns = vec![turn(speaker, "no embedding turn", chrono::Utc::now())];
     storage
         .save_conversation_turns(speaker, "s", &turns, None)
         .await
@@ -561,54 +431,32 @@ async fn test_search_turns_empty_when_no_embeddings() {
 }
 
 #[tokio::test]
-async fn test_merge_speakers() {
+async fn test_merge_speakers_moves_memories_turns_and_summary() {
     let (_container, storage) = setup().await;
 
-    let target = storage
-        .upsert_speaker("alice", "user")
-        .await
-        .expect("upsert_speaker alice should succeed");
-    let source = storage
-        .create_user_speaker()
-        .await
-        .expect("create_user_speaker should succeed");
-
-    let emb: Vec<f32> = vec![1.0; 192];
-    storage
-        .insert_embedding(source, &emb)
-        .await
-        .expect("insert_embedding source should succeed");
+    let target = Uuid::new_v4();
+    let source = Uuid::new_v4();
 
     storage
         .upsert_memory(source, "favorite_color", json!("blue"), "preference", None, None)
         .await
         .expect("upsert_memory on source should succeed");
 
-    let now = chrono::Utc::now();
-    let turns = vec![ConversationTurn {
-        speaker_id: source,
-        session_id: "s1".into(),
-        role: "user".into(),
-        speaker_label: None,
-        text: "hello from source".into(),
-        reasoning: None,
-        created_at: now,
-    }];
+    let turns = vec![turn(source, "hello from source", chrono::Utc::now())];
     storage
         .save_conversation_turns(source, "s1", &turns, None)
         .await
         .expect("save_conversation_turns should succeed");
 
     storage
+        .upsert_summary(source, "source summary", None)
+        .await
+        .expect("upsert_summary should succeed");
+
+    storage
         .merge_speakers(source, target)
         .await
         .expect("merge_speakers should succeed");
-
-    let target_embeddings = storage
-        .search_embeddings(&emb, 10, None, None)
-        .await
-        .expect("search_embeddings should succeed");
-    assert!(target_embeddings.iter().any(|e| e.speaker_id == target));
 
     let target_memories = storage
         .list_memories(target, None)
@@ -622,26 +470,64 @@ async fn test_merge_speakers() {
         .expect("load_conversation_turns should succeed");
     assert!(target_turns.iter().any(|t| t.text == "hello from source"));
 
-    let source_speaker = storage
-        .get_speaker(source)
+    // Source had a summary and target none: target inherits it.
+    let summary = storage
+        .get_summary(target)
         .await
-        .expect("get_speaker should succeed");
-    assert!(source_speaker.is_some());
-    assert!(source_speaker.unwrap().name.is_none());
+        .expect("get_summary should succeed")
+        .expect("target should inherit source summary");
+    assert_eq!(summary.summary, "source summary");
+    assert!(
+        storage
+            .get_summary(source)
+            .await
+            .expect("get_summary should succeed")
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn test_merge_speakers_keeps_target_summary() {
+    let (_container, storage) = setup().await;
+
+    let target = Uuid::new_v4();
+    let source = Uuid::new_v4();
+
+    storage
+        .upsert_summary(source, "source summary", None)
+        .await
+        .expect("upsert_summary source should succeed");
+    storage
+        .upsert_summary(target, "target summary", None)
+        .await
+        .expect("upsert_summary target should succeed");
+
+    storage
+        .merge_speakers(source, target)
+        .await
+        .expect("merge_speakers should succeed");
+
+    let summary = storage
+        .get_summary(target)
+        .await
+        .expect("get_summary should succeed")
+        .expect("target summary should remain");
+    assert_eq!(summary.summary, "target summary");
+    assert!(
+        storage
+            .get_summary(source)
+            .await
+            .expect("get_summary should succeed")
+            .is_none()
+    );
 }
 
 #[tokio::test]
 async fn test_merge_speakers_last_write_wins() {
     let (_container, storage) = setup().await;
 
-    let target = storage
-        .upsert_speaker("alice", "user")
-        .await
-        .expect("upsert_speaker alice should succeed");
-    let source = storage
-        .create_user_speaker()
-        .await
-        .expect("create_user_speaker should succeed");
+    let target = Uuid::new_v4();
+    let source = Uuid::new_v4();
 
     storage
         .upsert_memory(source, "favorite_food", json!("sushi"), "preference", None, None)
@@ -669,125 +555,33 @@ async fn test_merge_speakers_last_write_wins() {
 }
 
 #[tokio::test]
-async fn test_find_speaker_by_name() {
-    let (_container, storage) = setup().await;
-
-    let id = storage
-        .upsert_speaker("alice", "user")
-        .await
-        .expect("upsert_speaker should succeed");
-
-    let found = storage
-        .find_speaker_by_name("alice", "user")
-        .await
-        .expect("find_speaker_by_name should succeed");
-    assert_eq!(found, Some(id));
-
-    let not_found = storage
-        .find_speaker_by_name("bob", "user")
-        .await
-        .expect("find_speaker_by_name should succeed");
-    assert_eq!(not_found, None);
-}
-
-#[tokio::test]
-async fn test_search_embeddings_role_filter() {
-    let (_container, storage) = setup().await;
-
-    let user_speaker = storage
-        .upsert_speaker("alice", "user")
-        .await
-        .expect("upsert_speaker alice should succeed");
-    let agent_speaker = storage
-        .upsert_speaker("agent-bot", "agent")
-        .await
-        .expect("upsert_speaker agent should succeed");
-
-    let emb: Vec<f32> = vec![1.0; 192];
-    storage
-        .insert_embedding(user_speaker, &emb)
-        .await
-        .expect("insert_embedding user should succeed");
-    storage
-        .insert_embedding(agent_speaker, &emb)
-        .await
-        .expect("insert_embedding agent should succeed");
-
-    let all_results = storage
-        .search_embeddings(&emb, 10, None, None)
-        .await
-        .expect("search_embeddings without role should succeed");
-    assert_eq!(all_results.len(), 2);
-
-    let user_results = storage
-        .search_embeddings(&emb, 10, None, Some("user"))
-        .await
-        .expect("search_embeddings with role=user should succeed");
-    assert_eq!(user_results.len(), 1);
-    assert_eq!(user_results[0].speaker_id, user_speaker);
-    assert_eq!(user_results[0].speaker_role, "user");
-
-    let agent_results = storage
-        .search_embeddings(&emb, 10, None, Some("agent"))
-        .await
-        .expect("search_embeddings with role=agent should succeed");
-    assert_eq!(agent_results.len(), 1);
-    assert_eq!(agent_results[0].speaker_id, agent_speaker);
-    assert_eq!(agent_results[0].speaker_role, "agent");
-}
-
-#[tokio::test]
 async fn test_prune_old_turns_by_window() {
     let (_container, storage) = setup().await;
 
-    let speaker = storage
-        .upsert_speaker("alice", "user")
-        .await
-        .expect("upsert_speaker alice should succeed");
-    let speaker2 = storage
-        .upsert_speaker("bob", "user")
-        .await
-        .expect("upsert_speaker bob should succeed");
+    let speaker = Uuid::new_v4();
+    let speaker2 = Uuid::new_v4();
 
     let now = chrono::Utc::now();
     let old = now - chrono::Duration::days(60);
     let recent = now - chrono::Duration::days(1);
 
-    sqlx::query(
-        "INSERT INTO conversation_turns (speaker_id, session_id, role, text, created_at) VALUES ($1, $2, $3, $4, $5)",
-    )
-    .bind(speaker)
-    .bind("s")
-    .bind("user")
-    .bind("old turn")
-    .bind(old)
-    .execute(&storage.pool)
-    .await
-    .expect("insert old turn should succeed");
-
-    sqlx::query(
-        "INSERT INTO conversation_turns (speaker_id, session_id, role, text, created_at) VALUES ($1, $2, $3, $4, $5)",
-    )
-    .bind(speaker2)
-    .bind("s")
-    .bind("user")
-    .bind("old turn 2")
-    .bind(old)
-    .execute(&storage.pool)
-    .await
-    .expect("insert old turn 2 should succeed");
-
-    sqlx::query(
-        "INSERT INTO conversation_turns (speaker_id, session_id, role, text, created_at) VALUES ($1, $2, $3, $4, $5)",
-    )
-    .bind(speaker)
-    .bind("s")
-    .bind("user")
-    .bind("recent turn")
-    .bind(recent)
-    .execute(&storage.pool)
-    .await
-    .expect("insert recent turn should succeed");
+    for (spk, text, at) in [
+        (speaker, "old turn", old),
+        (speaker2, "old turn 2", old),
+        (speaker, "recent turn", recent),
+    ] {
+        sqlx::query(
+            "INSERT INTO conversation_turns (speaker_id, session_id, role, text, created_at) VALUES ($1, $2, $3, $4, $5)",
+        )
+        .bind(spk)
+        .bind("s")
+        .bind("user")
+        .bind(text)
+        .bind(at)
+        .execute(&storage.pool)
+        .await
+        .expect("insert turn should succeed");
+    }
 
     let pruned = storage
         .prune_old_turns(30)
@@ -813,11 +607,7 @@ async fn test_prune_old_turns_by_window() {
 async fn test_upsert_and_get_summary_with_watermark() {
     let (_container, storage) = setup().await;
 
-    let speaker = storage
-        .upsert_speaker("alice", "user")
-        .await
-        .expect("upsert_speaker should succeed");
-
+    let speaker = Uuid::new_v4();
     let watermark = chrono::Utc::now();
     storage
         .upsert_summary(speaker, "Alice likes pizza", Some(watermark))
@@ -851,11 +641,7 @@ async fn test_upsert_and_get_summary_with_watermark() {
 async fn test_list_dreamable_speakers_filters_by_watermark() {
     let (_container, storage) = setup().await;
 
-    let speaker = storage
-        .upsert_speaker("alice", "user")
-        .await
-        .expect("upsert_speaker should succeed");
-
+    let speaker = Uuid::new_v4();
     let now = chrono::Utc::now();
     let old_turn_time = now - chrono::Duration::hours(2);
     let watermark = now - chrono::Duration::hours(1);

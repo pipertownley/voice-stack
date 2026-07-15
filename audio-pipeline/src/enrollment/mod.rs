@@ -9,6 +9,7 @@ use serde_json::json;
 use tracing::{error, info};
 use uuid::Uuid;
 
+use crate::speaker_id::SpeakerRole;
 use crate::state::AppState;
 use crate::tts::TtsClient;
 use crate::tts::resample::resample_i16;
@@ -51,20 +52,9 @@ pub async fn enroll_agent(
 
     let samples_16k = resample_i16(&samples_24k, 24000, 16000);
 
-    let embedding = match state.speaker_id.embed(&samples_16k, nil, nil).await {
-        Ok(emb) => emb,
-        Err(e) => {
-            error!(error = %e, "speaker-id embedding failed");
-            return (
-                StatusCode::BAD_GATEWAY,
-                Json(serde_json::json!({"error": "speaker-id embedding failed"})),
-            );
-        }
-    };
-
     let speaker_id = match state
-        .speaker_matcher
-        .enroll_agent(&embedding, &req.label, nil, nil)
+        .voice_identity
+        .enroll(SpeakerRole::Agent, &req.label, &samples_16k)
         .await
     {
         Ok(id) => id,
