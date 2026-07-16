@@ -50,7 +50,7 @@ def test_get_profile_detail_missing(client: TestClient) -> None:
 def test_receive_segment_thinking_header_overrides_profile(client: TestClient) -> None:
     llm = client.app.state.llm_service
     llm.client = object()  # truthy sentinel
-    llm.build_context = lambda **kwargs: []  # type: ignore[assignment]
+    llm.build_messages = lambda **kwargs: []  # type: ignore[assignment]
     llm.run_llm = AsyncMock(return_value=("hi there", "thinking", None))
     client.app.state.memory_service.get_context = AsyncMock(return_value="")
     client.app.state.memory_service.save_conversation_turns = AsyncMock()
@@ -86,7 +86,7 @@ def test_receive_segment_thinking_header_overrides_profile(client: TestClient) -
 def test_receive_segment_thinking_header_disable_only(client: TestClient) -> None:
     llm = client.app.state.llm_service
     llm.client = object()
-    llm.build_context = lambda **kwargs: []  # type: ignore[assignment]
+    llm.build_messages = lambda **kwargs: []  # type: ignore[assignment]
     llm.run_llm = AsyncMock(return_value=("hi there", None, None))
     client.app.state.memory_service.get_context = AsyncMock(return_value="")
     client.app.state.memory_service.save_conversation_turns = AsyncMock()
@@ -134,10 +134,58 @@ def test_receive_segment_fallback(client: TestClient) -> None:
     assert "created_at" in history[0]
 
 
+def test_turn_never_injects_speaker_memory(client: TestClient) -> None:
+    """A turn assembles no stored memory into the prompt. Ever.
+
+    c9d09bb deliberately removed the auto-injected context blob: memory is
+    on demand, and the model reaches facts only by calling
+    recall_about_speaker. That decision lived in a commit message, which
+    cannot fail, and an absence is invisible on inspection — a future
+    session would read "assemble the context" and see nothing telling it
+    the omission was the point.
+
+    Note build_messages is NOT stubbed here: this drives the real assembler
+    so injection through any path shows up in what the model is sent.
+
+    If this fails, someone re-added proactive context. That is a design
+    reversal to argue for on purpose, not a gap to quietly fill.
+    """
+    llm = client.app.state.llm_service
+    llm.client = object()  # truthy sentinel
+    llm.run_llm = AsyncMock(return_value=("hi there", None, None))
+
+    memory = client.app.state.memory_service
+    stored_fact = "works_as: senior site reliability engineer"
+    memory.get_context = AsyncMock(
+        return_value=f"The speaker's name is Piper.\n{stored_fact}"
+    )
+    memory.save_conversation_turns = AsyncMock()
+
+    response = client.post(
+        "/",
+        json={
+            "session_id": "s-no-inject",
+            "transcript": {"text": "hello"},
+            "speaker_id": "u-no-inject",
+            "speaker_label": "Piper",
+        },
+        headers={"X-Agent-Profile": "general"},
+    )
+    assert response.status_code == 200
+
+    # The request path must not even ask for memory.
+    memory.get_context.assert_not_awaited()
+
+    # And nothing resembling a stored fact reached the model.
+    sent = json.dumps(llm.run_llm.call_args.kwargs["messages"])
+    assert stored_fact not in sent
+    assert "Piper" in sent, "sanity: the speaker label really does ride the turn"
+
+
 def test_receive_segment_with_llm(client: TestClient) -> None:
     llm = client.app.state.llm_service
     llm.client = object()  # truthy sentinel
-    llm.build_context = lambda **kwargs: []  # type: ignore[assignment]
+    llm.build_messages = lambda **kwargs: []  # type: ignore[assignment]
     llm.run_llm = AsyncMock(return_value=("hi there", "thinking", None))
     client.app.state.memory_service.get_context = AsyncMock(return_value="")
     client.app.state.memory_service.save_conversation_turns = AsyncMock()
@@ -158,7 +206,7 @@ def test_receive_segment_with_llm(client: TestClient) -> None:
 def test_receive_segment_ndjson_streams_events(client: TestClient) -> None:
     llm = client.app.state.llm_service
     llm.client = object()  # truthy sentinel
-    llm.build_context = lambda **kwargs: []  # type: ignore[assignment]
+    llm.build_messages = lambda **kwargs: []  # type: ignore[assignment]
 
     async def fake_stream(**kwargs):
         yield {"type": "delta", "text": "hi "}
@@ -196,7 +244,7 @@ def test_receive_segment_ndjson_streams_events(client: TestClient) -> None:
 def test_receive_segment_ndjson_respects_profile_stream_false(client: TestClient) -> None:
     llm = client.app.state.llm_service
     llm.client = object()
-    llm.build_context = lambda **kwargs: []  # type: ignore[assignment]
+    llm.build_messages = lambda **kwargs: []  # type: ignore[assignment]
     llm.run_llm = AsyncMock(return_value=("plain answer", None, None))
     client.app.state.memory_service.get_context = AsyncMock(return_value="")
     client.app.state.memory_service.save_conversation_turns = AsyncMock()

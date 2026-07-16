@@ -86,6 +86,14 @@ fluent, confident prose about capabilities that don't exist.
 facts or preferences — those are explicit-write only, via `add_fact` /
 `add_preference`, surfaced through the memory-service `/memories` endpoint and
 the agent's `remember_about_speaker` tool. If the agent doesn't call that tool,
-nothing about the speaker is ever stored. `build_context` reads only the User's
-name, facts, and preferences — never entities — so extracted entities are
-invisible to recall by design.
+nothing about the speaker is ever stored. `MemoryStore.build_context` reads only
+the User's name, facts, and preferences — never entities — so extracted entities
+are invisible to recall by design.
+
+Recall is on demand in both directions. Nothing is auto-injected: the agent's
+`build_messages` assembles the system prompt, history, and the current turn, and
+never touches memory. Facts reach the model only when it calls
+`recall_about_speaker`, which is the single production caller of the `/context`
+endpoint. Read that path before describing it — the two halves used to share the
+name `build_context` across two services, which is exactly how this gets
+explained wrong.

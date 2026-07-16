@@ -73,9 +73,9 @@ def thinking_profile(sample_profile: AgentProfile) -> AgentProfile:
     return profile
 
 
-def test_build_context_system_only(payload: SegmentPayload, sample_profile: AgentProfile):
+def test_build_messages_system_only(payload: SegmentPayload, sample_profile: AgentProfile):
     provider = OpenAIProvider(profile_repo=MagicMock(), tool_service=MagicMock(), base_url="")
-    messages = provider.build_context(payload, sample_profile, history=[])
+    messages = provider.build_messages(payload, sample_profile, history=[])
 
     assert messages[0]["role"] == "system"
     assert sample_profile.prompt in messages[0]["content"]
@@ -83,13 +83,13 @@ def test_build_context_system_only(payload: SegmentPayload, sample_profile: Agen
     assert "[User]: hello" in messages[-1]["content"]
 
 
-def test_build_context_includes_history(payload: SegmentPayload, sample_profile: AgentProfile):
+def test_build_messages_includes_history(payload: SegmentPayload, sample_profile: AgentProfile):
     provider = OpenAIProvider(profile_repo=MagicMock(), tool_service=MagicMock(), base_url="")
     history = [
         {"role": "user", "text": " earlier", "speaker": "User", "timestamp": "2026-07-12 06:15"},
         {"role": "agent", "text": " reply", "reasoning": "because", "timestamp": "2026-07-12 06:15"},
     ]
-    messages = provider.build_context(payload, sample_profile, history=history)
+    messages = provider.build_messages(payload, sample_profile, history=history)
 
     user_msg = next(m for m in messages if m["role"] == "user" and "earlier" in m["content"])
     assert "[2026-07-12 06:15]" in user_msg["content"]
@@ -101,11 +101,11 @@ def test_build_context_includes_history(payload: SegmentPayload, sample_profile:
     assert any(m.get("role") == "assistant" and m.get("reasoning_content") == "because" for m in messages)
 
 
-def test_build_context_puts_date_at_top_of_system_prompt(
+def test_build_messages_puts_date_at_top_of_system_prompt(
     payload: SegmentPayload, sample_profile: AgentProfile
 ):
     provider = OpenAIProvider(profile_repo=MagicMock(), tool_service=MagicMock(), base_url="")
-    messages = provider.build_context(
+    messages = provider.build_messages(
         payload, sample_profile, history=[], today="Sunday, 2026-07-12"
     )
 
@@ -116,12 +116,12 @@ def test_build_context_puts_date_at_top_of_system_prompt(
     assert messages[-1]["content"] == "[User]: hello"
 
 
-def test_build_context_no_timestamps_no_brackets(payload: SegmentPayload, sample_profile: AgentProfile):
+def test_build_messages_no_timestamps_no_brackets(payload: SegmentPayload, sample_profile: AgentProfile):
     provider = OpenAIProvider(profile_repo=MagicMock(), tool_service=MagicMock(), base_url="")
     history = [
         {"role": "user", "text": "hi", "speaker": "User"},
     ]
-    messages = provider.build_context(
+    messages = provider.build_messages(
         payload, sample_profile, history=history, today=""
     )
 
@@ -130,9 +130,9 @@ def test_build_context_no_timestamps_no_brackets(payload: SegmentPayload, sample
     assert messages[-1]["content"] == "[User]: hello"
 
 
-def test_build_context_is_always_single_system_message(payload: SegmentPayload, sample_profile: AgentProfile):
+def test_build_messages_is_always_single_system_message(payload: SegmentPayload, sample_profile: AgentProfile):
     provider = OpenAIProvider(profile_repo=MagicMock(), tool_service=MagicMock(), base_url="")
-    messages = provider.build_context(payload, sample_profile, history=[], today="Sunday, 2026-07-12")
+    messages = provider.build_messages(payload, sample_profile, history=[], today="Sunday, 2026-07-12")
 
     # The static prompt is the only system message; nothing (memory, time)
     # is ever appended as a second one.
@@ -144,7 +144,7 @@ def test_build_context_is_always_single_system_message(payload: SegmentPayload, 
 @pytest.mark.asyncio
 async def test_run_llm_returns_fallback_when_no_client(payload: SegmentPayload, sample_profile: AgentProfile):
     provider = OpenAIProvider(profile_repo=MagicMock(), tool_service=MagicMock(), base_url="")
-    messages = provider.build_context(payload, sample_profile, history=[])
+    messages = provider.build_messages(payload, sample_profile, history=[])
     text, thinking, tool_calls = await provider.run_llm(messages)
 
     assert text == "no LLM configured"

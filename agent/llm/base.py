@@ -56,13 +56,20 @@ class LLMService(ABC):
     def is_configured(self) -> bool:
         return self.client is not None
 
-    def build_context(
+    def build_messages(
         self,
         payload: Any,
         profile: AgentProfile,
         history: list[dict],
         today: str = "",
     ) -> list[dict]:
+        """Assemble the message list: system prompt, history, current turn.
+
+        Takes no memory service and injects no stored facts. The model reaches
+        long-term memory only by calling recall_about_speaker. An absence is
+        invisible, so it is stated here: adding a memory parameter to this
+        signature would undo a deliberate design decision, not fill a gap.
+        """
         # Only the date (day granularity) rides the system prompt — it changes
         # once a day so it barely touches the prompt cache. Precise time-of-day
         # is never injected: it's cache-busting, and a timestamped message

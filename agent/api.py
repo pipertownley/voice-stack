@@ -337,7 +337,7 @@ def create_app() -> FastAPI:
             stdlib_logger.warning("LLM client not configured, echoing input")
         else:
             history = session_service.get_history(payload.session_id)
-            messages = llm_service.build_context(
+            messages = llm_service.build_messages(
                 payload=payload,
                 profile=profile,
                 history=history,
