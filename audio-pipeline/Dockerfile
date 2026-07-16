@@ -2,15 +2,11 @@ FROM rust:1.85-bookworm AS builder
 WORKDIR /app
 
 # Cache dependencies first.
-COPY Cargo.toml .
-COPY Cargo.lock .
-COPY ai-memory/Cargo.toml ai-memory/Cargo.toml
+COPY Cargo.toml Cargo.lock ./
 COPY audio-pipeline/Cargo.toml audio-pipeline/Cargo.toml
-RUN for crate in ai-memory audio-pipeline; do \
-      mkdir -p $crate/src && \
-      echo 'fn main() {}' > $crate/src/main.rs && \
-      touch $crate/src/lib.rs; \
-    done
+RUN mkdir -p audio-pipeline/src \
+    && echo 'fn main() {}' > audio-pipeline/src/main.rs \
+    && touch audio-pipeline/src/lib.rs
 RUN cargo build --release -p audio-pipeline
 
 # Build the real application.
