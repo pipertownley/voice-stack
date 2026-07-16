@@ -5,4 +5,5 @@ allowed_tools:
   - set_speaker_name
   - recall_topic
   - recall_about_speaker
+  - remember_about_speaker
   - get_current_time

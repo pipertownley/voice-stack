@@ -95,6 +95,41 @@ class MemoryService:
             logger.warning("recall_topic failed: %s", e)
             return f"failed to recall: {e}"
 
+    async def remember(
+        self,
+        speaker_id: str | None,
+        key: str,
+        content: str,
+        category: str = "fact",
+    ) -> str:
+        """Store one durable fact or preference about a speaker.
+
+        The library extracts entities from saved turns but never facts or
+        preferences, so nothing reaches long-term memory unless it is
+        written explicitly through here.
+        """
+        if not speaker_id:
+            return "no speaker to remember about"
+        if not key or not content:
+            return "need both a key and content to remember"
+        if key == "user_name":
+            # The service special-cases this key, but naming a speaker also
+            # has to label them in voice-identity or the voice is never
+            # recognized again. set_speaker_name does both; this does not.
+            return "use set_speaker_name to record a speaker's name"
+
+        try:
+            response = await self.http_client.post(
+                self._speaker_url(speaker_id, "/memories"),
+                json={"key": key, "content": content, "category": category},
+            )
+            response.raise_for_status()
+            logger.info("remembered %s for speaker %s", key, speaker_id)
+            return f"remembered: {key} = {content}"
+        except Exception as e:
+            logger.warning("remember failed: %s", e)
+            return f"failed to remember: {e}"
+
     async def get_context(self, speaker_id: str, query: str = "") -> str:
         if not speaker_id:
             return ""

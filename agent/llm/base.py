@@ -151,7 +151,7 @@ class LLMService(ABC):
             return ("no LLM configured", None, None)
 
         profile = profile or self.profile_repo.get_profile()
-        tool_map = self.tool_service.make_tool_map(speaker_id, profile)
+        tool_map = self.tool_service.make_tool_map(speaker_id, profile, speaker_label)
         tool_calls_log: list[dict] = []
         tools = self.tool_service.get_profile_tools(profile, speaker_label=speaker_label)
 
@@ -240,7 +240,7 @@ class LLMService(ABC):
             return
 
         profile = profile or self.profile_repo.get_profile()
-        tool_map = self.tool_service.make_tool_map(speaker_id, profile)
+        tool_map = self.tool_service.make_tool_map(speaker_id, profile, speaker_label)
         tool_calls_log: list[dict] = []
         tools = self.tool_service.get_profile_tools(profile, speaker_label=speaker_label)
 

@@ -65,6 +65,48 @@ RECALL_SPEAKER_TOOL = {
     },
 }
 
+REMEMBER_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "remember_about_speaker",
+        "description": (
+            "Store one durable fact or preference about the current speaker so "
+            "you can recall it in future conversations. Call this whenever they "
+            "tell you something lasting about themselves — their job, where they "
+            "live, what they like or dislike, an ongoing project. Nothing you are "
+            "told is saved unless you call this; saying you'll remember something "
+            "without calling it loses it. Store one thing per call. Use "
+            "set_speaker_name, not this tool, for their name."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "key": {
+                    "type": "string",
+                    "description": (
+                        "short snake_case label. For a fact, the predicate "
+                        "(works_as, lives_in). For a preference, the category "
+                        "(hobbies, food)."
+                    ),
+                },
+                "content": {
+                    "type": "string",
+                    "description": "the value to remember, e.g. 'senior site reliability engineer'",
+                },
+                "category": {
+                    "type": "string",
+                    "enum": ["fact", "preference"],
+                    "description": (
+                        "'preference' for likes, dislikes and tastes; 'fact' for "
+                        "everything else."
+                    ),
+                },
+            },
+            "required": ["key", "content", "category"],
+        },
+    },
+}
+
 GET_TIME_TOOL = {
     "type": "function",
     "function": {
@@ -77,7 +119,7 @@ GET_TIME_TOOL = {
     },
 }
 
-TOOLS = [SET_NAME_TOOL, RECALL_TOPIC_TOOL, RECALL_SPEAKER_TOOL, GET_TIME_TOOL]
+TOOLS = [SET_NAME_TOOL, RECALL_TOPIC_TOOL, RECALL_SPEAKER_TOOL, REMEMBER_TOOL, GET_TIME_TOOL]
 
 
 class ToolService:
@@ -108,11 +150,34 @@ class ToolService:
 
         return tools
 
-    def make_tool_map(self, speaker_id: str | None, profile) -> dict[str, Any]:
-        """Return a mapping from tool name to callable bound to the current speaker."""
+    def make_tool_map(
+        self, speaker_id: str | None, profile, speaker_label: str | None = None
+    ) -> dict[str, Any]:
+        """Callables for exactly the tools the model was offered — no more.
+
+        The map must never be a superset of the advertised schemas. A model
+        that names a withdrawn tool anyway would otherwise still execute it,
+        which makes allowed_tools and the set_speaker_name filter advisory
+        rather than enforced. Anything omitted here answers "unknown tool".
+        """
+        bound = self._all_callables(speaker_id)
+        if profile is None:
+            return bound
+        offered = {
+            t["function"]["name"] for t in self.get_profile_tools(profile, speaker_label)
+        }
+        return {name: fn for name, fn in bound.items() if name in offered}
+
+    def _all_callables(self, speaker_id: str | None) -> dict[str, Any]:
         return {
             "recall_topic": lambda args: self.memory.recall_topic(args.get("query", ""), speaker_id),
             "recall_about_speaker": lambda args: self._recall_about_speaker(speaker_id),
+            "remember_about_speaker": lambda args: self.memory.remember(
+                speaker_id,
+                args.get("key", ""),
+                args.get("content", ""),
+                args.get("category", "fact"),
+            ),
             "set_speaker_name": lambda args: self.pipeline.set_speaker_name(args.get("name", ""), speaker_id),
             "get_current_time": self._get_current_time,
         }
