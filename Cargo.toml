@@ -1,5 +1,5 @@
 [workspace]
-members = ["ai-memory", "audio-pipeline"]
+members = ["audio-pipeline"]
 resolver = "3"
 
 [workspace.package]

@@ -1,39 +1,32 @@
 """FastAPI application and HTTP routes for the agent service."""
 
 import asyncio
+import dataclasses
 import json
 import logging
 import time
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import datetime
 
 from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 
-import dataclasses
-
 from clients import HttpClient
 from config import (
+    AGENT_TZ,
     AGENTS_CONFIG_PATH,
     AI_MEMORY_URL,
     DEFAULT_MAX_TOKENS,
     DEFAULT_MODEL,
     DEFAULT_TEMPERATURE,
     DEFAULT_VOICE,
-    DREAM_INTERVAL_SECS,
-    EMBED_CACHE_SIZE,
-    EMBED_MODEL,
     LLM_API_KEY,
     LLM_PROVIDER,
     LLM_URL,
-    OLLAMA_URL,
     PIPELINE_URL,
     SESSION_TIMEOUT,
-    TURNS_RETENTION_DAYS,
 )
-from dreaming import DreamingService
-from embed import EmbedService
 from llm import LLMService, create_provider
 from log_config import get_logger, reset_trace_ids, set_trace_ids
 from memory import MemoryService
@@ -159,15 +152,8 @@ async def lifespan(app: FastAPI):
     http_client = HttpClient(timeout=30.0)
     await http_client.start()
 
-    embed_service = EmbedService(
-        http_client=http_client,
-        ollama_url=OLLAMA_URL,
-        embed_model=EMBED_MODEL,
-        cache_size=EMBED_CACHE_SIZE,
-    )
     memory_service = MemoryService(
         http_client=http_client,
-        embed_service=embed_service,
         ai_memory_url=AI_MEMORY_URL,
     )
     pipeline_service = PipelineService(
@@ -192,28 +178,17 @@ async def lifespan(app: FastAPI):
         profile_repo=profile_repo,
         timeout=SESSION_TIMEOUT,
     )
-    dreaming_service = DreamingService(
-        llm_service=llm_service,
-        memory_service=memory_service,
-        profile_repo=profile_repo,
-        interval_secs=DREAM_INTERVAL_SECS,
-        retention_days=TURNS_RETENTION_DAYS,
-    )
 
     app.state.profile_repo = profile_repo
     app.state.http_client = http_client
-    app.state.embed_service = embed_service
     app.state.memory_service = memory_service
     app.state.pipeline_service = pipeline_service
     app.state.tool_service = tool_service
     app.state.llm_service = llm_service
     app.state.session_service = session_service
-    app.state.dreaming_service = dreaming_service
 
     logger.info("Agent service started with %d profiles", len(profile_repo.profiles))
-    await dreaming_service.start()
     yield
-    await dreaming_service.stop()
     await http_client.close()
 
 
@@ -313,7 +288,7 @@ def create_app() -> FastAPI:
     async def close_session(payload: SegmentPayload, request: Request):
         session_service: SessionService = request.app.state.session_service
         logger.info("closing session %s", payload.session_id)
-        await session_service.summarize_and_close(payload.session_id)
+        await session_service.close_session(payload.session_id)
         session_service.session_timers.pop(payload.session_id, None)
         return {"status": "ok"}
 
@@ -352,23 +327,10 @@ def create_app() -> FastAPI:
 
         speaker_id = payload.speaker_id or None
 
-        now = datetime.now(timezone.utc)
+        now = datetime.now(AGENT_TZ)
         now_display = now.strftime("%Y-%m-%d %H:%M")
         now_iso = now.isoformat()
-
-        summary_text = ""
-        undreamed_turns = ""
-        if session_service.needs_summary(payload.session_id, speaker_id) and speaker_id:
-            summary_data = await memory_service.get_summary(speaker_id)
-            if summary_data:
-                summary_text = summary_data.get("summary", "")
-                dreamed_up_to = summary_data.get("dreamed_up_to")
-                undreamed_turns, _ = await memory_service.get_undreamed_turns(
-                    speaker_id, after=dreamed_up_to, limit=20
-                )
-            else:
-                undreamed_turns, _ = await memory_service.get_undreamed_turns(speaker_id, limit=20)
-            session_service.mark_summary_injected(payload.session_id, speaker_id)
+        today_display = now.strftime("%A, %Y-%m-%d")
 
         messages: list[dict] | None = None
         if llm_service.client is None:
@@ -378,10 +340,8 @@ def create_app() -> FastAPI:
             messages = llm_service.build_context(
                 payload=payload,
                 profile=profile,
-                summary=summary_text,
-                undreamed_turns=undreamed_turns,
                 history=history,
-                now=now_display,
+                today=today_display,
             )
 
         wants_stream = profile.stream and "application/x-ndjson" in request.headers.get("accept", "")

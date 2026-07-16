@@ -6,7 +6,7 @@ Monorepo for the real-time voice pipeline.
 
 | Service | Port | Description |
 |---------|------|-------------|
-| `ai-memory` | 3000 | Persistent memory store (facts, turns, summaries) keyed by speaker UUID. |
+| `ai-memory` | 3000 | Memory service backed by neo4j-agent-memory: conversation turns, facts, and preferences in a Neo4j knowledge graph, keyed by speaker UUID (memory-service/). |
 | `speaker-id` | 3001 | Voice identity: hand it 16 kHz PCM, get back who is speaking. Owns embeddings (TitaNet), matching, enrollment, and merging (speaker-id-py). |
 | `audio-pipeline` | 3002 | WebSocket entry point: VAD, Whisper ASR, session policy (speaker stickiness, echo drop), upstream sender, TTS egress. |
 
@@ -18,7 +18,7 @@ Start the whole stack with Docker Compose:
 docker compose up --build
 ```
 
-This brings up PostgreSQL (pgvector), ai-memory, speaker-id, docker-whisper, and audio-pipeline.
+This brings up Neo4j, ai-memory (memory-service), speaker-id, docker-whisper, and audio-pipeline. The Neo4j browser is available at http://localhost:7474 for inspecting the memory graph.
 
 The external TTS service defaults to `http://host.docker.internal:8000`. Override it in `docker-compose.yml` or via an `.env` file if your TTS is elsewhere:
 
@@ -35,14 +35,11 @@ cargo build --workspace
 cargo test --workspace
 ```
 
-Run individual services locally (requires Postgres for `ai-memory`):
+Run individual services locally (the memory service requires Neo4j):
 
 ```bash
-cd ai-memory
-cargo run
-
-cd ../speaker-id
-cargo run
+cd memory-service
+uvicorn main:app --port 3000
 
 cd ../audio-pipeline
 cargo run
@@ -56,8 +53,11 @@ Copy `.env.example` to `.env` and adjust values for local dev outside Compose.
 voice-stack/
 ├── Cargo.toml                 # Workspace definition
 ├── docker-compose.yml         # Local dev / integration stack
-├── ai-memory/
-│   └── Dockerfile
+├── memory-service/            # Memory service (Python, neo4j-agent-memory)
+│   ├── Dockerfile
+│   ├── api.py                 # FastAPI routes
+│   ├── memory.py              # Per-speaker operations on the memory graph
+│   └── requirements.txt
 ├── speaker-id-py/             # Voice-identity service (Python)
 │   ├── Dockerfile
 │   ├── main.py                # FastAPI routes

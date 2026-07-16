@@ -60,28 +60,19 @@ class LLMService(ABC):
         self,
         payload: Any,
         profile: AgentProfile,
-        summary: str,
-        undreamed_turns: str,
         history: list[dict],
-        now: str = "",
+        today: str = "",
     ) -> list[dict]:
-        # The current time lives in the system prompt, NOT as a prefix on the
-        # user's message — models mirror the format of the message they're
-        # replying to, and a timestamped user message produces timestamped
-        # (spoken!) replies.
+        # Only the date (day granularity) rides the system prompt — it changes
+        # once a day so it barely touches the prompt cache. Precise time-of-day
+        # is never injected: it's cache-busting, and a timestamped message
+        # produces timestamped (spoken!) replies because models mirror the
+        # format of the message they're replying to. The agent gets the exact
+        # time on demand via the get_current_time tool instead.
         system = profile.prompt
-        if now:
-            system = f"{system}\n\nCurrent time: {now}."
+        if today:
+            system = f"Today's date is {today}.\n\n{system}"
         messages: list[dict] = [{"role": "system", "content": system}]
-
-        if summary or undreamed_turns:
-            context_parts = []
-            if summary:
-                speaker_name = payload.speaker_label or "this person"
-                context_parts.append(f"## About {speaker_name}\n{summary}")
-            if undreamed_turns:
-                context_parts.append(f"## Recent conversation\n{undreamed_turns}")
-            messages.append({"role": "system", "content": "\n\n".join(context_parts)})
 
         current_speaker = payload.speaker_label or "Unknown"
         for turn in history:

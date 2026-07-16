@@ -4,3 +4,5 @@ voice: spanish_female_01
 allowed_tools:
   - recall_topic
   - set_speaker_name
+  - recall_about_speaker
+  - get_current_time

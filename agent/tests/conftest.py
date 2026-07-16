@@ -7,7 +7,6 @@ from openai import AsyncOpenAI
 
 from clients import HttpClient
 from config import AgentProfile, ProfileRepository
-from embed import EmbedService
 from llm import LLMService, OpenAIProvider
 from memory import MemoryService
 from pipeline import PipelineService
@@ -61,23 +60,9 @@ def mock_http_client() -> HttpClient:
 
 
 @pytest.fixture
-def mock_embed_service() -> EmbedService:
-    service = EmbedService(
-        http_client=MagicMock(),
-        ollama_url="http://ollama",
-        embed_model="nomic",
-        cache_size=128,
-    )
-    service.embed_text = AsyncMock(return_value=[0.1, 0.2, 0.3])
-    service.embed_conversation_turns = AsyncMock()
-    return service
-
-
-@pytest.fixture
-def memory_service(mock_http_client: HttpClient, mock_embed_service: EmbedService) -> MemoryService:
+def memory_service(mock_http_client: HttpClient) -> MemoryService:
     return MemoryService(
         http_client=mock_http_client,
-        embed_service=mock_embed_service,
         ai_memory_url="http://memory",
     )
 

@@ -60,3 +60,23 @@ async def test_make_tool_map_runs_recall_topic(tool_service, sample_profile, mem
 
     assert result == "results"
     memory_service.recall_topic.assert_awaited_once_with("food", "spk-1")
+
+
+@pytest.mark.asyncio
+async def test_recall_about_speaker_returns_context(tool_service, sample_profile, memory_service) -> None:
+    from unittest.mock import AsyncMock
+
+    memory_service.get_context = AsyncMock(return_value="The speaker's name is Piper.")
+    tool_map = tool_service.make_tool_map("spk-1", sample_profile)
+
+    result = await tool_map["recall_about_speaker"]({})
+
+    assert result == "The speaker's name is Piper."
+    memory_service.get_context.assert_awaited_once_with("spk-1")
+
+
+@pytest.mark.asyncio
+async def test_recall_about_speaker_no_speaker(tool_service, sample_profile) -> None:
+    tool_map = tool_service.make_tool_map(None, sample_profile)
+    result = await tool_map["recall_about_speaker"]({})
+    assert result == "no speaker identified"

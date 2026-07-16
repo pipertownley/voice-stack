@@ -2,6 +2,7 @@ import logging
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import yaml
 
@@ -17,12 +18,13 @@ LLM_PROVIDER = os.environ.get("LLM_PROVIDER", "openai").lower()
 AI_MEMORY_URL = os.environ.get("AI_MEMORY_URL", "http://ai-memory:3000")
 SESSION_TIMEOUT = int(os.environ.get("AGENT_SESSION_TIMEOUT_SECS", "60"))
 PIPELINE_URL = os.environ.get("PIPELINE_URL", "http://audio-pipeline:3002")
-OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://192.168.1.118:11434")
-EMBED_MODEL = os.environ.get("EMBED_MODEL", "nomic-embed-text")
-EMBED_CACHE_SIZE = int(os.environ.get("AGENT_EMBED_CACHE_SIZE", "1000"))
 AGENTS_CONFIG_PATH = os.environ.get("AGENTS_CONFIG_PATH", "agents")
-DREAM_INTERVAL_SECS = int(os.environ.get("DREAM_INTERVAL_SECS", "300"))
-TURNS_RETENTION_DAYS = int(os.environ.get("TURNS_RETENTION_DAYS", "30"))
+
+# The agent's local timezone. Drives the date line at the top of the system
+# prompt and the get_current_time tool. Fort Collins runs on Mountain Time,
+# whose tzdata identifier is America/Denver (all of Colorado shares it).
+AGENT_TIMEZONE = os.environ.get("AGENT_TIMEZONE") or "America/Denver"
+AGENT_TZ = ZoneInfo(AGENT_TIMEZONE)
 
 DEFAULT_VOICE: str | None = os.environ.get("VOICE")
 _default_temperature_raw: str | None = os.environ.get("TEMPERATURE")

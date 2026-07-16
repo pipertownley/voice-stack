@@ -23,7 +23,6 @@ class SessionService:
         self.timeout = timeout
         self.conversations: dict[str, list[dict]] = defaultdict(list)
         self.session_timers: dict[str, asyncio.Task] = {}
-        self.injected_summaries: dict[str, set[str]] = defaultdict(set)
 
     def get_history(self, session_id: str) -> list[dict]:
         return self.conversations.get(session_id, [])
@@ -37,18 +36,8 @@ class SessionService:
             if turn.get("speaker_id") == old_speaker_id:
                 turn["speaker_id"] = new_speaker_id
 
-    def needs_summary(self, session_id: str, speaker_id: str | None) -> bool:
-        """Check if a speaker's summary hasn't been injected in this session."""
-        if not speaker_id:
-            return False
-        return speaker_id not in self.injected_summaries.get(session_id, set())
-
-    def mark_summary_injected(self, session_id: str, speaker_id: str) -> None:
-        self.injected_summaries[session_id].add(speaker_id)
-
-    async def summarize_and_close(self, session_id: str) -> None:
+    async def close_session(self, session_id: str) -> None:
         turns = self.conversations.pop(session_id, [])
-        self.injected_summaries.pop(session_id, None)
         logger.info("session %s closed, %d turns in memory", session_id, len(turns))
 
     def schedule_idle_cleanup(self, session_id: str) -> None:
@@ -58,7 +47,7 @@ class SessionService:
 
         async def delayed() -> None:
             await asyncio.sleep(self.timeout)
-            await self.summarize_and_close(session_id)
+            await self.close_session(session_id)
             self.session_timers.pop(session_id, None)
 
         self.session_timers[session_id] = asyncio.create_task(delayed())

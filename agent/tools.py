@@ -1,8 +1,10 @@
 """Tool schemas and callable mapping."""
 
 import logging
+from datetime import datetime
 from typing import Any
 
+from config import AGENT_TZ
 from memory import MemoryService
 from pipeline import PipelineService
 
@@ -49,7 +51,33 @@ SET_NAME_TOOL = {
     },
 }
 
-TOOLS = [SET_NAME_TOOL, RECALL_TOPIC_TOOL]
+RECALL_SPEAKER_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "recall_about_speaker",
+        "description": (
+            "Recall durable facts and preferences already stored about the current "
+            "speaker (habits, likes/dislikes, ongoing projects). Use when you need "
+            "to know something lasting about who you're talking to. For a specific "
+            "past conversation, use recall_topic instead."
+        ),
+        "parameters": {"type": "object", "properties": {}},
+    },
+}
+
+GET_TIME_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "get_current_time",
+        "description": (
+            "Get the current local date and time. Use when you need the precise "
+            "time of day (the system prompt only carries the date)."
+        ),
+        "parameters": {"type": "object", "properties": {}},
+    },
+}
+
+TOOLS = [SET_NAME_TOOL, RECALL_TOPIC_TOOL, RECALL_SPEAKER_TOOL, GET_TIME_TOOL]
 
 
 class ToolService:
@@ -84,5 +112,18 @@ class ToolService:
         """Return a mapping from tool name to callable bound to the current speaker."""
         return {
             "recall_topic": lambda args: self.memory.recall_topic(args.get("query", ""), speaker_id),
+            "recall_about_speaker": lambda args: self._recall_about_speaker(speaker_id),
             "set_speaker_name": lambda args: self.pipeline.set_speaker_name(args.get("name", ""), speaker_id),
+            "get_current_time": self._get_current_time,
         }
+
+    async def _recall_about_speaker(self, speaker_id: str | None) -> str:
+        """Return stored facts and preferences about the current speaker."""
+        if not speaker_id:
+            return "no speaker identified"
+        context = await self.memory.get_context(speaker_id)
+        return context or "nothing stored about this speaker yet"
+
+    async def _get_current_time(self, args: dict[str, Any]) -> str:
+        """Return the current local date and time, including the zone abbreviation."""
+        return datetime.now(AGENT_TZ).strftime("%A, %Y-%m-%d %H:%M %Z")

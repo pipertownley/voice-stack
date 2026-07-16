@@ -24,7 +24,7 @@ async def test_get_history_unknown_session(session_service: SessionService) -> N
 
 
 @pytest.mark.asyncio
-async def test_summarize_and_close(
+async def test_close_session(
     session_service: SessionService,
     sample_profile,
 ) -> None:
@@ -42,14 +42,14 @@ async def test_summarize_and_close(
         {"role": "agent", "text": "noted", "speaker_id": "__agent__"},
     )
 
-    await session_service.summarize_and_close("s1")
+    await session_service.close_session("s1")
 
     assert session_service.get_history("s1") == []
 
 
 @pytest.mark.asyncio
-async def test_summarize_and_close_empty_session(session_service: SessionService) -> None:
-    await session_service.summarize_and_close("missing")
+async def test_close_session_empty_session(session_service: SessionService) -> None:
+    await session_service.close_session("missing")
     assert session_service.get_history("missing") == []
 
 
@@ -58,7 +58,7 @@ async def test_schedule_idle_cleanup_replaces_timer(session_service: SessionServ
     import asyncio
 
     session_service.timeout = 3600  # long enough that it won't fire
-    session_service.summarize_and_close = AsyncMock()
+    session_service.close_session = AsyncMock()
 
     session_service.schedule_idle_cleanup("s1")
     first_task = session_service.session_timers["s1"]

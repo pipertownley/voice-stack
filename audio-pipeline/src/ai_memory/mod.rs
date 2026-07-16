@@ -22,7 +22,7 @@ impl AiMemoryClient {
         self.config.agent_id.clone()
     }
 
-    /// Reassign all of `source`'s memories, turns, and summaries to `target`.
+    /// Reassign all of `source`'s memories and turns to `target`.
     /// Called after the voice-identity service merges two speakers so the
     /// memory side follows the canonical id.
     ///
