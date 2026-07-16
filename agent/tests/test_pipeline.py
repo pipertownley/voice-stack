@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from pipeline import PipelineService
+from tool_results import is_tool_error
 
 
 @pytest.fixture
@@ -53,4 +54,6 @@ async def test_set_speaker_name_failure(pipeline_service, mock_http_client) -> N
 
     result = await pipeline_service.set_speaker_name("Alice", "spk-1")
 
-    assert result.startswith("failed to set name:")
+    # Marked, not merely worded — see tests/test_tool_errors.py for why.
+    assert is_tool_error(result)
+    assert "down" not in result, "exception detail belongs in the log, not the model's mouth"

@@ -3,6 +3,7 @@
 import logging
 
 from clients import HttpClient
+from tool_results import tool_error
 
 logger = logging.getLogger(__name__)
 
@@ -35,5 +36,6 @@ class PipelineService:
                 return f"speaker named: {name} (merged into {canonical_id})"
             return f"speaker named: {name}"
         except Exception as exc:
+            # The detail belongs in the log, not in the model's mouth.
             logger.warning("set_speaker_name failed: %s", exc)
-            return f"failed to set name: {exc}"
+            return tool_error("saving the speaker's name")

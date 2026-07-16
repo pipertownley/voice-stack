@@ -10,6 +10,7 @@ from typing import Any
 
 from config import AgentProfile, ProfileRepository
 from log_config import get_logger
+from tool_results import is_tool_error
 from tools import ToolService
 
 logger = get_logger(__name__)
@@ -188,7 +189,11 @@ class LLMService(ABC):
                 for tc in result.tool_calls:
                     handler = tool_map.get(tc.name)
                     result_str = await handler(tc.arguments) if handler else "unknown tool"
-                    logger.info("tool call: %s(%s) -> %s", tc.name, tc.arguments, result_str)
+                    # A tool that failed is not routine traffic. The model may
+                    # answer as though it worked, so the log is the only place
+                    # the failure is certain to show up.
+                    log = logger.warning if is_tool_error(result_str) else logger.info
+                    log("tool call: %s(%s) -> %s", tc.name, tc.arguments, result_str)
                     tool_calls_log.append(
                         {"name": tc.name, "arguments": json.dumps(tc.arguments), "result": result_str}
                     )
@@ -293,7 +298,11 @@ class LLMService(ABC):
                 for tc in result.tool_calls:
                     handler = tool_map.get(tc.name)
                     result_str = await handler(tc.arguments) if handler else "unknown tool"
-                    logger.info("tool call: %s(%s) -> %s", tc.name, tc.arguments, result_str)
+                    # A tool that failed is not routine traffic. The model may
+                    # answer as though it worked, so the log is the only place
+                    # the failure is certain to show up.
+                    log = logger.warning if is_tool_error(result_str) else logger.info
+                    log("tool call: %s(%s) -> %s", tc.name, tc.arguments, result_str)
                     entry = {"name": tc.name, "arguments": json.dumps(tc.arguments), "result": result_str}
                     tool_calls_log.append(entry)
                     messages.append(self._make_tool_result_message(tc, result_str))

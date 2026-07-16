@@ -6,6 +6,7 @@ from collections import defaultdict
 from typing import Any
 
 from clients import HttpClient
+from tool_results import tool_error
 
 logger = logging.getLogger(__name__)
 
@@ -93,7 +94,7 @@ class MemoryService:
             return "\n".join(lines)
         except Exception as e:
             logger.warning("recall_topic failed: %s", e)
-            return f"failed to recall: {e}"
+            return tool_error("searching past conversations")
 
     async def remember(
         self,
@@ -128,7 +129,7 @@ class MemoryService:
             return f"remembered: {key} = {content}"
         except Exception as e:
             logger.warning("remember failed: %s", e)
-            return f"failed to remember: {e}"
+            return tool_error("saving what the speaker told you")
 
     async def get_context(self, speaker_id: str, query: str = "") -> str:
         if not speaker_id:
