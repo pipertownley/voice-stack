@@ -49,7 +49,7 @@ services:
       LOG_LEVEL: info
       DB_PATH: /data/voice_identity.db
       MATCH_THRESHOLD: "0.4"
-      MIN_ACCUMULATION_MS: "1000"
+      MIN_ACCUMULATION_MS: "2000"
       POOL_MIN_SIZE: "3"
       POOL_WINDOW_DAYS: "30"
     volumes:

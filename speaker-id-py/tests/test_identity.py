@@ -378,3 +378,92 @@ def test_compare_reports_pool_distances(settings):
     assert 0.0 < stats["min_distance"] <= stats["max_distance"]
     with pytest.raises(UnknownSpeakerError):
         service.compare(a.speaker_id, "nobody")
+
+
+# --- scenario: the utterance is too short to be evidence -------------------
+#
+# Replays a real session. Every utterance >= 2.1s landed 0.10-0.39 from
+# Piper's voiceprint; the two under 1.5s landed 0.52 and 0.77 and were
+# mistaken for strangers, inventing two identities and splitting her
+# memories across three ids. Short audio makes bad voiceprints, and an
+# inflated distance is an artifact, not a second person.
+
+
+def test_short_utterance_never_founds_an_identity(settings):
+    """The 0.77 turn: 'That's perfect.' — 832ms, and suddenly a stranger."""
+    piper = make_vector(1)
+    service = make_service(settings, [piper, at_distance(piper, 0.77, seed=99)])
+    enrolled = run(service.enroll("user", "Piper", pcm_of_ms(3000)))
+    before = len(service.store.load_speaker_meta())
+
+    result = run(
+        service.identify(pcm_of_ms(800), session_id="s1", hint_id=enrolled.speaker_id)
+    )
+
+    assert result.speaker_id == enrolled.speaker_id
+    assert result.label == "Piper"
+    assert result.verdict == "untrusted"
+    assert result.provisional is False
+    assert len(service.store.load_speaker_meta()) == before, "invented a speaker"
+
+
+def test_short_utterance_leaves_no_trace_in_the_pool(settings):
+    """An embedding we won't trust to grow a pool must not silently do so."""
+    piper = make_vector(1)
+    service = make_service(settings, [piper, at_distance(piper, 0.77, seed=99)])
+    enrolled = run(service.enroll("user", "Piper", pcm_of_ms(3000)))
+    pool_before = len(service._pool_vectors(enrolled.speaker_id))
+
+    run(service.identify(pcm_of_ms(800), session_id="s1", hint_id=enrolled.speaker_id))
+
+    assert len(service._pool_vectors(enrolled.speaker_id)) == pool_before
+
+
+@pytest.mark.parametrize("distance", [0.45, 0.52, 0.65, 0.77, 0.95])
+def test_no_short_utterance_founds_an_identity_at_any_distance(settings, distance):
+    """The invariant, stated as a property rather than an example: below the
+    trust floor, the distance is meaningless, so no distance may create a
+    speaker."""
+    piper = make_vector(1)
+    service = make_service(settings, [piper, at_distance(piper, distance, seed=7)])
+    enrolled = run(service.enroll("user", "Piper", pcm_of_ms(3000)))
+    before = len(service.store.load_speaker_meta())
+
+    result = run(
+        service.identify(pcm_of_ms(999), session_id="s1", hint_id=enrolled.speaker_id)
+    )
+
+    assert len(service.store.load_speaker_meta()) == before
+    assert result.accumulated is False
+    assert result.speaker_id == enrolled.speaker_id
+
+
+def test_long_utterance_from_a_stranger_still_splits(settings):
+    """The conservative half must survive: given enough audio to trust, a
+    genuinely different voice still gets its own identity."""
+    piper = make_vector(1)
+    service = make_service(settings, [piper, at_distance(piper, 0.9, seed=5)])
+    enrolled = run(service.enroll("user", "Piper", pcm_of_ms(3000)))
+    before = len(service.store.load_speaker_meta())
+
+    result = run(
+        service.identify(pcm_of_ms(4000), session_id="s1", hint_id=enrolled.speaker_id)
+    )
+
+    assert result.verdict == "new"
+    assert result.provisional is True
+    assert result.speaker_id != enrolled.speaker_id
+    assert len(service.store.load_speaker_meta()) == before + 1
+
+
+def test_short_utterance_with_no_hint_still_creates_a_provisional(settings):
+    """Nobody to attribute it to: the documented carve-out still holds, since
+    an identity with an empty pool could never match anything again."""
+    service = make_service(settings, [make_vector(42)])
+    before = len(service.store.load_speaker_meta())
+
+    result = run(service.identify(pcm_of_ms(800), session_id="s1"))
+
+    assert result.verdict == "new"
+    assert result.provisional is True
+    assert len(service.store.load_speaker_meta()) == before + 1

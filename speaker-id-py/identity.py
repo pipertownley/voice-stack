@@ -52,7 +52,7 @@ class IdentifyResult:
     speaker_id: str
     role: str
     label: str | None
-    verdict: str  # "matched" | "folded" | "ambiguous" | "new"
+    verdict: str  # "matched" | "folded" | "ambiguous" | "new" | "untrusted"
     provisional: bool
     distance: float | None
     accumulated: bool
@@ -229,6 +229,17 @@ class IdentityService:
                             duration_ms=duration_ms,
                         )
 
+            # 3b) Too short to mean anything. `long_enough` already says this
+            # embedding is too weak to grow a pool; founding a whole identity
+            # on it is a larger claim on the same weak evidence. A short
+            # utterance that matches nothing is far more often a bad
+            # voiceprint than a new person walking in mid-conversation, so
+            # stay with whoever was talking and store nothing. A wrong guess
+            # here dies with the turn; a new identity would outlive the
+            # session and split the speaker's memories in two.
+            if not long_enough and hint is not None and hint.role == "user":
+                return self._conclude_untrusted(hint, distances.get(hint.id), duration_ms)
+
             # 4) Nothing explains this voice: a new provisional participant.
             return self._conclude_new(vector, duration_ms, session_id, session_prov, distances)
 
@@ -283,6 +294,26 @@ class IdentityService:
             speaker_id=prov.id, role="user", label=None, verdict=verdict,
             provisional=True, distance=distance, accumulated=long_enough,
             duration_ms=duration_ms,
+        )
+
+    def _conclude_untrusted(
+        self, hint: Speaker, distance: float | None, duration_ms: int
+    ) -> IdentifyResult:
+        """Attribute a too-short utterance to whoever was already talking.
+
+        Nothing is written: no pool grows, no identity is created. The
+        embedding that got us here is not evidence, so it leaves no trace.
+        """
+        d = None if distance is None or not np.isfinite(distance) else float(distance)
+        logger.info(
+            "utterance too short to trust; keeping current speaker",
+            speaker_id=hint.id, label=hint.name, duration_ms=duration_ms,
+            distance=round(d, 4) if d is not None else None,
+        )
+        return IdentifyResult(
+            speaker_id=hint.id, role=hint.role, label=hint.name,
+            verdict="untrusted", provisional=hint.provisional, distance=d,
+            accumulated=False, duration_ms=duration_ms,
         )
 
     def _conclude_ambiguous(

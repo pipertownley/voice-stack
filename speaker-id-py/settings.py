@@ -36,8 +36,12 @@ class Settings:
     )
     # Temporary speakers nobody ever named expire after this many days.
     provisional_ttl_days: int = field(default_factory=lambda: _env_int("PROVISIONAL_TTL_DAYS", 7))
-    # Segments shorter than this are matched but never added to a speaker's pool.
-    min_accumulation_ms: int = field(default_factory=lambda: _env_int("MIN_ACCUMULATION_MS", 1000))
+    # The trust floor. Below this, an embedding is treated as evidence of
+    # nothing: it is never added to a pool and never founds a new identity.
+    # 2000ms is measured, not guessed — in a real session every utterance
+    # >= 2.1s landed 0.10-0.39 from its speaker, while the two that fell
+    # under 1.5s landed 0.52 and 0.77 and got mistaken for strangers.
+    min_accumulation_ms: int = field(default_factory=lambda: _env_int("MIN_ACCUMULATION_MS", 2000))
     # Retention: always keep the newest N embeddings per speaker...
     pool_min_size: int = field(default_factory=lambda: _env_int("POOL_MIN_SIZE", 3))
     # ...and delete anything older than this window.
