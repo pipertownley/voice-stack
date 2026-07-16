@@ -52,7 +52,6 @@ def test_receive_segment_thinking_header_overrides_profile(client: TestClient) -
     llm.client = object()  # truthy sentinel
     llm.build_messages = lambda **kwargs: []  # type: ignore[assignment]
     llm.run_llm = AsyncMock(return_value=("hi there", "thinking", None))
-    client.app.state.memory_service.get_context = AsyncMock(return_value="")
     client.app.state.memory_service.save_conversation_turns = AsyncMock()
 
     # Whatever the deployment config says today, the override must win for
@@ -88,7 +87,6 @@ def test_receive_segment_thinking_header_disable_only(client: TestClient) -> Non
     llm.client = object()
     llm.build_messages = lambda **kwargs: []  # type: ignore[assignment]
     llm.run_llm = AsyncMock(return_value=("hi there", None, None))
-    client.app.state.memory_service.get_context = AsyncMock(return_value="")
     client.app.state.memory_service.save_conversation_turns = AsyncMock()
 
     profile = client.app.state.profile_repo.get_profile("general")
@@ -112,7 +110,6 @@ def test_receive_segment_thinking_header_disable_only(client: TestClient) -> Non
 
 def test_receive_segment_fallback(client: TestClient) -> None:
     client.app.state.llm_service.client = None
-    client.app.state.memory_service.get_context = AsyncMock(return_value="")
     client.app.state.memory_service.save_conversation_turns = AsyncMock()
 
     payload = {
@@ -187,7 +184,6 @@ def test_receive_segment_with_llm(client: TestClient) -> None:
     llm.client = object()  # truthy sentinel
     llm.build_messages = lambda **kwargs: []  # type: ignore[assignment]
     llm.run_llm = AsyncMock(return_value=("hi there", "thinking", None))
-    client.app.state.memory_service.get_context = AsyncMock(return_value="")
     client.app.state.memory_service.save_conversation_turns = AsyncMock()
 
     payload = {
@@ -214,7 +210,6 @@ def test_receive_segment_ndjson_streams_events(client: TestClient) -> None:
         yield {"type": "final", "text": "hi there", "thinking": None, "tool_calls": None}
 
     llm.run_llm_stream = fake_stream  # type: ignore[assignment]
-    client.app.state.memory_service.get_context = AsyncMock(return_value="")
     client.app.state.memory_service.save_conversation_turns = AsyncMock()
 
     payload = {
@@ -246,7 +241,6 @@ def test_receive_segment_ndjson_respects_profile_stream_false(client: TestClient
     llm.client = object()
     llm.build_messages = lambda **kwargs: []  # type: ignore[assignment]
     llm.run_llm = AsyncMock(return_value=("plain answer", None, None))
-    client.app.state.memory_service.get_context = AsyncMock(return_value="")
     client.app.state.memory_service.save_conversation_turns = AsyncMock()
 
     profile = client.app.state.profile_repo.get_profile("general")
@@ -273,7 +267,6 @@ def test_receive_segment_ndjson_respects_profile_stream_false(client: TestClient
 
 def test_receive_segment_ndjson_echo_when_no_llm(client: TestClient) -> None:
     client.app.state.llm_service.client = None
-    client.app.state.memory_service.get_context = AsyncMock(return_value="")
     client.app.state.memory_service.save_conversation_turns = AsyncMock()
 
     response = client.post(
