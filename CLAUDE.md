@@ -91,32 +91,43 @@ own job somewhere else.
 
 Where speaker data lives, and why:
 
-- **`User.attributes`** — the name and every profile fact (`works_as`). Scoped
-  to one speaker, last write wins, so corrections work. `upsert_user` REPLACES
-  this dict rather than merging, so every write must read-modify-write or it
-  erases the name.
-- **preferences** — multi-valued per category. Correct for "fishing does not
-  cancel woodworking".
-- **facts** — NOT USED, deliberately. They are subject-predicate-object triples
-  in a shared world graph, scoped to nobody, where `add_fact` overwrites only
-  when the new confidence beats the old. That is right for knowledge asserted by
-  competing sources and useless for a profile: we always send 1.0, nothing beats
-  1.0, and every correction vanished. Storing profiles there also meant inventing
-  a fake `speaker:<uuid>` subject to fake the scoping. Don't go back.
+Everything about a speaker lives on the speaker, in `User.attributes`:
 
-Two live surprises, both pinned in `tests/test_contract.py`:
+```json
+{"name": "Piper", "works_as": "SRE", "preferences": {"hobbies": ["fishing"]}}
+```
 
-- **Saving turns extracts entities, never facts or preferences.** Entity
-  extraction is the library's product; we don't read the entity graph, so it is
-  invisible to recall. Nothing about a speaker is stored unless the agent calls
-  `remember_about_speaker`.
-- **Preference dedup ignores the user.** It matches on category + similarity
-  across the whole graph, and `multi_tenant=True` does not change this — it only
-  raises when the kwarg is omitted. Two speakers who both like fishing share one
-  node with two owners. Anything deleting it for one deletes it for both. This
-  is not theoretical: a contract test storing `("hobbies", "fishing")` became a
-  co-owner of a real speaker's preference and its purge erased it. **Test data
-  here must be text no human would say.**
+Facts replace (people change jobs); preferences append within a category
+(fishing does not cancel woodworking). `upsert_user` REPLACES this dict rather
+than merging, so every write must read-modify-write or it erases the name.
+
+**The library's `facts` and `preferences` are both unused, deliberately.** Both
+model the *statement* as a shared node, and a statement about a person is not a
+world fact:
+
+- **facts** are subject-predicate-object triples scoped to nobody, where
+  `add_fact` overwrites only when the new confidence beats the old — right for
+  knowledge asserted by competing sources, useless for a profile. We always send
+  1.0, nothing beats 1.0, and every correction vanished. Storing profiles there
+  also meant inventing a fake `speaker:<uuid>` subject to fake the scoping.
+- **preferences** dedup on category + similarity across the whole graph with no
+  user filter (`multi_tenant=True` only raises when the kwarg is omitted). Two
+  housemates who both like fishing get one node with two owners — sharing the
+  `SUPERSEDED_BY` edge, the confidence, the validity window. One of them losing
+  interest would retire fishing for the other. "Fishing" is a thing in the
+  world and can be shared; "likes fishing" is a fact about a person and cannot.
+
+Don't go back to either. Both are pinned in `tests/test_contract.py`.
+
+The surprise worth knowing: **saving turns extracts entities, and nothing else.**
+Entity extraction is the library's product; we never read the entity graph, so it
+is invisible to recall. Nothing about a speaker is stored unless the agent calls
+`remember_about_speaker` — and measured, it often doesn't.
+
+**Test data here must be text no human would say.** While preferences were shared
+nodes, a contract test storing `("hobbies", "fishing")` became a co-owner of a
+real speaker's preference and its purge erased it. The shared-node hazard is gone,
+but plausible test data against a live graph is a bad habit regardless.
 
 Recall is on demand in both directions. Nothing is auto-injected: the agent's
 `build_messages` assembles the system prompt, history, and the current turn, and

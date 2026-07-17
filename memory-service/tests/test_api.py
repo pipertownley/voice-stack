@@ -1,6 +1,6 @@
 from unittest.mock import call
 
-from conftest import make_message, make_preference, make_user
+from conftest import make_message, make_user
 
 SPEAKER = "11111111-1111-1111-1111-111111111111"
 TARGET = "22222222-2222-2222-2222-222222222222"
@@ -63,9 +63,12 @@ async def test_search_turns_filters_by_speaker(api_client, fake_client):
 
 async def test_context_assembles_scoped_sections(api_client, fake_client):
     fake_client.users.get_user.return_value = make_user(
-        {"name": "Piper", "works_on": "voice stack"}
+        {
+            "name": "Piper",
+            "works_on": "voice stack",
+            "preferences": {"food": ["loves Italian"]},
+        }
     )
-    fake_client.long_term.get_preferences_for.return_value = [make_preference()]
     fake_client.short_term.search_messages.return_value = [
         make_message("user", "remember the pizza place", {"speaker_label": "Piper"})
     ]
@@ -78,9 +81,10 @@ async def test_context_assembles_scoped_sections(api_client, fake_client):
     assert "[food] loves Italian" in context
     assert "[Piper]: remember the pizza place" in context
 
-    fake_client.long_term.get_preferences_for.assert_awaited_once_with(SPEAKER)
-    # Profiles are not world knowledge; the shared fact graph is never read.
+    # Everything about a speaker is on the speaker. The shared world graph —
+    # facts and Preference nodes alike — is never read.
     fake_client.long_term.get_facts_about.assert_not_awaited()
+    fake_client.long_term.get_preferences_for.assert_not_awaited()
 
 
 async def test_context_without_query_skips_message_search(api_client, fake_client):
@@ -114,14 +118,29 @@ async def test_upsert_user_name_memory(api_client, fake_client):
 
 
 async def test_upsert_preference_memory(api_client, fake_client):
+    """Preferences are stored on the speaker, not as shared nodes.
+
+    "Likes fishing" is a fact about a person. The library's add_preference
+    makes the statement itself a node and dedups it across the whole graph,
+    so two housemates who both like fishing end up co-owning one node —
+    along with its SUPERSEDED_BY, confidence and validity. One of them
+    losing interest would retire it for the other.
+    """
+    fake_client.users.get_user.return_value = make_user(
+        {"preferences": {"food": ["loves Italian"]}}
+    )
+
     resp = await api_client.post(
         f"/speakers/{SPEAKER}/memories",
-        json={"key": "food", "content": "loves Italian", "category": "preference"},
+        json={"key": "food", "content": "hates olives", "category": "preference"},
     )
     assert resp.status_code == 200
-    fake_client.long_term.add_preference.assert_awaited_once_with(
-        category="food", preference="loves Italian", user_identifier=SPEAKER
+    # Appended within the category, not replacing it.
+    fake_client.users.upsert_user.assert_awaited_once_with(
+        identifier=SPEAKER,
+        attributes={"preferences": {"food": ["loves Italian", "hates olives"]}},
     )
+    fake_client.long_term.add_preference.assert_not_awaited()
 
 
 async def test_upsert_generic_fact_serializes_json_content(api_client, fake_client):
@@ -161,12 +180,13 @@ async def test_merge_speakers_repoints_graph(api_client, fake_client):
     queries = [c.args[0] for c in fake_client._client.execute_write.await_args_list]
     joined = "\n".join(queries)
     assert "HAS_CONVERSATION" in joined
-    assert "HAS_PREFERENCE" in joined
     assert "m.metadata CONTAINS $source" in joined
     assert "DETACH DELETE s" in joined
-    # Attributes are merged in Python rather than Cypher — a coalesce takes
-    # one side whole and drops the other. Covered for real in
+    # No HAS_PREFERENCE repointing: preferences ride the attributes dict now
+    # and move with the User. Merged in Python, since a Cypher coalesce takes
+    # one side whole. Covered for real in
     # test_contract.py::test_merging_speakers_keeps_both_profiles.
+    assert "HAS_PREFERENCE" not in joined
     fake_client.users.upsert_user.assert_awaited_once_with(
         identifier=TARGET, attributes=None
     )

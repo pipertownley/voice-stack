@@ -23,13 +23,6 @@ def make_message(role="user", content="hello", metadata=None):
     return msg
 
 
-def make_preference(category="food", preference="loves Italian"):
-    pref = MagicMock()
-    pref.category = category
-    pref.preference = preference
-    return pref
-
-
 def make_user(attributes=None):
     user = MagicMock()
     user.attributes = attributes or {}

@@ -9,6 +9,7 @@ knowledge across household members, so context is assembled here instead.
 """
 
 import json
+from contextlib import asynccontextmanager
 from typing import Any
 
 from log_config import get_logger
@@ -27,13 +28,48 @@ def _conversation_session(session_id: str, speaker_id: str) -> str:
 # the stored word differ; this is the only place that knows both.
 _ATTRIBUTE_ALIASES = {"user_name": "name"}
 
+# Preferences nest under this key inside the attributes dict, as
+# {category: [value, ...]}. Reserved: a profile fact may not use it.
+_PREFERENCES = "preferences"
+
 
 def _attribute_key(key: str) -> str:
-    return _ATTRIBUTE_ALIASES.get(key, key)
+    key = _ATTRIBUTE_ALIASES.get(key, key)
+    if key == _PREFERENCES:
+        # Would shadow the whole preferences map. No real predicate looks
+        # like this, but silently eating someone's preferences is not a
+        # failure mode worth leaving open.
+        raise ValueError(f"{_PREFERENCES!r} is reserved; use category='preference'")
+    return key
 
 
 def _content_str(content: Any) -> str:
     return content if isinstance(content, str) else json.dumps(content)
+
+
+def _merge_attributes(source: dict, target: dict) -> dict:
+    """Combine two speakers' attributes for a merge.
+
+    Facts: the target wins conflicts. It is the established identity, and the
+    source is usually a provisional one session old.
+
+    Preferences: union, per category. A shallow merge would let one side's
+    whole hobbies list replace the other's — you do not stop liking fishing
+    because the voice you were speaking with got recognized as you.
+    """
+    merged = {**source, **target}
+
+    categories = {**source.get(_PREFERENCES, {}), **target.get(_PREFERENCES, {})}
+    for category in categories:
+        values = list(source.get(_PREFERENCES, {}).get(category, []))
+        for value in target.get(_PREFERENCES, {}).get(category, []):
+            if value not in values:
+                values.append(value)
+        categories[category] = values
+
+    if categories:
+        merged[_PREFERENCES] = categories
+    return merged
 
 
 class MemoryStore:
@@ -87,10 +123,12 @@ class MemoryStore:
         user = await self.client.users.get_user(speaker_id)
         attributes = dict(user.attributes) if user and user.attributes else {}
 
-        # Popped, not read: the name gets its own sentence, and printing it
-        # again under "known facts" is the duplicate the old is_named filter
-        # existed to hide.
+        # Popped, not read: each gets its own section, and anything left in
+        # `attributes` afterwards is a profile fact. The name printing twice
+        # is the duplicate the old is_named filter existed to hide.
         name = attributes.pop("name", None)
+        preferences = attributes.pop(_PREFERENCES, {})
+
         if name:
             parts.append(f"The speaker's name is {name}.")
 
@@ -98,9 +136,12 @@ class MemoryStore:
             lines = [f"- {k}: {v}" for k, v in attributes.items()]
             parts.append("Known facts about the speaker:\n" + "\n".join(lines))
 
-        preferences = await self.client.long_term.get_preferences_for(speaker_id)
         if preferences:
-            lines = [f"- [{p.category}] {p.preference}" for p in preferences]
+            lines = [
+                f"- [{category}] {value}"
+                for category, values in preferences.items()
+                for value in values
+            ]
             parts.append("Speaker preferences:\n" + "\n".join(lines))
 
         if query:
@@ -131,19 +172,17 @@ class MemoryStore:
         """
         text = _content_str(content)
 
-        if category == "preference":
-            await self.client.users.upsert_user(identifier=speaker_id)
-            await self.client.long_term.add_preference(
-                category=key,
-                preference=text,
-                user_identifier=speaker_id,
-            )
-            return
+        async with self._attributes(speaker_id) as attributes:
+            if category == "preference":
+                bucket = attributes.setdefault(_PREFERENCES, {}).setdefault(key, [])
+                if text not in bucket:
+                    bucket.append(text)
+            else:
+                attributes[_attribute_key(key)] = text
 
-        await self._set_attribute(speaker_id, _attribute_key(key), text)
-
-    async def _set_attribute(self, speaker_id: str, key: str, value: str) -> None:
-        """Write one profile attribute, preserving the rest.
+    @asynccontextmanager
+    async def _attributes(self, speaker_id: str):
+        """Read-modify-write the speaker's attributes.
 
         upsert_user REPLACES the attributes dict rather than merging it —
         observed, not assumed: writing {"works_as": "plumber"} onto a user
@@ -153,7 +192,7 @@ class MemoryStore:
         """
         user = await self.client.users.get_user(speaker_id)
         attributes = dict(user.attributes) if user and user.attributes else {}
-        attributes[key] = value
+        yield attributes
         await self.client.users.upsert_user(identifier=speaker_id, attributes=attributes)
 
     async def merge_speakers(self, source: str, target: str) -> None:
@@ -164,19 +203,16 @@ class MemoryStore:
         # cannot collide with other content.
         execute_write = self.client._client.execute_write
 
-        # Attributes merge key-by-key, in Python, because attributes_json is
-        # a serialized dict: a Cypher coalesce takes one side whole and drops
-        # the other. That mattered little when the only attribute was a name;
-        # it now holds the speaker's profile, so a provisional who just said
-        # "I work as a plumber" would lose it on being merged into a known
-        # speaker. The target wins conflicts — it is the established identity
-        # and the source is usually one session old.
+        # Attributes merge in Python, because attributes_json is a serialized
+        # dict and a Cypher coalesce takes one side whole and drops the other.
+        # A provisional who just said "I work as a plumber" would otherwise
+        # lose it the moment they were named.
         src = await self.client.users.get_user(source)
         tgt = await self.client.users.get_user(target)
-        merged = {
-            **(dict(src.attributes) if src and src.attributes else {}),
-            **(dict(tgt.attributes) if tgt and tgt.attributes else {}),
-        }
+        merged = _merge_attributes(
+            dict(src.attributes) if src and src.attributes else {},
+            dict(tgt.attributes) if tgt and tgt.attributes else {},
+        )
         await self.client.users.upsert_user(
             identifier=target, attributes=merged or None
         )
@@ -187,15 +223,6 @@ class MemoryStore:
             MERGE (t)-[:HAS_CONVERSATION]->(c)
             SET c.user_identifier = $target,
                 c.session_id = replace(c.session_id, $source, $target)
-            DELETE r
-            """,
-            {"source": source, "target": target},
-        )
-        await execute_write(
-            """
-            MATCH (s:User {identifier: $source})-[r:HAS_PREFERENCE]->(p:Preference)
-            MATCH (t:User {identifier: $target})
-            MERGE (t)-[:HAS_PREFERENCE]->(p)
             DELETE r
             """,
             {"source": source, "target": target},

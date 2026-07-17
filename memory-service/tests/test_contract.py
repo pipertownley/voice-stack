@@ -47,27 +47,12 @@ def speaker_id():
 async def _purge(store: MemoryStore, speaker_id: str) -> None:
     execute_write = store.client._client.execute_write
 
-    # Preferences FIRST, and by ownership — never by node identity.
+    # Preferences live on the User now, so deleting the User takes them with
+    # it. There is nothing to detach and nothing shared to protect — which is
+    # the point. This purge once deleted Preference nodes outright and erased
+    # a real person's fishing, because a test storing the same words became a
+    # co-owner of their node.
     #
-    # add_preference deduplicates on category + similarity across the WHOLE
-    # graph, with no user filter (multi_tenant=True only enforces that the
-    # kwarg is passed; it scopes nothing). So a test storing a preference a
-    # real speaker already holds does not get its own node — it becomes a
-    # co-owner of theirs. This purge once read "DETACH DELETE p", and it
-    # deleted a real person's preference out from under them.
-    #
-    # Detach this speaker's link, then delete the node only if nobody else
-    # owns it. Run before the User goes, since ownership is how we find them.
-    await execute_write(
-        """
-        MATCH (u:User {identifier: $sid})-[r:HAS_PREFERENCE]->(p:Preference)
-        DELETE r
-        WITH p
-        WHERE NOT (p)<-[:HAS_PREFERENCE]-(:User)
-        DETACH DELETE p
-        """,
-        {"sid": speaker_id},
-    )
     # Bind the User on its own line. Folding it into the HAS_CONVERSATION
     # pattern makes the *whole* pattern optional, so a user with no
     # conversation binds u to NULL and the delete silently does nothing.
@@ -169,23 +154,21 @@ async def test_storing_a_fact_does_not_erase_the_name(store, speaker_id):
         await _purge(store, speaker_id)
 
 
-async def test_two_speakers_sharing_a_preference_share_one_node(store, speaker_id):
-    """Pins a surprise with teeth: preferences are not per-speaker.
+async def test_housemates_keep_independent_preferences(store, speaker_id):
+    """"Likes fishing" is a fact about a person, not about the world.
 
-    add_preference dedups on category + similarity across the entire graph.
-    There is no user filter, and multi_tenant=True does not add one — it only
-    raises when the kwarg is omitted. So when a second speaker states a
-    preference the first already holds, no new node is created: the existing
-    node gains a second owner.
+    Two people liking fishing are two facts that happen to point at the same
+    thing in the world. The library models the statement itself as a node and
+    hangs owners off it, so a second speaker stating a preference the first
+    holds gains co-ownership of their node rather than getting one of their
+    own — and everything on that node is then shared: SUPERSEDED_BY,
+    confidence, validity. One housemate losing interest in fishing would
+    retire it for the other, because get_preferences_for filters on a
+    relationship living on the shared node.
 
-    In a household this is live. If two people both like fishing they share
-    one node, and anything that deletes it for one deletes it for both. This
-    is how a contract test erased a real speaker's preference: the test
-    became a co-owner, then purged.
-
-    If this ever fails, the library started scoping dedup per user. That is
-    good news and means the ownership dance in _purge can go — but check
-    before deleting it.
+    That is why preferences are stored on each speaker instead. This is the
+    test that would have caught a contract test erasing a real person's
+    fishing preference by becoming its co-owner and then deleting it.
     """
     other = f"{speaker_id}-housemate"
     shared = f"contract-test-shared-{uuid.uuid4()}"
@@ -193,21 +176,55 @@ async def test_two_speakers_sharing_a_preference_share_one_node(store, speaker_i
         await store.upsert_memory(speaker_id, "hobbies", shared, "preference")
         await store.upsert_memory(other, "hobbies", shared, "preference")
 
-        rows = await store.client._client.execute_read(
-            "MATCH (p:Preference {preference: $v}) "
-            "OPTIONAL MATCH (u:User)-[:HAS_PREFERENCE]->(p) "
-            "RETURN p.id AS pid, collect(u.identifier) AS owners",
-            {"v": shared},
-        )
-        assert len(rows) == 1, "expected one shared node, not one per speaker"
-        assert set(rows[0]["owners"]) == {speaker_id, other}
+        assert shared in await store.build_context(speaker_id, query="")
+        assert shared in await store.build_context(other, query="")
 
-        # And the purge must survive it: removing one owner leaves the other.
+        # Removing it for one housemate must not touch the other.
         await _purge(store, other)
         assert shared in await store.build_context(speaker_id, query="")
+        assert shared not in await store.build_context(other, query="")
+
+        # And no shared Preference node was created at all.
+        rows = await store.client._client.execute_read(
+            "MATCH (p:Preference {preference: $v}) RETURN count(p) AS n", {"v": shared}
+        )
+        assert rows[0]["n"] == 0, "preferences must not be nodes shared between people"
     finally:
         await _purge(store, speaker_id)
         await _purge(store, other)
+
+
+async def test_preferences_append_within_a_category(store, speaker_id):
+    """A category holds many: fishing does not cancel woodworking.
+
+    This is the whole reason preferences are lists rather than scalars, and
+    the reason they are not treated like profile facts, where the last write
+    replaces the previous one.
+    """
+    a = f"contract-test-a-{uuid.uuid4()}"
+    b = f"contract-test-b-{uuid.uuid4()}"
+    try:
+        await store.upsert_memory(speaker_id, "hobbies", a, "preference")
+        await store.upsert_memory(speaker_id, "hobbies", b, "preference")
+
+        context = await store.build_context(speaker_id, query="")
+        assert a in context
+        assert b in context
+    finally:
+        await _purge(store, speaker_id)
+
+
+async def test_the_same_preference_twice_is_stored_once(store, speaker_id):
+    """Saying it again is not a second liking."""
+    value = f"contract-test-dupe-{uuid.uuid4()}"
+    try:
+        await store.upsert_memory(speaker_id, "hobbies", value, "preference")
+        await store.upsert_memory(speaker_id, "hobbies", value, "preference")
+
+        context = await store.build_context(speaker_id, query="")
+        assert context.count(value) == 1
+    finally:
+        await _purge(store, speaker_id)
 
 
 async def test_merging_speakers_keeps_both_profiles(store, speaker_id):
@@ -223,15 +240,23 @@ async def test_merging_speakers_keeps_both_profiles(store, speaker_id):
     provisional learned.
     """
     other = f"{speaker_id}-provisional"
+    mine = f"contract-test-mine-{uuid.uuid4()}"
+    theirs = f"contract-test-theirs-{uuid.uuid4()}"
     try:
         await store.upsert_memory(speaker_id, "user_name", "Piper", "identity")
+        await store.upsert_memory(speaker_id, "hobbies", mine, "preference")
         await store.upsert_memory(other, "works_as", "plumber", "fact")
+        await store.upsert_memory(other, "hobbies", theirs, "preference")
 
         await store.merge_speakers(other, speaker_id)
 
         context = await store.build_context(speaker_id, query="")
         assert "Piper" in context, "the target's own name was lost in the merge"
         assert "plumber" in context, "the provisional's profile was dropped"
+        # Preference categories must union, not replace. A shallow dict merge
+        # would drop one side's whole hobbies list.
+        assert mine in context, "the target's own preferences were clobbered"
+        assert theirs in context, "the provisional's preferences were dropped"
     finally:
         await _purge(store, speaker_id)
         await _purge(store, other)

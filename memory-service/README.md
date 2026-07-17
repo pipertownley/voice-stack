@@ -21,14 +21,11 @@ What that means in practice:
 
 - Reads are assembled by hand, because `get_context()` would blend household
   members.
-- **Facts are not used.** They are subject-predicate-object triples in a shared
-  world graph, scoped to nobody. `add_fact` overwrites only when the new
-  confidence beats the old — right for knowledge asserted by competing sources,
-  useless for "where does this speaker work". Profiles once lived there, which
-  required inventing a fake `speaker:<uuid>` subject to fake the scoping, and
-  made corrections impossible: we always send confidence 1.0, and nothing beats
-  1.0. Don't go back.
-- Profiles live in `User.attributes`, which is genuinely per-speaker.
+- **The library's facts and preferences are both unused.** Both model the
+  *statement* as a shared node. "Fishing" is a thing in the world and can be
+  shared; "likes fishing" is a fact about a person and cannot.
+- Everything about a speaker lives in `User.attributes`, which is genuinely
+  per-speaker — properties on the person, not nodes floating in a world graph.
 
 ## The thing that surprises everyone
 
@@ -60,21 +57,22 @@ the speaker is ever stored.
 | `POST` | `/speakers/{id}/turns/search` | `{query, limit}` → `[{role, speaker_label, text, created_at}]`. |
 | `GET` | `/speakers/{id}/context?query=` | → `{"context": "<prose block>"}`. |
 | `POST` | `/speakers/{id}/memories` | `{key, content, category}` → `{"status":"ok"}`. |
-| `POST` | `/speakers/{src}/merge-into/{dst}` | Moves attributes, preferences and turns to dst; deletes src. |
+| `POST` | `/speakers/{src}/merge-into/{dst}` | Moves attributes and turns to dst; deletes src. Facts: dst wins conflicts. Preferences: union. |
 
 Unknown speakers are not an error: `/context` returns `{"context":""}` and search
 `[]`, both 200. Search is speaker-scoped and thresholded — one speaker's query
 never returns another's turns, and an unrelated query returns nothing rather than
 a weak top-k. `role: "agent"` is stored as `assistant` and returned as `"agent"`.
 
-**`/memories` routes on `category`:** `preference` appends a `Preference`;
-anything else sets a profile attribute named by `key`. The one alias is
-`user_name`, which is stored as `name` — audio-pipeline posts `user_name` after
-a set-label (`router.rs`), and `/context` reads it back as `name`.
+**`/memories` routes on `category`:** `preference` appends to that category's
+list; anything else sets a profile fact named by `key`. Both live in the
+speaker's attributes. The one alias is `user_name`, stored as `name` —
+audio-pipeline posts `user_name` after a set-label (`router.rs`), and `/context`
+reads it back as `name`.
 
-**`/context` reads exactly three things**: the User's attributes, that User's
-preferences, and — only with `?query=` — semantically matched past turns. The
-name gets its own sentence and the rest are listed:
+**`/context` reads two things**: the User's attributes (name, facts, and
+preferences alike) and — only with `?query=` — semantically matched past turns.
+The name gets its own sentence and the rest are listed:
 
 ```
 The speaker's name is Rosa.
@@ -95,25 +93,26 @@ This is why `merge_speakers` merges attributes in Python: a Cypher `coalesce`
 takes one side whole and would drop a provisional speaker's profile the moment
 they were named.
 
-**Preference dedup ignores the user — preferences are shared nodes.**
-`add_preference` matches on category + similarity across the *whole graph*, with
-no user filter. `multi_tenant=True` does not change this; it only raises when the
-`user_identifier` kwarg is omitted. Two speakers who both like fishing get **one
-node with two owners**, and anything that deletes it for one deletes it for both.
+**Don't reach for `add_preference`.** It matches on category + similarity across
+the *whole graph* with no user filter (`multi_tenant=True` only raises when the
+`user_identifier` kwarg is omitted), so two speakers who both like fishing get
+**one node with two owners** — sharing its `SUPERSEDED_BY` edge, confidence and
+validity window. One housemate losing interest would retire fishing for the
+other. It is the same category error as facts: the statement is the node, and a
+statement about a person isn't shareable.
 
-This is not theoretical. A contract test storing `("hobbies", "fishing")` — text
-a real speaker also held — never created its own node. It became a co-owner of
-theirs, and its purge erased a real person's preference. **Test data here must be
-text no human would ever say.** Delete preferences by detaching ownership and
-removing only unowned nodes; never by node identity.
+This bit for real. A contract test storing `("hobbies", "fishing")` — text a real
+speaker also held — never created its own node. It became a co-owner of theirs,
+and its purge erased a real person's preference. **Test data here must be text no
+human would ever say**, even now that the hazard is gone.
 
 **Preferences append; nothing corrects them.** `drink: tea` then `drink: coffee`
 gives both, contradiction included. That is right for `[hobbies] fishing` and
 `[hobbies] woodworking` and wrong for a correction, and the model can't reliably
-tell those apart. `supersede_preference` exists in the library and is not used.
+tell those apart. Storing the same value twice is a no-op.
 
-**Profile attributes, by contrast, correct cleanly** — last write wins, no
-embedding involved, so it works even when the embedder is down.
+**Profile facts, by contrast, replace** — last write wins, no embedding involved,
+so corrections work even when the embedder is down.
 
 **Extraction is asynchronous and lands after the response.** The `Message` node
 is queryable within a second, but `POST /turns` took ~11–16s in every observed
@@ -124,11 +123,6 @@ call available to the contract tests, not to callers. It is also an LLM, and not
 repeatable: "I moved to Portland last spring" extracted only `last spring` and
 skipped Portland entirely, minutes after the same stack extracted Portland from
 another turn.
-
-**`Preference.user_identifier` is NULL.** Preferences are found only by
-traversing `(:User)-[:HAS_PREFERENCE]->(:Preference)`. Cypher filtering on
-`p.user_identifier` returns nothing and reads like "no preferences stored" — it
-isn't.
 
 **`Entity` nodes are global**, deduped by name, shared across speakers, and
 reachable only from `Message` via `MENTIONS`. Nothing reads them.
@@ -142,13 +136,18 @@ From real data, not from source:
    -[:HAS_CONVERSATION]-> (:Conversation {session_id: "<session>::<speaker_id>"})
         -[:HAS_MESSAGE]->   (:Message {role, content, embedding, metadata, timestamp})
         -[:FIRST_MESSAGE]-> (:Message)      (:Message) -[:NEXT_MESSAGE]-> (:Message)
-   -[:HAS_PREFERENCE]->  (:Preference {category, preference, confidence, embedding})
-        ^ may have MORE THAN ONE owner — see above
 
 (:Message) -[:MENTIONS]-> (:Entity:Person:Individual | :Entity:Location:City | ...)
 ```
 
-Profiles are properties on `User`, not nodes. No `Fact` nodes are written.
+Everything about a speaker is a property on `User`, not a node:
+
+```json
+{"name": "Rosa", "works_as": "marine biologist",
+ "preferences": {"music": ["loves vintage synthesizers"]}}
+```
+
+No `Fact` and no `Preference` nodes are written.
 
 A voice-stack session can hold several speakers, but a library `Conversation`
 carries exactly one user — so each speaker gets its own conversation per
@@ -186,7 +185,6 @@ curl -s localhost:3000/speakers/probe/context
 # => {"context":"Known facts about the speaker:\n- works_as: sommelier"}
 ```
 
-When probing a real graph, namespace the speaker id, use values no human would
-say, and clean up afterwards — preferences by detaching ownership first, since
-they do not go away with a `DETACH DELETE` of the speaker and may belong to
-someone else.
+When probing a real graph, namespace the speaker id and use values no human would
+say. Cleanup is now just `DETACH DELETE` of the speaker — everything about them
+goes with them, which is the point.
