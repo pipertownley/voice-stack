@@ -1,6 +1,6 @@
 from unittest.mock import call
 
-from conftest import make_fact, make_message, make_preference, make_user
+from conftest import make_message, make_preference, make_user
 
 SPEAKER = "11111111-1111-1111-1111-111111111111"
 TARGET = "22222222-2222-2222-2222-222222222222"
@@ -62,8 +62,9 @@ async def test_search_turns_filters_by_speaker(api_client, fake_client):
 
 
 async def test_context_assembles_scoped_sections(api_client, fake_client):
-    fake_client.users.get_user.return_value = make_user({"name": "Piper"})
-    fake_client.long_term.get_facts_about.return_value = [make_fact("works_on", "voice stack")]
+    fake_client.users.get_user.return_value = make_user(
+        {"name": "Piper", "works_on": "voice stack"}
+    )
     fake_client.long_term.get_preferences_for.return_value = [make_preference()]
     fake_client.short_term.search_messages.return_value = [
         make_message("user", "remember the pizza place", {"speaker_label": "Piper"})
@@ -77,8 +78,9 @@ async def test_context_assembles_scoped_sections(api_client, fake_client):
     assert "[food] loves Italian" in context
     assert "[Piper]: remember the pizza place" in context
 
-    fake_client.long_term.get_facts_about.assert_awaited_once_with(f"speaker:{SPEAKER}")
     fake_client.long_term.get_preferences_for.assert_awaited_once_with(SPEAKER)
+    # Profiles are not world knowledge; the shared fact graph is never read.
+    fake_client.long_term.get_facts_about.assert_not_awaited()
 
 
 async def test_context_without_query_skips_message_search(api_client, fake_client):
@@ -88,6 +90,13 @@ async def test_context_without_query_skips_message_search(api_client, fake_clien
 
 
 async def test_upsert_user_name_memory(api_client, fake_client):
+    """audio-pipeline posts `user_name`; it is stored as `name`.
+
+    The wire word and the stored word differ (router.rs writes user_name,
+    build_context reads name), so the alias is load-bearing dispatch.
+    """
+    fake_client.users.get_user.return_value = make_user({"works_on": "voice stack"})
+
     resp = await api_client.post(
         f"/speakers/{SPEAKER}/memories",
         json={"key": "user_name", "content": "Piper", "category": "identity",
@@ -95,12 +104,13 @@ async def test_upsert_user_name_memory(api_client, fake_client):
         headers={"X-Agent-Id": "audio-pipeline"},
     )
     assert resp.status_code == 200
+    # Read-modify-write: upsert_user replaces the dict, so the existing
+    # attribute has to be carried through or it is erased.
     fake_client.users.upsert_user.assert_awaited_once_with(
-        identifier=SPEAKER, attributes={"name": "Piper"}
+        identifier=SPEAKER, attributes={"works_on": "voice stack", "name": "Piper"}
     )
-    fake_client.long_term.add_entity.assert_awaited_once_with("Piper", "PERSON")
-    fact_call = fake_client.long_term.add_fact.await_args
-    assert fact_call.args == (f"speaker:{SPEAKER}", "is_named", "Piper")
+    fake_client.long_term.add_fact.assert_not_awaited()
+    fake_client.long_term.add_entity.assert_not_awaited()
 
 
 async def test_upsert_preference_memory(api_client, fake_client):
@@ -120,23 +130,26 @@ async def test_upsert_generic_fact_serializes_json_content(api_client, fake_clie
         json={"key": "address", "content": {"city": "Portland"}},
     )
     assert resp.status_code == 200
-    fact_call = fake_client.long_term.add_fact.await_args
-    assert fact_call.args == (f"speaker:{SPEAKER}", "address", '{"city": "Portland"}')
+    fake_client.users.upsert_user.assert_awaited_once_with(
+        identifier=SPEAKER, attributes={"address": '{"city": "Portland"}'}
+    )
 
 
-async def test_context_omits_is_named_fact(api_client, fake_client):
-    fake_client.users.get_user.return_value = make_user({"name": "Piper"})
-    fake_client.long_term.get_facts_about.return_value = [
-        make_fact("is_named", "Piper"),
-        make_fact("works_on", "voice stack"),
-    ]
+async def test_context_prints_the_name_once(api_client, fake_client):
+    """The name is an attribute like any other, and must not print twice.
+
+    It gets its own sentence, so build_context pops it before listing the
+    rest. Read the dict without popping and the speaker is introduced and
+    then re-announced as a fact about themselves.
+    """
+    fake_client.users.get_user.return_value = make_user(
+        {"name": "Piper", "works_on": "voice stack"}
+    )
     fake_client.long_term.get_preferences_for.return_value = []
 
     resp = await api_client.get(f"/speakers/{SPEAKER}/context")
     assert resp.status_code == 200
     context = resp.json()["context"]
-    # Name comes from the User node; the parallel is_named fact must not
-    # print it a second time.
     assert context.count("Piper") == 1
     assert "works_on: voice stack" in context
 
@@ -149,9 +162,11 @@ async def test_merge_speakers_repoints_graph(api_client, fake_client):
     joined = "\n".join(queries)
     assert "HAS_CONVERSATION" in joined
     assert "HAS_PREFERENCE" in joined
-    assert "f.subject = $source_subject" in joined
     assert "m.metadata CONTAINS $source" in joined
     assert "DETACH DELETE s" in joined
-    params = fake_client._client.execute_write.await_args_list[3].args[1]
-    assert params["source_subject"] == f"speaker:{SPEAKER}"
-    assert params["target_subject"] == f"speaker:{TARGET}"
+    # Attributes are merged in Python rather than Cypher — a coalesce takes
+    # one side whole and drops the other. Covered for real in
+    # test_contract.py::test_merging_speakers_keeps_both_profiles.
+    fake_client.users.upsert_user.assert_awaited_once_with(
+        identifier=TARGET, attributes=None
+    )

@@ -80,15 +80,43 @@ dependency and no ambiguity. Normal test-first is right there.
 Don't describe behavior you haven't watched happen. Green suites generate
 fluent, confident prose about capabilities that don't exist.
 
-## Memory model (the part that surprises people)
+## Memory model, and what belongs to whom
 
-`neo4j-agent-memory` extracts **entities** from saved turns. It does not extract
-facts or preferences — those are explicit-write only, via `add_fact` /
-`add_preference`, surfaced through the memory-service `/memories` endpoint and
-the agent's `remember_about_speaker` tool. If the agent doesn't call that tool,
-nothing about the speaker is ever stored. `MemoryStore.build_context` reads only
-the User's name, facts, and preferences — never entities — so extracted entities
-are invisible to recall by design.
+`neo4j-agent-memory` is built for one agent remembering one user. Its own
+example is `add_preference(category="food", preference="I love Italian")` with
+no user at all, and its `get_context(query)` is graph-wide. We have a household
+of speakers. Every scar in this service lives on that seam, and the mistake to
+avoid is reading its limitations as our bugs — they are a dependency doing its
+own job somewhere else.
+
+Where speaker data lives, and why:
+
+- **`User.attributes`** — the name and every profile fact (`works_as`). Scoped
+  to one speaker, last write wins, so corrections work. `upsert_user` REPLACES
+  this dict rather than merging, so every write must read-modify-write or it
+  erases the name.
+- **preferences** — multi-valued per category. Correct for "fishing does not
+  cancel woodworking".
+- **facts** — NOT USED, deliberately. They are subject-predicate-object triples
+  in a shared world graph, scoped to nobody, where `add_fact` overwrites only
+  when the new confidence beats the old. That is right for knowledge asserted by
+  competing sources and useless for a profile: we always send 1.0, nothing beats
+  1.0, and every correction vanished. Storing profiles there also meant inventing
+  a fake `speaker:<uuid>` subject to fake the scoping. Don't go back.
+
+Two live surprises, both pinned in `tests/test_contract.py`:
+
+- **Saving turns extracts entities, never facts or preferences.** Entity
+  extraction is the library's product; we don't read the entity graph, so it is
+  invisible to recall. Nothing about a speaker is stored unless the agent calls
+  `remember_about_speaker`.
+- **Preference dedup ignores the user.** It matches on category + similarity
+  across the whole graph, and `multi_tenant=True` does not change this — it only
+  raises when the kwarg is omitted. Two speakers who both like fishing share one
+  node with two owners. Anything deleting it for one deletes it for both. This
+  is not theoretical: a contract test storing `("hobbies", "fishing")` became a
+  co-owner of a real speaker's preference and its purge erased it. **Test data
+  here must be text no human would say.**
 
 Recall is on demand in both directions. Nothing is auto-injected: the agent's
 `build_messages` assembles the system prompt, history, and the current turn, and

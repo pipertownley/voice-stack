@@ -23,14 +23,6 @@ def make_message(role="user", content="hello", metadata=None):
     return msg
 
 
-def make_fact(predicate="likes", obj="pizza", metadata=None):
-    fact = MagicMock()
-    fact.predicate = predicate
-    fact.object = obj
-    fact.metadata = metadata or {}
-    return fact
-
-
 def make_preference(category="food", preference="loves Italian"):
     pref = MagicMock()
     pref.category = category

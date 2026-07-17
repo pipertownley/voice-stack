@@ -22,8 +22,14 @@ def _conversation_session(session_id: str, speaker_id: str) -> str:
     return f"{session_id}::{speaker_id}"
 
 
-def _fact_subject(speaker_id: str) -> str:
-    return f"speaker:{speaker_id}"
+# audio-pipeline posts the name as `user_name` after a set-label
+# (router.rs), and build_context reads it back as `name`. The wire word and
+# the stored word differ; this is the only place that knows both.
+_ATTRIBUTE_ALIASES = {"user_name": "name"}
+
+
+def _attribute_key(key: str) -> str:
+    return _ATTRIBUTE_ALIASES.get(key, key)
 
 
 def _content_str(content: Any) -> str:
@@ -79,16 +85,17 @@ class MemoryStore:
         parts: list[str] = []
 
         user = await self.client.users.get_user(speaker_id)
-        name = (user.attributes or {}).get("name") if user else None
+        attributes = dict(user.attributes) if user and user.attributes else {}
+
+        # Popped, not read: the name gets its own sentence, and printing it
+        # again under "known facts" is the duplicate the old is_named filter
+        # existed to hide.
+        name = attributes.pop("name", None)
         if name:
             parts.append(f"The speaker's name is {name}.")
 
-        facts = await self.client.long_term.get_facts_about(_fact_subject(speaker_id))
-        # The speaker's name is surfaced from the User node above; the parallel
-        # is_named fact would print it a second time.
-        facts = [f for f in facts if f.predicate != "is_named"]
-        if facts:
-            lines = [f"- {f.predicate}: {f.object}" for f in facts]
+        if attributes:
+            lines = [f"- {k}: {v}" for k, v in attributes.items()]
             parts.append("Known facts about the speaker:\n" + "\n".join(lines))
 
         preferences = await self.client.long_term.get_preferences_for(speaker_id)
@@ -108,36 +115,46 @@ class MemoryStore:
         return "\n\n".join(parts)
 
     async def upsert_memory(self, speaker_id: str, key: str, content: Any, category: str) -> None:
+        """Store one thing about a speaker.
+
+        Preferences append: a category holds many, and "fishing" does not
+        cancel "woodworking". Everything else is a profile attribute and
+        replaces the previous value, because people change jobs.
+
+        Profile attributes deliberately do not use the library's facts. Those
+        are subject-predicate-object triples in a shared world graph, scoped
+        to nobody, where add_fact overwrites only when the new confidence
+        beats the old — correct for knowledge asserted by competing sources,
+        useless for "where does this speaker work". Storing profiles there
+        meant inventing a fake `speaker:<uuid>` subject to fake the scoping,
+        and it made corrections impossible.
+        """
         text = _content_str(content)
 
-        if key == "user_name":
-            user = await self.client.users.get_user(speaker_id)
-            attributes = dict(user.attributes) if user and user.attributes else {}
-            attributes["name"] = text
-            await self.client.users.upsert_user(identifier=speaker_id, attributes=attributes)
-            await self.client.long_term.add_entity(text, "PERSON")
-            await self.client.long_term.add_fact(
-                _fact_subject(speaker_id),
-                "is_named",
-                text,
-                metadata={"speaker_id": speaker_id, "category": category},
-            )
-            return
-
-        await self.client.users.upsert_user(identifier=speaker_id)
         if category == "preference":
+            await self.client.users.upsert_user(identifier=speaker_id)
             await self.client.long_term.add_preference(
                 category=key,
                 preference=text,
                 user_identifier=speaker_id,
             )
-        else:
-            await self.client.long_term.add_fact(
-                _fact_subject(speaker_id),
-                key,
-                text,
-                metadata={"speaker_id": speaker_id, "category": category},
-            )
+            return
+
+        await self._set_attribute(speaker_id, _attribute_key(key), text)
+
+    async def _set_attribute(self, speaker_id: str, key: str, value: str) -> None:
+        """Write one profile attribute, preserving the rest.
+
+        upsert_user REPLACES the attributes dict rather than merging it —
+        observed, not assumed: writing {"works_as": "plumber"} onto a user
+        holding {"name": "Piper"} leaves exactly {"works_as": "plumber"}.
+        So every write reads first. Never call upsert_user with a partial
+        dict; it erases the speaker's name.
+        """
+        user = await self.client.users.get_user(speaker_id)
+        attributes = dict(user.attributes) if user and user.attributes else {}
+        attributes[key] = value
+        await self.client.users.upsert_user(identifier=speaker_id, attributes=attributes)
 
     async def merge_speakers(self, source: str, target: str) -> None:
         # The library has no user-merge operation and its public cypher()
@@ -147,16 +164,21 @@ class MemoryStore:
         # cannot collide with other content.
         execute_write = self.client._client.execute_write
 
-        await execute_write(
-            """
-            MERGE (t:User {identifier: $target})
-            ON CREATE SET t.id = randomUUID(), t.created_at = datetime()
-            WITH t
-            OPTIONAL MATCH (s:User {identifier: $source})
-            WITH s, t
-            SET t.attributes_json = coalesce(t.attributes_json, s.attributes_json)
-            """,
-            {"source": source, "target": target},
+        # Attributes merge key-by-key, in Python, because attributes_json is
+        # a serialized dict: a Cypher coalesce takes one side whole and drops
+        # the other. That mattered little when the only attribute was a name;
+        # it now holds the speaker's profile, so a provisional who just said
+        # "I work as a plumber" would lose it on being merged into a known
+        # speaker. The target wins conflicts — it is the established identity
+        # and the source is usually one session old.
+        src = await self.client.users.get_user(source)
+        tgt = await self.client.users.get_user(target)
+        merged = {
+            **(dict(src.attributes) if src and src.attributes else {}),
+            **(dict(tgt.attributes) if tgt and tgt.attributes else {}),
+        }
+        await self.client.users.upsert_user(
+            identifier=target, attributes=merged or None
         )
         await execute_write(
             """
@@ -177,23 +199,6 @@ class MemoryStore:
             DELETE r
             """,
             {"source": source, "target": target},
-        )
-        await execute_write(
-            """
-            MATCH (f:Fact)
-            WHERE f.subject = $source_subject
-            SET f.subject = $target_subject,
-                f.metadata = CASE
-                    WHEN f.metadata IS NULL THEN f.metadata
-                    ELSE replace(f.metadata, $source, $target)
-                END
-            """,
-            {
-                "source": source,
-                "target": target,
-                "source_subject": _fact_subject(source),
-                "target_subject": _fact_subject(target),
-            },
         )
         await execute_write(
             """
