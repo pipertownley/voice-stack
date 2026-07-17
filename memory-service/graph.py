@@ -238,6 +238,27 @@ class Graph:
         edges = [e for e in row["edges"] if e["relation"] is not None]
         return {"name": row["name"], "edges": edges}
 
+    async def connections(self, speaker_id: str) -> list[dict]:
+        """Other named speakers who share one of this speaker's traits.
+
+        The one-hop walk that makes recall graph-aware: from the speaker, out to
+        each thing they relate to, back to any other *named* speaker holding the
+        same relation to it. "Also enjoys fishing, like Alex." Free once
+        activities are shared nodes; impossible when a profile was a JSON blob.
+        """
+        records = await self._run(
+            """
+            MATCH (s:Speaker {id: $sid})-[r1]->(e:Entity)<-[r2]-(other:Speaker)
+            WHERE other.id <> $sid
+              AND other.name IS NOT NULL
+              AND type(r1) = type(r2)
+            RETURN type(r1) AS relation, e.name AS entity,
+                   collect(DISTINCT other.name) AS others
+            """,
+            sid=speaker_id,
+        )
+        return [dict(r) for r in records]
+
     # --- merge ------------------------------------------------------------
 
     async def merge(self, source: str, target: str) -> None:

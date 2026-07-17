@@ -85,6 +85,18 @@ async def test_context_assembles_profile_and_conversation(api_client, graph):
     assert "[Piper]: the pizza place" in context
 
 
+async def test_context_annotates_shared_entities(api_client, graph):
+    graph.profile = {
+        "name": "Piper",
+        "edges": [{"relation": "ENJOYS", "name": "fishing", "kind": "activity"}],
+    }
+    graph.connections_data = [
+        {"relation": "ENJOYS", "entity": "fishing", "others": ["Alex"]}
+    ]
+    resp = await api_client.get(f"/speakers/{SPEAKER}/context")
+    assert "enjoys fishing (also Alex)" in resp.json()["context"]
+
+
 async def test_context_without_query_skips_search(api_client, graph, embedder):
     graph.profile = {"name": "Piper", "edges": []}
     resp = await api_client.get(f"/speakers/{SPEAKER}/context")

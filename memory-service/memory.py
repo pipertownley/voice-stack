@@ -59,15 +59,22 @@ class MemoryStore:
     async def build_context(self, speaker_id: str, query: str) -> str:
         """Assemble what the agent should know about this speaker.
 
-        Phase one: the speaker's own profile plus, if a query is given, the
-        turns most relevant to it. Cross-speaker connections come later — the
-        graph is already shaped to walk for them.
+        The speaker's own profile, each shared trait annotated with the
+        housemate who shares it (the graph-aware one-hop walk), plus — if a
+        query is given — the turns most relevant to it.
         """
         parts: list[str] = []
         profile = await self.graph.get_profile(speaker_id)
 
         if profile["name"]:
             parts.append(f"The speaker's name is {profile['name']}.")
+
+        # Graph-aware recall: annotate each thing the speaker relates to with
+        # any other named housemate who shares it — "enjoys fishing (also Alex)".
+        connections = await self.graph.connections(speaker_id)
+        shared: dict[tuple[str, str], list[str]] = {
+            (c["relation"], c["entity"]): c["others"] for c in connections
+        }
 
         grouped: dict[str, list[str]] = {}
         for edge in profile["edges"]:
@@ -76,7 +83,14 @@ class MemoryStore:
             lines = []
             for relation, names in grouped.items():
                 phrase = RELATIONS[relation].phrase if relation in RELATIONS else relation.lower()
-                lines.append(f"- {phrase} {', '.join(sorted(set(names)))}")
+                rendered = []
+                for name in sorted(set(names)):
+                    others = shared.get((relation, name))
+                    if others:
+                        rendered.append(f"{name} (also {', '.join(sorted(others))})")
+                    else:
+                        rendered.append(name)
+                lines.append(f"- {phrase} {', '.join(rendered)}")
             parts.append("Known about the speaker:\n" + "\n".join(lines))
 
         if query:

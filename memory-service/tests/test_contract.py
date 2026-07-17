@@ -215,6 +215,32 @@ async def test_merging_folds_provisional_into_canonical(store, speaker_id):
         await _purge(store, prov)
 
 
+async def test_recall_surfaces_household_connections(store, speaker_id):
+    """Graph-aware recall: a shared trait names the housemate who shares it.
+
+    The one-hop walk that a JSON-blob profile could never do. Two named speakers
+    who both enjoy the same thing each see the other named in recall, and it is
+    symmetric.
+    """
+    other = f"{speaker_id}-housemate"
+    shared = f"contract shared activity {uuid.uuid4()}"
+    try:
+        await store.set_name(speaker_id, "Zzyzx")
+        await store.set_name(other, "Qwentyn")
+        await store.assert_fact(speaker_id, "ENJOYS", shared, "activity")
+        await store.assert_fact(other, "ENJOYS", shared, "activity")
+
+        mine = await store.build_context(speaker_id, query="")
+        assert shared in mine
+        assert "Qwentyn" in mine, "recall did not name the housemate who shares it"
+
+        # Symmetric: the other speaker's recall names this one.
+        assert "Zzyzx" in await store.build_context(other, query="")
+    finally:
+        await _purge(store, speaker_id)
+        await _purge(store, other)
+
+
 async def test_saving_turns_then_extracting_forms_typed_facts(store, speaker_id):
     """Pins the belief this whole rebuild inverts.
 

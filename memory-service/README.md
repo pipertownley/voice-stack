@@ -71,14 +71,16 @@ Unknown speakers are not an error: `/context` returns `{"context":""}` and searc
 `[]`, both 200. `role: "agent"` is stored and returned as `"agent"`.
 
 `/context` reads the speaker's profile (name as its own sentence, then relations
-grouped by phrase) and, only with `?query=`, semantically matched past turns:
+grouped by phrase), each shared trait annotated with the housemate who shares it
+— a one-hop walk out to any other named speaker holding the same relation to the
+same entity — and, only with `?query=`, semantically matched past turns:
 
 ```
 The speaker's name is Rosa.
 
 Known about the speaker:
 - works as marine biologist
-- enjoys vintage synthesizers, tide pooling
+- enjoys vintage synthesizers, tide pooling (also Bram)
 ```
 
 ## Configuration
