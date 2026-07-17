@@ -33,10 +33,11 @@ Then read the graph back with `cypher-shell` and confirm the node exists.
 **A fake may only encode behavior you have personally observed.** If you have
 not watched the real dependency do the thing, you do not know what to fake, and
 the fake will encode your guess. That is not a hypothetical failure mode; it is
-the one that produced the bug above. The fixture said `add_message = AsyncMock()`
-and the tests asserted we called it correctly. We did. It just doesn't do what
-we thought — it extracts entities and never facts — and no mock-based test can
-ever discover that, because the bug isn't in our code.
+the one that produced the bug above. Back when this service wrapped a library,
+the fixture said `add_message = AsyncMock()` and the tests asserted we called it
+correctly. We did. It just didn't do what we thought — it extracted entities and
+never facts — and no mock-based test could ever discover that, because the bug
+wasn't in our code.
 
 So:
 
@@ -45,12 +46,13 @@ So:
   Keep them. They're fast.
 - Mocks are never evidence about a dependency. Every belief about what a
   library or service *does* needs one un-faked test. See
-  `memory-service/tests/test_contract.py`, which runs against real Neo4j and
-  pins the beliefs — including the surprising one, that saving turns extracts
-  no facts.
+  `memory-service/tests/test_contract.py`, which runs against real Neo4j, ollama,
+  and DeepSeek and pins the beliefs — including that saving turns and running the
+  extraction sweep *forms* typed facts (the version that wrapped a library pinned
+  the opposite, that saving turns extracted nothing recallable).
 - When a test pins a surprise, say so in the docstring and say what a future
-  failure means. A later library upgrade that starts extracting facts should
-  make someone think, not delete the assertion.
+  failure means. A model or prompt change that stops extraction forming facts
+  should make someone think, not delete the assertion.
 
 ## Writing tests
 
@@ -82,57 +84,51 @@ fluent, confident prose about capabilities that don't exist.
 
 ## Memory model, and what belongs to whom
 
-`neo4j-agent-memory` is built for one agent remembering one user. Its own
-example is `add_preference(category="food", preference="I love Italian")` with
-no user at all, and its `get_context(query)` is graph-wide. We have a household
-of speakers. Every scar in this service lives on that seam, and the mistake to
-avoid is reading its limitations as our bugs — they are a dependency doing its
-own job somewhere else.
+`memory-service` talks to Neo4j directly — no object-graph library between us and
+the database. An earlier version wrapped `neo4j-agent-memory`, which modelled
+facts and preferences as shared world nodes scoped to nobody; a household of
+speakers lives on exactly that seam, and reading the library's limitations as our
+bugs cost real time. It is gone. The scars it left are why the model looks the way
+it does — don't reintroduce a wrapper to "simplify."
 
-Where speaker data lives, and why:
+The shape: speakers are nodes, the things they relate to are nodes shared across
+the household, and the relationship carries the meaning.
 
-Everything about a speaker lives on the speaker, in `User.attributes`:
+    (:Speaker {id, name})-[:ENJOYS|WORKS_AS|LIVES_IN|...]->(:Entity {key, name, kind})
+    (:Speaker)-[:HAS_TURN]->(:Turn {text, embedding, extracted})
 
-```json
-{"name": "Piper", "works_as": "SRE", "preferences": {"hobbies": ["fishing"]}}
-```
+- One `Entity {name:"fishing", kind:"activity"}` node, and each speaker with their
+  own `ENJOYS` edge to it. Two housemates who both fish are two edges into one
+  node, so one losing interest drops only their edge. "Fishing" is a thing in the
+  world and is shared; "likes fishing" is a fact about a person and is not — that
+  distinction is the whole reason for the shape, and why a single JSON blob on the
+  speaker (the interim design between the library and this) could not express it
+  either.
+- Relations are a closed set (`schema.py`), interpolated into Cypher by name, so
+  nothing outside that set may reach the query — the extractor's output is
+  validated first. Single-valued relations (`WORKS_AS`, `LIVES_IN`) replace, so
+  corrections take; the rest accumulate. A name is the one singular,
+  non-relational thing — a property on the speaker, set via `PUT /name`.
+- Turns carry embeddings and are searched through a native Neo4j vector index.
+  That is episodic recall, kept from the old design; the typed graph is new.
 
-Facts replace (people change jobs); preferences append within a category
-(fishing does not cancel woodworking). `upsert_user` REPLACES this dict rather
-than merging, so every write must read-modify-write or it erases the name.
+How memory forms — and the surprise, now inverted. The old service ran LLM
+extraction into a shape recall never read, so **saving a fact-dense turn stored
+nothing recallable** unless the agent explicitly called `remember_about_speaker`,
+which measured, it often didn't. Now a **background sweep** (`sweep.py`) extracts
+typed edges from each speaker's un-extracted turns once they go quiet or the
+backlog grows — one DeepSeek call per burst, off the request path. Memory forms
+from the conversation on its own; the explicit `remember` tool / `POST /assert`
+path is a fast-track, not the only way in. `tests/test_contract.py` pins that
+saving turns and sweeping *forms* typed facts — the exact inverse of the belief
+the old contract test pinned, and if a model change breaks it, memory silently
+stops forming.
 
-**The library's `facts` and `preferences` are both unused, deliberately.** Both
-model the *statement* as a shared node, and a statement about a person is not a
-world fact:
+Recall is on demand, never auto-injected: the agent's `build_messages` assembles
+the system prompt, history, and the current turn, and never touches memory. Facts
+reach the model only when it calls `recall_about_speaker`, the single production
+caller of the `/context` endpoint.
 
-- **facts** are subject-predicate-object triples scoped to nobody, where
-  `add_fact` overwrites only when the new confidence beats the old — right for
-  knowledge asserted by competing sources, useless for a profile. We always send
-  1.0, nothing beats 1.0, and every correction vanished. Storing profiles there
-  also meant inventing a fake `speaker:<uuid>` subject to fake the scoping.
-- **preferences** dedup on category + similarity across the whole graph with no
-  user filter (`multi_tenant=True` only raises when the kwarg is omitted). Two
-  housemates who both like fishing get one node with two owners — sharing the
-  `SUPERSEDED_BY` edge, the confidence, the validity window. One of them losing
-  interest would retire fishing for the other. "Fishing" is a thing in the
-  world and can be shared; "likes fishing" is a fact about a person and cannot.
-
-Don't go back to either. Both are pinned in `tests/test_contract.py`.
-
-The surprise worth knowing: **saving turns extracts entities, and nothing else.**
-Entity extraction is the library's product; we never read the entity graph, so it
-is invisible to recall. Nothing about a speaker is stored unless the agent calls
-`remember_about_speaker` — and measured, it often doesn't.
-
-**Test data here must be text no human would say.** While preferences were shared
-nodes, a contract test storing `("hobbies", "fishing")` became a co-owner of a
-real speaker's preference and its purge erased it. The shared-node hazard is gone,
-but plausible test data against a live graph is a bad habit regardless.
-
-Recall is on demand in both directions. Nothing is auto-injected: the agent's
-`build_messages` assembles the system prompt, history, and the current turn, and
-never touches memory. Facts reach the model only when it calls
-`recall_about_speaker`, which is the single production caller of the `/context`
-endpoint. Read that path before describing it — the two halves used to share the
-name `build_context` across two services, which is exactly how this gets
-explained wrong.
+**Test data here must be text no human would say.** These tests share the real
+graph, and plausible values against a live database is a bad habit — cleanup is a
+`DETACH DELETE` of the speaker, so nothing shared is at risk now, but keep it up.

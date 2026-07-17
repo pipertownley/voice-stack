@@ -1,60 +1,116 @@
-from datetime import datetime, timezone
-from enum import Enum
-from unittest.mock import AsyncMock, MagicMock
+"""Fakes for the dispatch-layer tests.
+
+These fake our *own* three dependencies — graph, embedder, extractor — so
+test_api.py can check routing, role mapping, and argument shaping fast. They
+are never evidence about what Neo4j, ollama, or DeepSeek actually do; that is
+what test_contract.py pins against the real thing.
+"""
 
 import pytest
 from httpx import ASGITransport, AsyncClient
 
 from api import create_app
+from extraction import Statement
 from memory import MemoryStore
 
 
-class FakeRole(Enum):
-    USER = "user"
-    ASSISTANT = "assistant"
+class FakeGraph:
+    def __init__(self):
+        self.saved_turns = []
+        self.searched = []
+        self.upserts = []
+        self.names = {}
+        self.merged = []
+        self.marked = []
+        # Configurable returns:
+        self.search_result = []
+        self.profile = {"name": None, "edges": []}
+        self.backlog_data = []
+        self.unextracted = []
+
+    async def health_check(self):
+        return True
+
+    async def save_turn(self, **kwargs):
+        self.saved_turns.append(kwargs)
+
+    async def search_turns(self, speaker_id, query_vec, limit):
+        self.searched.append({"speaker_id": speaker_id, "vec": query_vec, "limit": limit})
+        return self.search_result
+
+    async def set_name(self, speaker_id, name):
+        self.names[speaker_id] = name
+
+    async def get_name(self, speaker_id):
+        return self.names.get(speaker_id)
+
+    async def upsert_relation(self, speaker_id, relation, kind, obj, source_turn=None):
+        self.upserts.append(
+            {"speaker_id": speaker_id, "relation": relation, "kind": kind, "obj": obj}
+        )
+
+    async def get_profile(self, speaker_id):
+        return self.profile
+
+    async def merge(self, source, target):
+        self.merged.append((source, target))
+
+    async def backlog(self):
+        return self.backlog_data
+
+    async def unextracted_turns(self, speaker_id):
+        return self.unextracted
+
+    async def mark_extracted(self, turn_ids):
+        self.marked.extend(turn_ids)
+
+    async def close(self):
+        pass
 
 
-def make_message(role="user", content="hello", metadata=None):
-    msg = MagicMock()
-    msg.role = FakeRole(role)
-    msg.content = content
-    msg.metadata = metadata or {}
-    msg.created_at = datetime(2026, 7, 15, 12, 0, tzinfo=timezone.utc)
-    return msg
+class FakeEmbedder:
+    def __init__(self):
+        self.embedded = []
+
+    async def embed(self, text):
+        self.embedded.append(text)
+        return [0.1, 0.2, 0.3]
+
+    async def close(self):
+        pass
 
 
-def make_user(attributes=None):
-    user = MagicMock()
-    user.attributes = attributes or {}
-    return user
+class FakeExtractor:
+    def __init__(self):
+        self.result: list[Statement] = []
+        self.seen = None
+
+    async def extract(self, turns, speaker_name):
+        self.seen = {"turns": turns, "name": speaker_name}
+        return self.result
+
+    async def close(self):
+        pass
 
 
 @pytest.fixture
-def fake_client():
-    client = MagicMock()
-    client.short_term = MagicMock()
-    client.short_term.add_message = AsyncMock()
-    client.short_term.search_messages = AsyncMock(return_value=[])
-    client.long_term = MagicMock()
-    client.long_term.add_entity = AsyncMock()
-    client.long_term.add_fact = AsyncMock()
-    client.long_term.add_preference = AsyncMock()
-    client.long_term.get_facts_about = AsyncMock(return_value=[])
-    client.long_term.get_preferences_for = AsyncMock(return_value=[])
-    client.long_term.search_facts = AsyncMock(return_value=[])
-    client.users = MagicMock()
-    client.users.get_user = AsyncMock(return_value=None)
-    client.users.upsert_user = AsyncMock()
-    client.query = MagicMock()
-    client.query.cypher = AsyncMock(return_value=[{"ok": 1}])
-    client._client = MagicMock()
-    client._client.execute_write = AsyncMock(return_value=[])
-    return client
+def graph():
+    return FakeGraph()
 
 
 @pytest.fixture
-def store(fake_client):
-    return MemoryStore(fake_client)
+def embedder():
+    return FakeEmbedder()
+
+
+@pytest.fixture
+def extractor():
+    return FakeExtractor()
+
+
+@pytest.fixture
+def store(graph, embedder, extractor):
+    return MemoryStore(graph, embedder, extractor)
 
 
 @pytest.fixture

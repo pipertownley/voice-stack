@@ -7,7 +7,7 @@ use audio_pipeline::actors::asr::AsrActor;
 use audio_pipeline::actors::speaker_id::SpeakerIdActor;
 use audio_pipeline::actors::tts::TtsActor;
 use audio_pipeline::actors::vad::VadActor;
-use audio_pipeline::ai_memory::AiMemoryClient;
+use audio_pipeline::memory::MemoryClient;
 use audio_pipeline::config::Settings;
 use audio_pipeline::router;
 use audio_pipeline::speaker_id::mock::MockVoiceIdentityClient;
@@ -58,7 +58,7 @@ async fn spawn_test_server(upstream_tx: mpsc::UnboundedSender<SegmentResult>) ->
     let upstream = Arc::new(MockUpstreamSender::with_sender(upstream_tx));
 
     let http = reqwest::Client::new();
-    let ai_memory = Arc::new(AiMemoryClient::new(http.clone(), settings.ai_memory.clone()));
+    let memory = Arc::new(MemoryClient::new(http.clone(), settings.memory.clone()));
     let vad = VadActor::start(settings.vad.clone(), settings.dev.clone()).unwrap();
     let asr = AsrActor::start(whisper.clone());
     let speaker_id_actor = SpeakerIdActor::start(voice_identity.clone());
@@ -70,7 +70,7 @@ async fn spawn_test_server(upstream_tx: mpsc::UnboundedSender<SegmentResult>) ->
         http_client: http,
         whisper,
         voice_identity,
-        ai_memory,
+        memory,
         upstream,
         vad,
         asr,

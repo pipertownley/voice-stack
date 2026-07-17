@@ -1,14 +1,13 @@
 use std::env;
 use std::time::Duration;
 
-use audio_pipeline::ai_memory::AiMemoryClient;
-use audio_pipeline::config::AiMemoryConfig;
+use audio_pipeline::memory::MemoryClient;
+use audio_pipeline::config::MemoryConfig;
 use reqwest::Client;
-use serde_json::json;
 use uuid::Uuid;
 
-/// Exercises the ai-memory surface the pipeline uses: storing the speaker's
-/// name and following a merge. Un-faked on purpose — `ai_memory_client_test`
+/// Exercises the memory surface the pipeline uses: storing the speaker's
+/// name and following a merge. Un-faked on purpose — `memory_client_test`
 /// proves we call the endpoints correctly against a mock, which can never
 /// prove the endpoints exist or accept our payloads. This is that proof.
 ///
@@ -30,11 +29,11 @@ use uuid::Uuid;
 ///     MATCH (u:User) WHERE u.attributes_json CONTAINS 'integration-test'
 ///     DETACH DELETE u
 #[tokio::test]
-#[ignore = "writes to a live ai-memory graph; run with --ignored"]
-async fn test_ai_memory_memory_and_merge() {
-    let url = env::var("AI_MEMORY_TEST_URL").unwrap_or_else(|_| "http://127.0.0.1:3000".into());
+#[ignore = "writes to a live memory graph; run with --ignored"]
+async fn test_set_name_and_merge() {
+    let url = env::var("MEMORY_TEST_URL").unwrap_or_else(|_| "http://127.0.0.1:3000".into());
     let agent_id =
-        env::var("AI_MEMORY_TEST_AGENT_ID").unwrap_or_else(|_| "audio-pipeline-test".into());
+        env::var("MEMORY_TEST_AGENT_ID").unwrap_or_else(|_| "audio-pipeline-test".into());
 
     let probe = Client::new()
         .get(format!("{url}/health"))
@@ -46,31 +45,24 @@ async fn test_ai_memory_memory_and_merge() {
     // missing service means it could not run, and "could not run" reported as
     // green is the lie this file used to tell.
     if probe.is_err() || !probe.expect("probe request should complete").status().is_success() {
-        panic!("ai-memory unreachable at {url} — start the stack (docker compose up -d) or set AI_MEMORY_TEST_URL");
+        panic!("memory unreachable at {url} — start the stack (docker compose up -d) or set MEMORY_TEST_URL");
     }
 
-    let config = AiMemoryConfig {
+    let config = MemoryConfig {
         url,
         agent_id,
         timeout_ms: 10000,
     };
-    let client = AiMemoryClient::new(Client::new(), config);
+    let client = MemoryClient::new(Client::new(), config);
 
-    // Speaker ids are opaque to ai-memory now — no speakers table, no FK.
+    // Speaker ids are opaque to memory now — no speakers table, no FK.
     let source = Uuid::new_v4();
     let target = Uuid::new_v4();
 
     client
-        .upsert_memory(
-            source,
-            "user_name",
-            json!("integration-test"),
-            "identity",
-            Uuid::nil(),
-            Uuid::nil(),
-        )
+        .set_name(source, "integration-test", Uuid::nil(), Uuid::nil())
         .await
-        .expect("upsert_memory for an unseen speaker id should succeed");
+        .expect("set_name for an unseen speaker id should succeed");
 
     client
         .merge_speakers(source, target, Uuid::nil(), Uuid::nil())

@@ -1,33 +1,33 @@
 use std::sync::Arc;
 
-use audio_pipeline::ai_memory::AiMemoryClient;
-use audio_pipeline::config::AiMemoryConfig;
+use audio_pipeline::memory::MemoryClient;
+use audio_pipeline::config::MemoryConfig;
 use axum::extract::Path;
-use axum::routing::post;
+use axum::routing::{post, put};
 use axum::{Json, Router};
 use serde_json::json;
 use tokio::net::TcpListener;
 
-type MemoryRecord = (uuid::Uuid, String, serde_json::Value, String);
+// (speaker_id, name) — a name is a property on the speaker now, not a
+// key/content/category "memory".
+type NameRecord = (uuid::Uuid, String);
 type MergeRecord = (uuid::Uuid, uuid::Uuid);
 
 async fn spawn_mock_server(
-    memories: Arc<tokio::sync::Mutex<Vec<MemoryRecord>>>,
+    names: Arc<tokio::sync::Mutex<Vec<NameRecord>>>,
     merges: Arc<tokio::sync::Mutex<Vec<MergeRecord>>>,
 ) -> u16 {
     let app = Router::new()
         .route(
-            "/speakers/{speaker_id}/memories",
-            post({
-                let memories = memories.clone();
+            "/speakers/{speaker_id}/name",
+            put({
+                let names = names.clone();
                 move |Path(speaker_id): Path<uuid::Uuid>, Json(body): Json<serde_json::Value>| {
-                    let memories = memories.clone();
+                    let names = names.clone();
                     async move {
-                        let key = body["key"].as_str().expect("key field present").to_string();
-                        let content = body["content"].clone();
-                        let category = body["category"].as_str().unwrap_or("general").to_string();
-                        memories.lock().await.push((speaker_id, key, content, category));
-                        Json(json!({"ok": true}))
+                        let name = body["name"].as_str().expect("name field present").to_string();
+                        names.lock().await.push((speaker_id, name));
+                        Json(json!({"status": "ok"}))
                     }
                 }
             }),
@@ -54,10 +54,10 @@ async fn spawn_mock_server(
     port
 }
 
-fn client(port: u16) -> AiMemoryClient {
-    AiMemoryClient::new(
+fn client(port: u16) -> MemoryClient {
+    MemoryClient::new(
         reqwest::Client::new(),
-        AiMemoryConfig {
+        MemoryConfig {
             url: format!("http://127.0.0.1:{port}"),
             agent_id: "test-agent".into(),
             timeout_ms: 5000,
@@ -66,37 +66,28 @@ fn client(port: u16) -> AiMemoryClient {
 }
 
 #[tokio::test]
-async fn test_upsert_memory() {
-    let memories = Arc::new(tokio::sync::Mutex::new(Vec::new()));
+async fn test_set_name() {
+    let names = Arc::new(tokio::sync::Mutex::new(Vec::new()));
     let merges = Arc::new(tokio::sync::Mutex::new(Vec::new()));
-    let port = spawn_mock_server(memories.clone(), merges).await;
+    let port = spawn_mock_server(names.clone(), merges).await;
 
     let speaker_id = uuid::Uuid::new_v4();
     client(port)
-        .upsert_memory(
-            speaker_id,
-            "user_name",
-            json!("Alice"),
-            "identity",
-            uuid::Uuid::nil(),
-            uuid::Uuid::nil(),
-        )
+        .set_name(speaker_id, "Alice", uuid::Uuid::nil(), uuid::Uuid::nil())
         .await
-        .expect("upsert_memory should succeed");
+        .expect("set_name should succeed");
 
-    let recorded = memories.lock().await;
+    let recorded = names.lock().await;
     assert_eq!(recorded.len(), 1);
     assert_eq!(recorded[0].0, speaker_id);
-    assert_eq!(recorded[0].1, "user_name");
-    assert_eq!(recorded[0].2, json!("Alice"));
-    assert_eq!(recorded[0].3, "identity");
+    assert_eq!(recorded[0].1, "Alice");
 }
 
 #[tokio::test]
 async fn test_merge_speakers() {
-    let memories = Arc::new(tokio::sync::Mutex::new(Vec::new()));
+    let names = Arc::new(tokio::sync::Mutex::new(Vec::new()));
     let merges = Arc::new(tokio::sync::Mutex::new(Vec::new()));
-    let port = spawn_mock_server(memories, merges.clone()).await;
+    let port = spawn_mock_server(names, merges.clone()).await;
 
     let source = uuid::Uuid::new_v4();
     let target = uuid::Uuid::new_v4();

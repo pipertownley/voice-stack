@@ -16,7 +16,6 @@ from clients import HttpClient
 from config import (
     AGENT_TZ,
     AGENTS_CONFIG_PATH,
-    AI_MEMORY_URL,
     DEFAULT_MAX_TOKENS,
     DEFAULT_MODEL,
     DEFAULT_TEMPERATURE,
@@ -24,6 +23,7 @@ from config import (
     LLM_API_KEY,
     LLM_PROVIDER,
     LLM_URL,
+    MEMORY_URL,
     PIPELINE_URL,
     SESSION_TIMEOUT,
 )
@@ -154,7 +154,7 @@ async def lifespan(app: FastAPI):
 
     memory_service = MemoryService(
         http_client=http_client,
-        ai_memory_url=AI_MEMORY_URL,
+        memory_url=MEMORY_URL,
     )
     pipeline_service = PipelineService(
         http_client=http_client,

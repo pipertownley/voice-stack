@@ -11,7 +11,7 @@ from memory import MemoryService
 def memory_service(mock_http_client) -> MemoryService:
     return MemoryService(
         http_client=mock_http_client,
-        ai_memory_url="http://memory",
+        memory_url="http://memory",
     )
 
 

@@ -5,7 +5,7 @@ use crate::actors::asr::AsrActorHandle;
 use crate::actors::speaker_id::SpeakerIdActorHandle;
 use crate::actors::tts::TtsActorHandle;
 use crate::actors::vad::VadActorHandle;
-use crate::ai_memory::AiMemoryClient;
+use crate::memory::MemoryClient;
 use crate::config::Settings;
 use crate::speaker_id::VoiceIdentityClient;
 use crate::upstream::UpstreamSender;
@@ -17,7 +17,7 @@ pub struct AppState {
     pub http_client: reqwest::Client,
     pub whisper: Arc<dyn WhisperClient>,
     pub voice_identity: Arc<dyn VoiceIdentityClient>,
-    pub ai_memory: Arc<AiMemoryClient>,
+    pub memory: Arc<MemoryClient>,
     pub upstream: Arc<dyn UpstreamSender>,
     pub vad: VadActorHandle,
     pub asr: AsrActorHandle,

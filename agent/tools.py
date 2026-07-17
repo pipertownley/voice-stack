@@ -70,39 +70,38 @@ REMEMBER_TOOL = {
     "function": {
         "name": "remember_about_speaker",
         "description": (
-            "Store one durable fact or preference about the current speaker so "
-            "you can recall it in future conversations. Call this whenever they "
-            "tell you something lasting about themselves — their job, where they "
-            "live, what they like or dislike, an ongoing project. Nothing you are "
-            "told is saved unless you call this; saying you'll remember something "
-            "without calling it loses it. Store one thing per call. Use "
-            "set_speaker_name, not this tool, for their name."
+            "Immediately record one durable fact about the current speaker. "
+            "Most facts are captured automatically from the conversation, so "
+            "reach for this only when you want to be certain something lasting "
+            "is saved right away — their job, where they live, what they like "
+            "or dislike. One fact per call. Use set_speaker_name, not this "
+            "tool, for their name."
         ),
         "parameters": {
             "type": "object",
             "properties": {
-                "key": {
+                "relation": {
+                    "type": "string",
+                    "enum": [
+                        "enjoys",
+                        "dislikes",
+                        "interested_in",
+                        "knows",
+                        "has",
+                        "works_as",
+                        "lives_in",
+                    ],
+                    "description": "how the speaker relates to the object",
+                },
+                "object": {
                     "type": "string",
                     "description": (
-                        "short snake_case label. For a fact, the predicate "
-                        "(works_as, lives_in). For a preference, the category "
-                        "(hobbies, food)."
-                    ),
-                },
-                "content": {
-                    "type": "string",
-                    "description": "the value to remember, e.g. 'senior site reliability engineer'",
-                },
-                "category": {
-                    "type": "string",
-                    "enum": ["fact", "preference"],
-                    "description": (
-                        "'preference' for likes, dislikes and tastes; 'fact' for "
-                        "everything else."
+                        "short noun phrase for the thing, e.g. 'fishing', "
+                        "'plumber', 'fort collins'"
                     ),
                 },
             },
-            "required": ["key", "content", "category"],
+            "required": ["relation", "object"],
         },
     },
 }
@@ -174,9 +173,8 @@ class ToolService:
             "recall_about_speaker": lambda args: self._recall_about_speaker(speaker_id),
             "remember_about_speaker": lambda args: self.memory.remember(
                 speaker_id,
-                args.get("key", ""),
-                args.get("content", ""),
-                args.get("category", "fact"),
+                args.get("relation", ""),
+                args.get("object", ""),
             ),
             "set_speaker_name": lambda args: self.pipeline.set_speaker_name(args.get("name", ""), speaker_id),
             "get_current_time": self._get_current_time,

@@ -5,7 +5,7 @@ use audio_pipeline::actors::asr::AsrActor;
 use audio_pipeline::actors::speaker_id::SpeakerIdActor;
 use audio_pipeline::actors::tts::TtsActor;
 use audio_pipeline::actors::vad::VadActor;
-use audio_pipeline::ai_memory::AiMemoryClient;
+use audio_pipeline::memory::MemoryClient;
 use audio_pipeline::config::Settings;
 use audio_pipeline::router;
 use audio_pipeline::server;
@@ -55,7 +55,7 @@ async fn main() -> anyhow::Result<()> {
         ))
     };
 
-    let ai_memory = Arc::new(AiMemoryClient::new(http.clone(), settings.ai_memory.clone()));
+    let memory = Arc::new(MemoryClient::new(http.clone(), settings.memory.clone()));
 
     let vad = VadActor::start(settings.vad.clone(), settings.dev.clone())?;
     let asr = AsrActor::start(whisper.clone());
@@ -68,7 +68,7 @@ async fn main() -> anyhow::Result<()> {
         http_client: http,
         whisper,
         voice_identity,
-        ai_memory,
+        memory,
         upstream,
         vad,
         asr,

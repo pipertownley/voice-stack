@@ -1,24 +1,25 @@
-"""Contract tests: MemoryStore against a real neo4j-agent-memory + Neo4j.
+"""Contract tests: MemoryStore against real Neo4j + ollama + DeepSeek.
 
-Everything in test_api.py runs against a MagicMock, which can only ever
-confirm that we call the library the way we meant to. It cannot tell us
-whether the library does what we believe. That gap shipped a memory system
-that silently stored nothing for a whole conversation, so these tests hold
-the beliefs themselves — against the real library, no fakes.
+test_api.py runs against fakes and can only confirm we call our own pieces the
+way we meant to. It cannot tell us whether Neo4j stores what we think, whether
+ollama returns the dimension the vector index expects, or whether the
+extraction model actually produces typed facts. Those beliefs live here, no
+fakes — the same discipline that once caught a memory system that stored
+nothing for a whole conversation.
 
-Run inside the ai-memory container, where Neo4j and the embedding/LLM
-config exist:
+Run inside the memory-service container, where Neo4j and the embedding/LLM
+endpoints are reachable:
 
-    docker compose exec -T ai-memory python -m pytest tests/test_contract.py -v
+    docker compose exec -T memory python -m pytest tests/test_contract.py -v
 
-Skipped automatically when there is no Neo4j to talk to.
+Skipped automatically when there is no backend to talk to. Uses absurd values
+no real housemate would say — test writes share the live graph.
 """
 
 import uuid
 
 import pytest
 
-from memory import MemoryStore
 from models import TurnIn
 
 pytestmark = pytest.mark.asyncio
@@ -27,252 +28,206 @@ pytestmark = pytest.mark.asyncio
 @pytest.fixture
 async def store():
     try:
-        from api import _build_memory_client
+        from memory import build_store
 
-        client = _build_memory_client()
-        await client.connect()
+        store = await build_store()
     except Exception as e:  # no Neo4j / no driver / no config
         pytest.skip(f"real memory backend unavailable: {e}")
 
-    yield MemoryStore(client)
+    yield store
 
-    await client.close()
+    await store.close()
 
 
 @pytest.fixture
 def speaker_id():
-    return f"contract-test-{uuid.uuid4()}"
+    return f"contract-{uuid.uuid4()}"
 
 
-async def _purge(store: MemoryStore, speaker_id: str) -> None:
-    execute_write = store.client._client.execute_write
-
-    # Preferences live on the User now, so deleting the User takes them with
-    # it. There is nothing to detach and nothing shared to protect — which is
-    # the point. This purge once deleted Preference nodes outright and erased
-    # a real person's fishing, because a test storing the same words became a
-    # co-owner of their node.
-    #
-    # Bind the User on its own line. Folding it into the HAS_CONVERSATION
-    # pattern makes the *whole* pattern optional, so a user with no
-    # conversation binds u to NULL and the delete silently does nothing.
-    await execute_write(
+async def _purge(store, speaker_id: str) -> None:
+    # Delete the speaker and their turns, then any Entity our writes orphaned.
+    # Only new-model entities (they carry a `key`); nothing shared is touched,
+    # because in this model nothing about a person is a shared node.
+    await store.graph._run(
         """
-        OPTIONAL MATCH (u:User {identifier: $sid})
-        OPTIONAL MATCH (u)-[:HAS_CONVERSATION]->(c:Conversation)
-        OPTIONAL MATCH (c)-[:HAS_MESSAGE]->(m:Message)
-        DETACH DELETE u, c, m
+        MATCH (s:Speaker {id: $sid})
+        OPTIONAL MATCH (s)-[:HAS_TURN]->(t:Turn)
+        DETACH DELETE s, t
         """,
-        {"sid": speaker_id},
+        sid=speaker_id,
     )
-    await execute_write(
-        "MATCH (f:Fact) WHERE f.subject = $subj DETACH DELETE f",
-        {"subj": f"speaker:{speaker_id}"},
+    await store.graph._run(
+        "MATCH (e:Entity) WHERE e.key IS NOT NULL AND NOT ()-->(e) DELETE e"
     )
 
 
-async def test_upsert_fact_is_recallable(store, speaker_id):
-    """The capability the agent depends on: store a fact, read it back.
+async def _relation_names(store, speaker_id: str, relation: str) -> list[str]:
+    records = await store.graph._run(
+        f"MATCH (:Speaker {{id: $sid}})-[:{relation}]->(e:Entity) RETURN e.name AS name",
+        sid=speaker_id,
+    )
+    return [r["name"] for r in records]
 
-    This is the test whose absence let the agent ship with no way to
-    remember anything.
+
+async def test_a_turn_is_embedded_and_searchable(store, speaker_id):
+    """The one capability we kept from the old library: episodic recall.
+
+    A saved turn is embedded and comes back on a semantically related query —
+    not a substring match. If ollama's dimension ever stops matching the
+    vector index, the write fails here, not silently at recall time.
     """
     try:
-        await store.upsert_memory(speaker_id, "works_as", "site reliability engineer", "fact")
-
-        context = await store.build_context(speaker_id, query="")
-        assert "site reliability engineer" in context
-        assert "works_as" in context
+        await store.save_turns(
+            speaker_id,
+            "contract-session",
+            [TurnIn(role="user", text="We rewired the antique zoetrope last Tuesday.")],
+        )
+        turns = await store.search_turns(speaker_id, "fixing the old zoetrope", limit=5)
+        assert any("zoetrope" in t["text"] for t in turns)
     finally:
         await _purge(store, speaker_id)
 
 
-async def test_upsert_preference_is_recallable(store, speaker_id):
-    """Note the deliberately absurd values.
+async def test_a_single_valued_fact_is_corrected(store, speaker_id):
+    """People change jobs. WORKS_AS is single-valued, so it repoints.
 
-    Preference dedup matches on category + similarity across the whole
-    graph, ignoring the user. This test used to store ("hobbies",
-    "fishing") — which a real speaker also held — so it silently became a
-    co-owner of their node instead of making its own, and the purge then
-    deleted their preference. Test data here must be text no human would
-    ever say. Never use plausible values.
+    The old design could not do this: profiles lived in the library's Fact
+    triples, which only overwrite when a new confidence beats the old, and we
+    always sent 1.0. Here a correction is just deleting the old edge.
     """
-    category = f"contract-test-cat-{uuid.uuid4()}"
-    value = f"contract-test-value-{uuid.uuid4()}"
     try:
-        await store.upsert_memory(speaker_id, category, value, "preference")
+        await store.assert_fact(speaker_id, "WORKS_AS", "glassblower", "occupation")
+        await store.assert_fact(speaker_id, "WORKS_AS", "farrier", "occupation")
 
+        assert await _relation_names(store, speaker_id, "WORKS_AS") == ["farrier"]
         context = await store.build_context(speaker_id, query="")
-        assert value in context
+        assert "farrier" in context
+        assert "glassblower" not in context
     finally:
         await _purge(store, speaker_id)
 
 
-async def test_a_fact_can_be_corrected(store, speaker_id):
-    """People change jobs. The store has to be able to say so.
+async def test_a_multi_valued_preference_accumulates(store, speaker_id):
+    """A category holds many: bog snorkelling does not cancel unicycle hockey.
 
-    This is the capability the old design could not have. Profiles lived in
-    the library's Fact triples, which are world-knowledge asserted by
-    competing sources: add_fact overwrites only WHEN $confidence >
-    f.confidence, and we always sent the default 1.0. Nothing beats 1.0, so
-    every correction was silently dropped and the first answer was final.
-
-    That is correct behavior for a world graph and useless for a profile.
-    Profiles now live in User.attributes, where last write wins.
+    ENJOYS is multi-valued, and the same value asserted twice is one edge.
     """
     try:
-        await store.upsert_memory(speaker_id, "works_as", "baker", "fact")
-        await store.upsert_memory(speaker_id, "works_as", "sommelier", "fact")
+        await store.assert_fact(speaker_id, "ENJOYS", "bog snorkelling", "activity")
+        await store.assert_fact(speaker_id, "ENJOYS", "unicycle hockey", "activity")
+        await store.assert_fact(speaker_id, "ENJOYS", "bog snorkelling", "activity")
 
-        context = await store.build_context(speaker_id, query="")
-        assert "sommelier" in context
-        assert "baker" not in context, "the correction did not replace the original"
+        names = sorted(await _relation_names(store, speaker_id, "ENJOYS"))
+        assert names == ["bog snorkelling", "unicycle hockey"]
     finally:
         await _purge(store, speaker_id)
 
 
-async def test_storing_a_fact_does_not_erase_the_name(store, speaker_id):
-    """upsert_user REPLACES the attributes dict — it does not merge it.
+async def test_housemates_share_the_entity_not_the_edge(store, speaker_id):
+    """"Likes X" is a fact about a person, not about the world.
 
-    Observed, not assumed: upsert_user(attributes={"works_as": "plumber"})
-    on a user who had {"name": "Piper"} leaves exactly {"works_as":
-    "plumber"}. The name is gone. Every profile write must therefore
-    read-modify-write.
-
-    If this fails, someone wrote an attribute without reading the dict
-    first, and the speaker's name is being wiped by the act of remembering
-    anything else about them.
-    """
-    try:
-        await store.upsert_memory(speaker_id, "user_name", "Piper", "fact")
-        await store.upsert_memory(speaker_id, "works_as", "plumber", "fact")
-
-        context = await store.build_context(speaker_id, query="")
-        assert "Piper" in context, "storing a fact erased the speaker's name"
-        assert "plumber" in context
-    finally:
-        await _purge(store, speaker_id)
-
-
-async def test_housemates_keep_independent_preferences(store, speaker_id):
-    """"Likes fishing" is a fact about a person, not about the world.
-
-    Two people liking fishing are two facts that happen to point at the same
-    thing in the world. The library models the statement itself as a node and
-    hangs owners off it, so a second speaker stating a preference the first
-    holds gains co-ownership of their node rather than getting one of their
-    own — and everything on that node is then shared: SUPERSEDED_BY,
-    confidence, validity. One housemate losing interest in fishing would
-    retire it for the other, because get_preferences_for filters on a
-    relationship living on the shared node.
-
-    That is why preferences are stored on each speaker instead. This is the
-    test that would have caught a contract test erasing a real person's
-    fishing preference by becoming its co-owner and then deleting it.
+    Two housemates who both enjoy the same thing point at one shared Entity
+    node with two independent edges. This is the exact shape the old JSON
+    profile could not express and spent a merge routine faking. One losing
+    interest — deleting their edge — must not touch the other.
     """
     other = f"{speaker_id}-housemate"
-    shared = f"contract-test-shared-{uuid.uuid4()}"
+    shared = f"contract activity {uuid.uuid4()}"
     try:
-        await store.upsert_memory(speaker_id, "hobbies", shared, "preference")
-        await store.upsert_memory(other, "hobbies", shared, "preference")
+        await store.assert_fact(speaker_id, "ENJOYS", shared, "activity")
+        await store.assert_fact(other, "ENJOYS", shared, "activity")
 
-        assert shared in await store.build_context(speaker_id, query="")
-        assert shared in await store.build_context(other, query="")
+        rows = await store.graph._run(
+            "MATCH (e:Entity {name: $n}) RETURN count(e) AS nodes", n=shared
+        )
+        assert rows[0]["nodes"] == 1, "the activity must be one shared node"
+        edges = await store.graph._run(
+            "MATCH (:Speaker)-[r:ENJOYS]->(:Entity {name: $n}) RETURN count(r) AS edges",
+            n=shared,
+        )
+        assert edges[0]["edges"] == 2, "each speaker holds their own edge"
 
-        # Removing it for one housemate must not touch the other.
-        await _purge(store, other)
+        # One housemate loses interest; the other still has it.
+        await store.graph._run(
+            "MATCH (:Speaker {id: $sid})-[r:ENJOYS]->(:Entity {name: $n}) DELETE r",
+            sid=other,
+            n=shared,
+        )
         assert shared in await store.build_context(speaker_id, query="")
         assert shared not in await store.build_context(other, query="")
+    finally:
+        await _purge(store, speaker_id)
+        await _purge(store, other)
 
-        # And no shared Preference node was created at all.
-        rows = await store.client._client.execute_read(
-            "MATCH (p:Preference {preference: $v}) RETURN count(p) AS n", {"v": shared}
+
+async def test_same_object_different_kinds_is_one_node(store, speaker_id):
+    """A thing is identified by its name, not the kind the extractor guessed.
+
+    The extractor labels the same real-world object with different kinds across
+    runs ("licorice" as food once, thing another). Keying the Entity on kind too
+    would fragment it into separate nodes and quietly break cross-speaker recall
+    — two housemates who both like it would point at different nodes. Pin that
+    the name alone identifies it.
+    """
+    obj = f"contract thing {uuid.uuid4()}"
+    try:
+        await store.assert_fact(speaker_id, "ENJOYS", obj, "activity")
+        await store.assert_fact(speaker_id, "ENJOYS", obj, "food")
+
+        rows = await store.graph._run(
+            "MATCH (e:Entity {name: $n}) RETURN count(e) AS nodes", n=obj
         )
-        assert rows[0]["n"] == 0, "preferences must not be nodes shared between people"
-    finally:
-        await _purge(store, speaker_id)
-        await _purge(store, other)
-
-
-async def test_preferences_append_within_a_category(store, speaker_id):
-    """A category holds many: fishing does not cancel woodworking.
-
-    This is the whole reason preferences are lists rather than scalars, and
-    the reason they are not treated like profile facts, where the last write
-    replaces the previous one.
-    """
-    a = f"contract-test-a-{uuid.uuid4()}"
-    b = f"contract-test-b-{uuid.uuid4()}"
-    try:
-        await store.upsert_memory(speaker_id, "hobbies", a, "preference")
-        await store.upsert_memory(speaker_id, "hobbies", b, "preference")
-
-        context = await store.build_context(speaker_id, query="")
-        assert a in context
-        assert b in context
+        assert rows[0]["nodes"] == 1, "the same thing must be one node, whatever its kind"
     finally:
         await _purge(store, speaker_id)
 
 
-async def test_the_same_preference_twice_is_stored_once(store, speaker_id):
-    """Saying it again is not a second liking."""
-    value = f"contract-test-dupe-{uuid.uuid4()}"
-    try:
-        await store.upsert_memory(speaker_id, "hobbies", value, "preference")
-        await store.upsert_memory(speaker_id, "hobbies", value, "preference")
+async def test_merging_folds_provisional_into_canonical(store, speaker_id):
+    """A provisional speaker's profile survives being merged into a known one.
 
-        context = await store.build_context(speaker_id, query="")
-        assert context.count(value) == 1
-    finally:
-        await _purge(store, speaker_id)
-
-
-async def test_merging_speakers_keeps_both_profiles(store, speaker_id):
-    """A provisional's profile must survive being merged into a known speaker.
-
-    Real path: someone unrecognized says "I work as a plumber", is later
+    Real path: someone unrecognized says "I work as a pearl diver", is later
     named, and speaker-id merges the provisional into the canonical id. The
-    plumber has to come with them.
-
-    The old Cypher took the target's attributes whole via coalesce and
-    dropped the source's. That was survivable when the only attribute was a
-    name; profiles live here now, so it would silently lose everything the
-    provisional learned.
+    job and hobbies come with them; the canonical keeps its own name and its
+    own single-valued facts win.
     """
-    other = f"{speaker_id}-provisional"
-    mine = f"contract-test-mine-{uuid.uuid4()}"
-    theirs = f"contract-test-theirs-{uuid.uuid4()}"
+    prov = f"{speaker_id}-provisional"
+    canon_hobby = f"contract canon hobby {uuid.uuid4()}"
+    prov_hobby = f"contract prov hobby {uuid.uuid4()}"
     try:
-        await store.upsert_memory(speaker_id, "user_name", "Piper", "identity")
-        await store.upsert_memory(speaker_id, "hobbies", mine, "preference")
-        await store.upsert_memory(other, "works_as", "plumber", "fact")
-        await store.upsert_memory(other, "hobbies", theirs, "preference")
+        await store.set_name(speaker_id, "Quenby")
+        await store.assert_fact(speaker_id, "ENJOYS", canon_hobby, "activity")
+        await store.assert_fact(prov, "WORKS_AS", "pearl diver", "occupation")
+        await store.assert_fact(prov, "ENJOYS", prov_hobby, "activity")
 
-        await store.merge_speakers(other, speaker_id)
+        await store.merge_speakers(prov, speaker_id)
 
         context = await store.build_context(speaker_id, query="")
-        assert "Piper" in context, "the target's own name was lost in the merge"
-        assert "plumber" in context, "the provisional's profile was dropped"
-        # Preference categories must union, not replace. A shallow dict merge
-        # would drop one side's whole hobbies list.
-        assert mine in context, "the target's own preferences were clobbered"
-        assert theirs in context, "the provisional's preferences were dropped"
+        assert "Quenby" in context, "the target's name was lost"
+        assert "pearl diver" in context, "the provisional's job was dropped"
+        assert canon_hobby in context and prov_hobby in context, "hobbies must union"
+
+        gone = await store.graph._run(
+            "MATCH (s:Speaker {id: $sid}) RETURN count(s) AS n", sid=prov
+        )
+        assert gone[0]["n"] == 0, "the provisional speaker should be deleted"
     finally:
         await _purge(store, speaker_id)
-        await _purge(store, other)
+        await _purge(store, prov)
 
 
-async def test_saving_turns_does_not_extract_facts(store, speaker_id):
-    """Pins the belief that was wrong.
+async def test_saving_turns_then_extracting_forms_typed_facts(store, speaker_id):
+    """Pins the belief this whole rebuild inverts.
 
-    The service configures LLM extraction, so it is natural to assume that
-    saving a turn dense with facts populates long-term memory. It does not:
-    extraction yields Entity nodes only, and facts/preferences are
-    explicit-write. That is the entire reason remember_about_speaker exists.
+    The OLD service configured LLM extraction whose output we never read, so
+    saving a fact-dense turn populated nothing recallable — the pinned surprise
+    was "saving turns extracts entities and nothing else." Here extraction is
+    the point: it writes typed edges into our own schema, on the sweep. This
+    test drives that path directly (ahead of the idle window) and asserts a
+    durable fact became a relationship.
 
-    If a library upgrade ever starts extracting facts, this test fails —
-    and that failure is the signal to reconsider the explicit tool, not to
-    delete the assertion.
+    If this ever stops producing edges — a model change, a prompt regression —
+    memory silently stops forming. That is the failure this test exists to
+    make loud, and the reason it runs against the real model, not a fake.
     """
     try:
         await store.save_turns(
@@ -281,19 +236,28 @@ async def test_saving_turns_does_not_extract_facts(store, speaker_id):
             [
                 TurnIn(
                     role="user",
-                    text="My name is Testy. I work as a plumber and I love kayaking.",
-                    speaker_label="Testy",
+                    text="I earn my living as a lighthouse keeper and I love competitive whistling.",
+                    speaker_label="Zorpax",
                 )
             ],
         )
-        await store.client.long_term.wait_for_extraction(timeout=60)
+        formed = await store.extract_for(speaker_id)
+        assert formed >= 1, "extraction produced no typed facts from a fact-dense turn"
 
-        assert await store.client.long_term.get_facts_about(f"speaker:{speaker_id}") == []
-        assert await store.client.long_term.get_preferences_for(speaker_id) == []
-
-        # The turn itself is still saved and searchable — only the
-        # facts-from-turns belief was false.
-        turns = await store.search_turns(speaker_id, "plumber", limit=5)
-        assert any("plumber" in t["text"] for t in turns)
+        context = await store.build_context(speaker_id, query="")
+        assert "lighthouse keeper" in context
     finally:
         await _purge(store, speaker_id)
+
+
+async def test_embeddings_match_the_vector_index_dimension(store, speaker_id):
+    """The vector index is created for a fixed dimension; ollama must agree.
+
+    A model swap that changes the dimension would make every turn write fail.
+    Embedder.embed raises on a mismatch, so this is a live check that the
+    configured model and index still line up.
+    """
+    import config
+
+    vec = await store.embedder.embed("a short probe sentence")
+    assert len(vec) == config.EMBEDDING_DIMENSIONS

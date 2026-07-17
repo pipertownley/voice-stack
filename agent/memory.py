@@ -12,18 +12,18 @@ logger = logging.getLogger(__name__)
 
 
 class MemoryService:
-    """Client for the ai-memory service and conversation persistence."""
+    """Client for the memory service and conversation persistence."""
 
     def __init__(
         self,
         http_client: HttpClient,
-        ai_memory_url: str,
+        memory_url: str,
     ) -> None:
         self.http_client = http_client
-        self.ai_memory_url = ai_memory_url.rstrip("/")
+        self.memory_url = memory_url.rstrip("/")
 
     def _speaker_url(self, speaker_id: str, path: str) -> str:
-        return f"{self.ai_memory_url}/speakers/{urllib.parse.quote(speaker_id, safe='')}{path}"
+        return f"{self.memory_url}/speakers/{urllib.parse.quote(speaker_id, safe='')}{path}"
 
     async def save_conversation_turns(
         self,
@@ -99,34 +99,30 @@ class MemoryService:
     async def remember(
         self,
         speaker_id: str | None,
-        key: str,
-        content: str,
-        category: str = "fact",
+        relation: str,
+        obj: str,
     ) -> str:
-        """Store one durable fact or preference about a speaker.
+        """Assert one durable fact about a speaker, immediately.
 
-        The library extracts entities from saved turns but never facts or
-        preferences, so nothing reaches long-term memory unless it is
-        written explicitly through here.
+        The memory-service forms most facts on its own, from a background
+        extraction sweep over saved turns — so this is the explicit path for
+        when the agent wants something recorded right away rather than waiting
+        for the sweep. It maps to one typed edge: (speaker)-[relation]->(obj).
+        Naming still goes through set_speaker_name, which also labels the voice.
         """
         if not speaker_id:
             return "no speaker to remember about"
-        if not key or not content:
-            return "need both a key and content to remember"
-        if key == "user_name":
-            # The service special-cases this key, but naming a speaker also
-            # has to label them in voice-identity or the voice is never
-            # recognized again. set_speaker_name does both; this does not.
-            return "use set_speaker_name to record a speaker's name"
+        if not relation or not obj:
+            return "need both a relation and an object to remember"
 
         try:
             response = await self.http_client.post(
-                self._speaker_url(speaker_id, "/memories"),
-                json={"key": key, "content": content, "category": category},
+                self._speaker_url(speaker_id, "/assert"),
+                json={"relation": relation, "object": obj},
             )
             response.raise_for_status()
-            logger.info("remembered %s for speaker %s", key, speaker_id)
-            return f"remembered: {key} = {content}"
+            logger.info("asserted %s for speaker %s", relation, speaker_id)
+            return f"remembered: {relation} {obj}"
         except Exception as e:
             logger.warning("remember failed: %s", e)
             return tool_error("saving what the speaker told you")

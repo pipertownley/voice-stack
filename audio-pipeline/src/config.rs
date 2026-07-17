@@ -9,7 +9,7 @@ pub struct Settings {
     pub whisper: WhisperConfig,
     pub speaker_id: SpeakerIdConfig,
     pub upstream: UpstreamConfig,
-    pub ai_memory: AiMemoryConfig,
+    pub memory: MemoryConfig,
     pub tts: TtsConfig,
     pub session: SessionConfig,
     pub dev: DevConfig,
@@ -74,7 +74,7 @@ pub struct UpstreamConfig {
 
 #[derive(Debug, Deserialize, Clone)]
 #[serde(default)]
-pub struct AiMemoryConfig {
+pub struct MemoryConfig {
     pub url: String,
     pub agent_id: String,
     pub timeout_ms: u64,
@@ -178,7 +178,7 @@ impl Default for UpstreamConfig {
     }
 }
 
-impl Default for AiMemoryConfig {
+impl Default for MemoryConfig {
     fn default() -> Self {
         Self {
             url: "http://127.0.0.1:3000".into(),
@@ -270,9 +270,9 @@ impl Settings {
             self.upstream.api_key = if val.is_empty() { None } else { Some(val) };
         }
         from_env(&mut self.upstream.streaming, "UPSTREAM_STREAMING");
-        from_env(&mut self.ai_memory.url, "AI_MEMORY_URL");
-        from_env(&mut self.ai_memory.agent_id, "AI_MEMORY_AGENT_ID");
-        from_env(&mut self.ai_memory.timeout_ms, "AI_MEMORY_TIMEOUT_MS");
+        from_env(&mut self.memory.url, "MEMORY_URL");
+        from_env(&mut self.memory.agent_id, "MEMORY_AGENT_ID");
+        from_env(&mut self.memory.timeout_ms, "MEMORY_TIMEOUT_MS");
         from_env(&mut self.tts.url, "TTS_URL");
         from_env(&mut self.tts.timeout_ms, "TTS_TIMEOUT_MS");
         from_env(&mut self.tts.voice, "TTS_VOICE");

@@ -228,17 +228,17 @@ values are warned about on stderr and ignored, leaving the default.
 | `DEV_USE_MOCKS` | `false` | Swaps VAD, Whisper, identity, and the agent for mocks. |
 
 Plain plumbing, rarely touched: `SERVER_HOST`/`SERVER_PORT` (`0.0.0.0`/`3002`),
-`SPEAKER_ID_URL`, `AI_MEMORY_URL`/`AI_MEMORY_AGENT_ID`, `VAD_MODEL_PATH`,
+`SPEAKER_ID_URL`, `MEMORY_URL`/`MEMORY_AGENT_ID`, `VAD_MODEL_PATH`,
 `VAD_MIN_SPEECH_DURATION_MS` (250), `TTS_INITIAL_CODEC_CHUNK_FRAMES` (passed
-through to the TTS server), `*_TIMEOUT_MS` for whisper/speaker-id/ai-memory.
+through to the TTS server), `*_TIMEOUT_MS` for whisper/speaker-id/memory.
 
-## `src/ai_memory/`
+## `src/memory/`
 
-Not a crate, and **not** the deleted Rust `ai-memory` service (removed in
-`1c881e6`). It is a single-file HTTP client for the Python memory service — the
-compose service *named* `ai-memory` on port 3000, source in `memory-service/`.
-Exactly two methods, `merge_speakers` and `upsert_memory`, used in exactly two
-places: `set-label`, and the session loop when identify returns `resolved_from`.
+A single-file HTTP client for the Python memory service — the compose service
+`memory` on port 3000, source in `memory-service/`. Exactly two methods,
+`merge_speakers` and `set_name`, used in exactly two places: `set-label`, and
+the session loop when identify returns `resolved_from`. A speaker's name is a
+property on the speaker now, so `set_name` is a `PUT`, not a stored "memory".
 
 The pipeline **never writes conversation turns to memory**. The agent does that.
 
@@ -258,20 +258,20 @@ cargo test -p audio-pipeline -- --ignored
 Both used to lie. They probed a default URL, printed `… skipping`, returned, and
 were counted as **passed** — `test_docker_whisper_transcription` had never
 transcribed a syllable, because its default `127.0.0.1:9000` is not where Whisper
-lives and nothing ever listened there. Meanwhile `ai_memory_integration` *did*
-reach ai-memory and left an `integration-test` `User` in the real graph on every
-run; five accumulated in a live database before anyone looked.
+lives and nothing ever listened there. Meanwhile `memory_integration` *did*
+reach memory and left an `integration-test` `Speaker` in the real graph on every
+run; several accumulated in a live database before anyone looked.
 
 Now an unreachable service is a **failure** — you asked for the test by name, so
 "could not run" is not a pass — and a skip is reported as `ignored` with its
 reason. They are worth running: they are the only un-faked proof that these
 endpoints exist and accept our payloads, which no mock can give you.
 
-`ai_memory_integration` still writes one `User` per deliberate run and cannot
-clean up (memory-service exposes no delete). Remove them with:
+`memory_integration` still writes one `Speaker` per deliberate run and cannot
+clean up (memory-service exposes no delete). Remove it with:
 
 ```cypher
-MATCH (u:User) WHERE u.attributes_json CONTAINS 'integration-test' DETACH DELETE u
+MATCH (s:Speaker {name: 'integration-test'}) DETACH DELETE s
 ```
 
 ## What is not covered here

@@ -16,7 +16,7 @@ use crate::actors::tts::{TtsActorHandle, TtsJob, TtsStreamJob};
 use crate::actors::vad::VadActorHandle;
 use crate::agent_profile::AgentProfile;
 use crate::config::Settings;
-use crate::ai_memory::AiMemoryClient;
+use crate::memory::MemoryClient;
 use crate::speaker_id::SpeakerMatch;
 use crate::upstream::{AgentResponse, SegmentResult, ToolCall};
 use crate::vad::VadSegment;
@@ -162,7 +162,7 @@ pub struct SessionActorDeps {
     pub vad: VadActorHandle,
     pub asr: AsrActorHandle,
     pub speaker_id: SpeakerIdActorHandle,
-    pub ai_memory: std::sync::Arc<AiMemoryClient>,
+    pub memory: std::sync::Arc<MemoryClient>,
     pub agent: AgentActorHandle,
     pub tts: TtsActorHandle,
     pub agent_profile: Option<AgentProfile>,
@@ -267,7 +267,7 @@ async fn run(
         vad,
         asr,
         speaker_id,
-        ai_memory,
+        memory,
         agent,
         tts,
         agent_profile,
@@ -297,7 +297,7 @@ async fn run(
         vad,
         asr,
         speaker_id,
-        ai_memory,
+        memory,
         agent,
         tts,
         ws_out_tx,
@@ -342,7 +342,7 @@ struct SessionState {
     vad: VadActorHandle,
     asr: AsrActorHandle,
     speaker_id: SpeakerIdActorHandle,
-    ai_memory: std::sync::Arc<AiMemoryClient>,
+    memory: std::sync::Arc<MemoryClient>,
     agent: AgentActorHandle,
     tts: TtsActorHandle,
     ws_out_tx: mpsc::Sender<Message>,
@@ -571,11 +571,11 @@ impl SessionState {
                 label = ?speaker.label,
                 "provisional participant resolved; merging memories"
             );
-            let ai_memory = self.ai_memory.clone();
+            let memory = self.memory.clone();
             let (session_id, turn_id) = (self.session_id, self.current_turn_id);
             let target = speaker.id;
             tokio::spawn(async move {
-                if let Err(e) = ai_memory
+                if let Err(e) = memory
                     .merge_speakers(source, target, session_id, turn_id)
                     .await
                 {

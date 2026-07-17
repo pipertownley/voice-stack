@@ -6,9 +6,11 @@ Monorepo for the real-time voice pipeline.
 
 | Service | Port | Description |
 |---------|------|-------------|
-| `ai-memory` | 3000 | Memory service backed by neo4j-agent-memory: conversation turns, facts, and preferences in a Neo4j knowledge graph, keyed by speaker UUID (memory-service/). |
+| `memory` | 3000 | Long-term memory over Neo4j, keyed by speaker UUID: conversation turns plus a typed knowledge graph of what each speaker likes, does, and is. Talks to Neo4j directly; no wrapper library (memory-service/). |
 | `speaker-id` | 3001 | Voice identity: hand it 16 kHz PCM, get back who is speaking. Owns embeddings (TitaNet), matching, enrollment, and merging (speaker-id-py). |
 | `audio-pipeline` | 3002 | WebSocket entry point: VAD, Whisper ASR, session policy (speaker stickiness, echo drop), upstream sender, TTS egress. |
+| `agent` | 3003 | The LLM and its tools: turns a transcript into a reply, forms memory from the conversation, and recalls it on demand (agent/). |
+| `web-ui` | 8080 | Browser client for talking to the stack (web-ui/). |
 
 ## Quick start
 
@@ -18,7 +20,7 @@ Start the whole stack with Docker Compose:
 docker compose up --build
 ```
 
-This brings up Neo4j, ai-memory (memory-service), speaker-id, docker-whisper, and audio-pipeline. The Neo4j browser is available at http://localhost:7474 for inspecting the memory graph.
+This brings up Neo4j, memory, speaker-id, agent, audio-pipeline, and web-ui. Whisper and TTS are external services reached over the network (see `WHISPER_URL`/`TTS_URL`). The Neo4j browser is available at http://localhost:7474 for inspecting the memory graph.
 
 The external TTS service defaults to `http://host.docker.internal:8000`. Override it in `docker-compose.yml` or via an `.env` file if your TTS is elsewhere:
 
@@ -53,10 +55,13 @@ Copy `.env.example` to `.env` and adjust values for local dev outside Compose.
 voice-stack/
 ├── Cargo.toml                 # Workspace definition
 ├── docker-compose.yml         # Local dev / integration stack
-├── memory-service/            # Memory service (Python, neo4j-agent-memory)
+├── memory-service/            # Memory service (Python, Neo4j direct)
 │   ├── Dockerfile
 │   ├── api.py                 # FastAPI routes
-│   ├── memory.py              # Per-speaker operations on the memory graph
+│   ├── memory.py              # Store operations over the graph
+│   ├── graph.py               # Neo4j schema + Cypher
+│   ├── extraction.py          # Passive fact extraction (DeepSeek)
+│   ├── sweep.py               # Background extraction sweep
 │   └── requirements.txt
 ├── speaker-id-py/             # Voice-identity service (Python)
 │   ├── Dockerfile
@@ -65,7 +70,9 @@ voice-stack/
 │   ├── store.py               # SQLite persistence (volume-mounted /data)
 │   ├── model/                 # TitaNet embedder (NeMo)
 │   └── requirements.txt
-└── audio-pipeline/
+├── agent/                     # LLM + tools (Python)
+├── web-ui/                    # Browser client (Python)
+└── audio-pipeline/            # Real-time voice loop (Rust)
     └── Dockerfile
 ```
 

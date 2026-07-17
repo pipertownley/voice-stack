@@ -7,73 +7,39 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 
 from log_config import get_logger, reset_trace_ids, set_trace_ids
-from memory import MemoryStore
-from models import SaveTurnsRequest, SearchRequest, UpsertMemoryRequest
+from memory import MemoryStore, build_store
+from models import AssertRequest, SaveTurnsRequest, SearchRequest, SetNameRequest
+from sweep import ExtractionSweeper
 
 logger = get_logger(__name__)
 stdlib_logger = logging.getLogger(__name__)
 
 
-def _build_memory_client():
-    from neo4j import time as neo4j_time  # noqa: F401  (fail fast if driver missing)
-    from neo4j_agent_memory import ExtractionConfig, MemoryClient, MemorySettings
-    from neo4j_agent_memory.config.settings import MemoryConfig, Neo4jConfig
-    from neo4j_agent_memory.llm import from_provider
-    from pydantic import SecretStr
-
-    import config
-
-    embedding = from_provider(
-        config.MEMORY_EMBEDDING_MODEL,
-        kind="embedding",
-        api_base=config.OLLAMA_URL,
-        dimensions=config.MEMORY_EMBEDDING_DIMENSIONS,
-    )
-    llm = None
-    if config.MEMORY_LLM_MODEL:
-        llm = from_provider(
-            config.MEMORY_LLM_MODEL,
-            kind="llm",
-            api_key=config.MEMORY_LLM_API_KEY or None,
-        )
-
-    settings = MemorySettings(
-        neo4j=Neo4jConfig(
-            uri=config.NEO4J_URI,
-            username=config.NEO4J_USERNAME,
-            password=SecretStr(config.NEO4J_PASSWORD),
-        ),
-        embedding=embedding,
-        llm=llm,
-        # LLM-only extraction: the default pipeline pulls spaCy + GLiNER
-        # (torch) into the image; extraction quality comes from the cloud
-        # model instead.
-        extraction=ExtractionConfig(extractor_type="llm" if llm else "none"),
-        memory=MemoryConfig(multi_tenant=True),
-    )
-    return MemoryClient(settings)
-
-
 def create_app(store: MemoryStore | None = None) -> FastAPI:
     """Factory for the FastAPI application.
 
-    Tests pass a prebuilt ``store`` wrapping a fake client; production
-    builds the real neo4j-agent-memory client in the lifespan.
+    Tests pass a prebuilt ``store`` (wrapping fakes) and get no background
+    sweep — extraction is triggered explicitly so tests stay deterministic.
+    Production builds the real store and starts the sweep.
     """
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         if store is not None:
             app.state.store = store
+            app.state.sweeper = None
             yield
             return
 
-        client = _build_memory_client()
-        await client.connect()
-        app.state.store = MemoryStore(client)
+        built = await build_store()
+        app.state.store = built
+        app.state.sweeper = ExtractionSweeper(built)
+        app.state.sweeper.start()
         logger.info("memory service connected to neo4j")
         yield
-        await client.close()
+        if app.state.sweeper:
+            await app.state.sweeper.stop()
+        await built.close()
 
     app = FastAPI(title="Memory Service", lifespan=lifespan)
 
@@ -129,12 +95,27 @@ def create_app(store: MemoryStore | None = None) -> FastAPI:
         context = await request.app.state.store.build_context(speaker_id, query)
         return {"context": context}
 
-    @app.post("/speakers/{speaker_id}/memories")
-    async def upsert_memory(speaker_id: str, payload: UpsertMemoryRequest, request: Request):
-        await request.app.state.store.upsert_memory(
-            speaker_id, payload.key, payload.content, payload.category
+    @app.put("/speakers/{speaker_id}/name")
+    async def set_name(speaker_id: str, payload: SetNameRequest, request: Request):
+        await request.app.state.store.set_name(speaker_id, payload.name)
+        return {"status": "ok"}
+
+    @app.post("/speakers/{speaker_id}/assert")
+    async def assert_fact(speaker_id: str, payload: AssertRequest, request: Request):
+        await request.app.state.store.assert_fact(
+            speaker_id, payload.relation, payload.object, payload.kind
         )
         return {"status": "ok"}
+
+    @app.post("/speakers/{speaker_id}/extract")
+    async def extract_now(speaker_id: str, request: Request):
+        """Force extraction for a speaker's backlog now, ahead of the sweep.
+
+        The real path is the background sweep; this exists so a live probe can
+        see a fact form without waiting out the idle window.
+        """
+        n = await request.app.state.store.extract_for(speaker_id)
+        return {"statements": n}
 
     @app.post("/speakers/{source}/merge-into/{target}")
     async def merge_speakers(source: str, target: str, request: Request):

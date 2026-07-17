@@ -66,7 +66,7 @@ async fn set_speaker_label(
         let nil = uuid::Uuid::nil();
         if let Some(source) = outcome.merged_from {
             if let Err(e) = state
-                .ai_memory
+                .memory
                 .merge_speakers(source, outcome.canonical_id, nil, nil)
                 .await
             {
@@ -90,22 +90,15 @@ async fn set_speaker_label(
         }
 
         if let Err(e) = state
-            .ai_memory
-            .upsert_memory(
-                outcome.canonical_id,
-                "user_name",
-                serde_json::Value::String(req.label.clone()),
-                "identity",
-                nil,
-                nil,
-            )
+            .memory
+            .set_name(outcome.canonical_id, &req.label, nil, nil)
             .await
         {
-            tracing::error!(error = %e, "storing user_name fact failed; retry set-label");
+            tracing::error!(error = %e, "storing speaker name failed; retry set-label");
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(serde_json::json!({
-                    "error": "storing user_name fact failed",
+                    "error": "storing speaker name failed",
                     "speaker_id": outcome.canonical_id,
                 })),
             );

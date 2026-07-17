@@ -2,7 +2,7 @@
 
 The LLM turn-taker. `audio-pipeline` sends it a transcript segment over HTTP, it
 decides what to say (calling tools as needed), and returns text to be spoken. It
-holds per-session history in memory and talks to `ai-memory` (long-term memory)
+holds per-session history in memory and talks to `memory` (long-term memory)
 and `audio-pipeline` (speaker labelling). Port 3003. Everything below was checked
 against the running stack; where a claim is unverified it says so.
 
@@ -135,7 +135,7 @@ It ends on `/close` or after `AGENT_SESSION_TIMEOUT_SECS` of idle (1800 in
 compose; the idle path was not waited out and is unverified here). Posting to a
 closed session id just starts a fresh one, no error. Within a session the model
 answers from history; after `/close` the same question comes back "I'm not sure."
-Independently of history, every turn is fire-and-forget saved to `ai-memory`.
+Independently of history, every turn is fire-and-forget saved to `memory`.
 
 ## Gotchas worth knowing
 

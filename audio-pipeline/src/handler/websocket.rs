@@ -180,7 +180,7 @@ async fn handle_socket(socket: WebSocket, state: AppState, agent_profile: Option
             vad: state.vad.clone(),
             asr: state.asr.clone(),
             speaker_id: state.speaker_id_actor.clone(),
-            ai_memory: state.ai_memory.clone(),
+            memory: state.memory.clone(),
             agent: state.agent.clone(),
             tts: state.tts.clone(),
             agent_profile,

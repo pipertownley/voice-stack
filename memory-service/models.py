@@ -1,11 +1,8 @@
 """Request models for the memory service HTTP API.
 
-Models are permissive (extra fields ignored) so callers that still send
-legacy fields — precomputed embeddings, scope — keep working while those
-fields are simply dropped.
+Permissive (extra fields ignored) so a caller sending a field this version
+doesn't use — a leftover from the old model — is not rejected for it.
 """
-
-from typing import Any
 
 from pydantic import BaseModel
 
@@ -28,7 +25,13 @@ class SearchRequest(BaseModel):
     limit: int = 10
 
 
-class UpsertMemoryRequest(BaseModel):
-    key: str
-    content: Any
-    category: str = "general"
+class SetNameRequest(BaseModel):
+    name: str
+
+
+class AssertRequest(BaseModel):
+    """Explicit write: the agent asserts one typed fact about the speaker."""
+
+    relation: str
+    object: str
+    kind: str = "thing"

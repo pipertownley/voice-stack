@@ -48,11 +48,11 @@ def failing_http() -> MagicMock:
 @pytest.fixture
 def failing_tools(failing_http: MagicMock) -> dict:
     """Every tool call that can fail, already bound to a failing backend."""
-    memory = MemoryService(http_client=failing_http, ai_memory_url="http://memory")
+    memory = MemoryService(http_client=failing_http, memory_url="http://memory")
     pipeline = PipelineService(http_client=failing_http, pipeline_url="http://pipeline")
     return {
         "set_speaker_name": lambda: pipeline.set_speaker_name("Probefellow", "spk-1"),
-        "remember_about_speaker": lambda: memory.remember("spk-1", "works_as", "plumber", "fact"),
+        "remember_about_speaker": lambda: memory.remember("spk-1", "works_as", "plumber"),
         "recall_topic": lambda: memory.recall_topic("the dog", "spk-1"),
     }
 

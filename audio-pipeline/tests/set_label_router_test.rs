@@ -6,8 +6,8 @@ use audio_pipeline::actors::asr::AsrActor;
 use audio_pipeline::actors::speaker_id::SpeakerIdActor;
 use audio_pipeline::actors::tts::TtsActor;
 use audio_pipeline::actors::vad::VadActor;
-use audio_pipeline::ai_memory::AiMemoryClient;
-use audio_pipeline::config::{AiMemoryConfig, Settings, SpeakerIdConfig};
+use audio_pipeline::memory::MemoryClient;
+use audio_pipeline::config::{MemoryConfig, Settings, SpeakerIdConfig};
 use audio_pipeline::router;
 use audio_pipeline::speaker_id::http::HttpVoiceIdentityClient;
 use audio_pipeline::state::AppState;
@@ -44,7 +44,7 @@ async fn spawn_fake_voice_identity(
     port
 }
 
-async fn spawn_fake_ai_memory(log: CallLog, fail_merge: bool) -> u16 {
+async fn spawn_fake_memory(log: CallLog, fail_merge: bool) -> u16 {
     let merge_log = log.clone();
     let app = Router::new()
         .route(
@@ -62,12 +62,12 @@ async fn spawn_fake_ai_memory(log: CallLog, fail_merge: bool) -> u16 {
             }),
         )
         .route(
-            "/speakers/{id}/memories",
-            post(move |Path(id): Path<String>, Json(body): Json<serde_json::Value>| {
+            "/speakers/{id}/name",
+            axum::routing::put(move |Path(id): Path<String>, Json(body): Json<serde_json::Value>| {
                 let log = log.clone();
                 async move {
-                    log.lock().await.push(format!("memory.upsert {id} {}", body["content"]));
-                    Json(json!({"ok": true}))
+                    log.lock().await.push(format!("memory.name {id} {}", body["name"]));
+                    Json(json!({"status": "ok"}))
                 }
             }),
         );
@@ -77,7 +77,7 @@ async fn spawn_fake_ai_memory(log: CallLog, fail_merge: bool) -> u16 {
     port
 }
 
-/// Real router + real HTTP clients, fake voice-identity and ai-memory
+/// Real router + real HTTP clients, fake voice-identity and memory
 /// backends. `use_mocks` is false in settings so the set-label handler
 /// performs the memory orchestration; the VAD actor still gets a mock
 /// config so no ONNX model is needed.
@@ -88,7 +88,7 @@ async fn spawn_pipeline(voice_port: u16, memory_port: u16) -> SocketAddr {
         url: format!("http://127.0.0.1:{voice_port}"),
         timeout_ms: 5000,
     };
-    settings.ai_memory = AiMemoryConfig {
+    settings.memory = MemoryConfig {
         url: format!("http://127.0.0.1:{memory_port}"),
         agent_id: "test".into(),
         timeout_ms: 5000,
@@ -99,7 +99,7 @@ async fn spawn_pipeline(voice_port: u16, memory_port: u16) -> SocketAddr {
         http.clone(),
         settings.speaker_id.clone(),
     ));
-    let ai_memory = Arc::new(AiMemoryClient::new(http.clone(), settings.ai_memory.clone()));
+    let memory = Arc::new(MemoryClient::new(http.clone(), settings.memory.clone()));
     let whisper = Arc::new(MockWhisperClient::new("unused"));
     let upstream = Arc::new(MockUpstreamSender::new());
 
@@ -116,7 +116,7 @@ async fn spawn_pipeline(voice_port: u16, memory_port: u16) -> SocketAddr {
         http_client: http,
         whisper,
         voice_identity,
-        ai_memory,
+        memory,
         upstream,
         vad,
         asr,
@@ -144,7 +144,7 @@ async fn test_set_label_merge_orchestration() {
         log.clone(),
     )
     .await;
-    let memory_port = spawn_fake_ai_memory(log.clone(), false).await;
+    let memory_port = spawn_fake_memory(log.clone(), false).await;
     let addr = spawn_pipeline(voice_port, memory_port).await;
 
     let resp = reqwest::Client::new()
@@ -167,7 +167,7 @@ async fn test_set_label_merge_orchestration() {
         &[
             format!("voice.label {source} \"Alice\""),
             format!("memory.merge {source} -> {canonical}"),
-            format!("memory.upsert {canonical} \"Alice\""),
+            format!("memory.name {canonical} \"Alice\""),
         ]
     );
 }
@@ -182,7 +182,7 @@ async fn test_set_label_without_merge_skips_memory_merge() {
         log.clone(),
     )
     .await;
-    let memory_port = spawn_fake_ai_memory(log.clone(), false).await;
+    let memory_port = spawn_fake_memory(log.clone(), false).await;
     let addr = spawn_pipeline(voice_port, memory_port).await;
 
     let resp = reqwest::Client::new()
@@ -198,7 +198,7 @@ async fn test_set_label_without_merge_skips_memory_merge() {
         calls.as_slice(),
         &[
             format!("voice.label {id} \"Alice\""),
-            format!("memory.upsert {id} \"Alice\""),
+            format!("memory.name {id} \"Alice\""),
         ]
     );
 }
@@ -214,7 +214,7 @@ async fn test_set_label_memory_merge_failure_returns_500_with_canonical_id() {
         log.clone(),
     )
     .await;
-    let memory_port = spawn_fake_ai_memory(log.clone(), true).await;
+    let memory_port = spawn_fake_memory(log.clone(), true).await;
     let addr = spawn_pipeline(voice_port, memory_port).await;
 
     let resp = reqwest::Client::new()

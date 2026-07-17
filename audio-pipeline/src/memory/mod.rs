@@ -1,16 +1,16 @@
 use serde_json::json;
 use uuid::Uuid;
 
-use crate::config::AiMemoryConfig;
+use crate::config::MemoryConfig;
 
-pub struct AiMemoryClient {
+pub struct MemoryClient {
     client: reqwest::Client,
-    config: AiMemoryConfig,
+    config: MemoryConfig,
 }
 
-impl AiMemoryClient {
+impl MemoryClient {
     #[must_use]
-    pub fn new(client: reqwest::Client, config: AiMemoryConfig) -> Self {
+    pub fn new(client: reqwest::Client, config: MemoryConfig) -> Self {
         Self { client, config }
     }
 
@@ -78,36 +78,38 @@ impl AiMemoryClient {
         Ok(())
     }
 
-    /// Store a fact about a speaker.
+    /// Set the speaker's display name.
+    ///
+    /// The name is a property on the speaker, not a stored "memory" — the
+    /// memory-service holds the profile as a real graph now, and a name is
+    /// the one singular, non-relational thing about a person.
     ///
     /// # Errors
     ///
     /// Returns an error if the HTTP request fails or the server returns a non-2xx
     /// status.
-    pub async fn upsert_memory(
+    pub async fn set_name(
         &self,
         speaker_id: Uuid,
-        key: &str,
-        content: serde_json::Value,
-        category: &str,
+        name: &str,
         session_id: Uuid,
         turn_id: Uuid,
     ) -> anyhow::Result<()> {
-        let url = self.url(&format!("/speakers/{speaker_id}/memories"));
+        let url = self.url(&format!("/speakers/{speaker_id}/name"));
         let start = std::time::Instant::now();
         tracing::info!(
             %session_id, %turn_id,
-            method = "POST", url = %url,
+            method = "PUT", url = %url,
             "outgoing request"
         );
 
         let response = self
             .client
-            .post(&url)
+            .put(&url)
             .header("X-Agent-Id", self.header_value())
             .header("X-Session-ID", session_id.to_string())
             .header("X-Turn-ID", turn_id.to_string())
-            .json(&json!({ "key": key, "content": content, "category": category }))
+            .json(&json!({ "name": name }))
             .timeout(std::time::Duration::from_millis(self.config.timeout_ms))
             .send()
             .await?;
@@ -123,7 +125,7 @@ impl AiMemoryClient {
                 response_body = %body,
                 "outgoing response (error)"
             );
-            anyhow::bail!("upsert_memory failed: {status} {body}");
+            anyhow::bail!("set_name failed: {status} {body}");
         }
 
         tracing::info!(
