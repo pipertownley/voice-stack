@@ -615,6 +615,13 @@ impl SessionState {
             return;
         }
 
+        // `duration_ms` measures the whole segment, trailing VAD silence
+        // included, so it is never below VAD_MIN_SILENCE_DURATION_MS. With
+        // that at 800 and the floor at 500 the duration half of this gate
+        // cannot fire, and word_count does all the filtering — measured, not
+        // assumed. It is kept rather than deleted because it is dormant, not
+        // dead: lower VAD_MIN_SILENCE_DURATION_MS under 500 and it wakes up
+        // (segments of 608ms were observed at VAD=200).
         let duration_ms = audio
             .as_ref()
             .map_or(0, |a| audio_duration_ms(a, self.settings.vad.sample_rate));
