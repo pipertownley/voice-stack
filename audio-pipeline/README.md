@@ -244,13 +244,35 @@ The pipeline **never writes conversation turns to memory**. The agent does that.
 
 ## Tests
 
-`cargo test -p audio-pipeline` — 43 tests, all green, with two caveats. The
-integration tests **self-skip when their service isn't at the default localhost
-URL and still report `ok`**: `test_docker_whisper_transcription` prints
-`docker-whisper not available … skipping` and passes, having tested nothing. And
-when the services *are* up, `cargo test` **writes to the live Neo4j graph** —
-`ai_memory_integration` and the set-label tests create real `User` and `Fact`
-nodes named `integration-test`. The suite is not hermetic.
+`cargo test -p audio-pipeline` is hermetic: every test either is pure or spawns
+its own mock server on an ephemeral port. It touches no live service and writes
+to no graph.
+
+The two tests that need real services are `#[ignore]`d, and run deliberately:
+
+```bash
+docker compose up -d
+cargo test -p audio-pipeline -- --ignored
+```
+
+Both used to lie. They probed a default URL, printed `… skipping`, returned, and
+were counted as **passed** — `test_docker_whisper_transcription` had never
+transcribed a syllable, because its default `127.0.0.1:9000` is not where Whisper
+lives and nothing ever listened there. Meanwhile `ai_memory_integration` *did*
+reach ai-memory and left an `integration-test` `User` in the real graph on every
+run; five accumulated in a live database before anyone looked.
+
+Now an unreachable service is a **failure** — you asked for the test by name, so
+"could not run" is not a pass — and a skip is reported as `ignored` with its
+reason. They are worth running: they are the only un-faked proof that these
+endpoints exist and accept our payloads, which no mock can give you.
+
+`ai_memory_integration` still writes one `User` per deliberate run and cannot
+clean up (memory-service exposes no delete). Remove them with:
+
+```cypher
+MATCH (u:User) WHERE u.attributes_json CONTAINS 'integration-test' DETACH DELETE u
+```
 
 ## What is not covered here
 
