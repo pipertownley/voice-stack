@@ -11,6 +11,30 @@ from tool_results import tool_error
 logger = logging.getLogger(__name__)
 
 
+def attribute_turns(
+    turns: list[dict[str, Any]],
+) -> dict[str, list[dict[str, Any]]]:
+    """Group turns by the speaker responsible for each.
+
+    A user turn is attributed to its own speaker_id. The agent's replies are
+    attributed to the most recent user's speaker_id — the user it answered.
+
+    Behavior is preserved exactly from the pre-extraction loop, including a
+    known latent bug: a user turn whose speaker_id is missing resets attribution
+    to nobody, so that turn and the agent replies that follow it are dropped
+    until the next identified user turn. This is under review — see
+    .scratch/attribution/ — so do NOT pin that drop behavior as correct.
+    """
+    speakers: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    current_sid: str | None = None
+    for turn in turns:
+        if turn.get("role") == "user":
+            current_sid = turn.get("speaker_id")
+        if current_sid:
+            speakers[current_sid].append(turn)
+    return dict(speakers)
+
+
 class MemoryService:
     """Client for the memory service and conversation persistence."""
 
@@ -31,18 +55,7 @@ class MemoryService:
         agent_id: str | None = None,
         session_id: str = "_session_",
     ) -> None:
-        if not turns:
-            return
-
-        speakers: dict[str, list[dict[str, Any]]] = defaultdict(list)
-        current_sid: str | None = None
-        for turn in turns:
-            if turn.get("role") == "user":
-                current_sid = turn.get("speaker_id")
-            if current_sid:
-                speakers[current_sid].append(turn)
-
-        for sid, speaker_turns in speakers.items():
+        for sid, speaker_turns in attribute_turns(turns).items():
             payload = {
                 "session_id": session_id,
                 "turns": [

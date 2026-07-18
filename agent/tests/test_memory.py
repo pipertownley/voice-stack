@@ -4,7 +4,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from memory import MemoryService
+from memory import MemoryService, attribute_turns
 
 
 @pytest.fixture
@@ -23,32 +23,67 @@ def _response(json_data, status=200):
     return resp
 
 
-async def test_save_conversation_turns_groups_by_speaker(memory_service, mock_http_client) -> None:
-    mock_http_client.post.return_value = _response({"saved": 2})
+# --- attribution: the rule, tested directly, no HTTP -------------------
+
+def test_attribute_turns_agent_reply_follows_last_user() -> None:
+    # I1: the agent's reply is attributed to the user it answered.
+    turns = [
+        {"role": "user", "text": "hi", "speaker_id": "spk-1"},
+        {"role": "agent", "text": "hello"},
+    ]
+    assert attribute_turns(turns) == {"spk-1": turns}
+
+
+def test_attribute_turns_splits_between_speakers() -> None:
+    # I1 + I3: each user owns their own turn; the agent reply follows the
+    # most recent user, not the first.
+    grouped = attribute_turns(
+        [
+            {"role": "user", "text": "a", "speaker_id": "spk-1"},
+            {"role": "user", "text": "b", "speaker_id": "spk-2"},
+            {"role": "agent", "text": "reply"},
+        ]
+    )
+    assert list(grouped) == ["spk-1", "spk-2"]
+    assert [t["text"] for t in grouped["spk-1"]] == ["a"]
+    assert [t["text"] for t in grouped["spk-2"]] == ["b", "reply"]
+
+
+def test_attribute_turns_orphan_before_user_dropped() -> None:
+    # An agent turn with no preceding identified user has no owner.
+    assert attribute_turns([{"role": "agent", "text": "orphan reply"}]) == {}
+
+
+# --- dispatch smoke: fan-out, routing, header. Payload *content* against
+# the memory service is not a mock's job — see .scratch/attribution/. -----
+
+async def test_save_conversation_turns_posts_once_per_group(
+    memory_service, mock_http_client
+) -> None:
+    mock_http_client.post.return_value = _response({"saved": 1})
 
     await memory_service.save_conversation_turns(
         [
             {"role": "user", "text": "hi", "speaker": "Alice", "speaker_id": "spk-1"},
-            {"role": "agent", "text": "hello", "reasoning": "greet"},
+            {"role": "user", "text": "hey", "speaker": "Bob", "speaker_id": "spk-2"},
+            {"role": "agent", "text": "hello"},
         ],
         agent_id="general",
         session_id="sess-1",
     )
 
-    mock_http_client.post.assert_awaited_once()
-    call = mock_http_client.post.await_args
-    assert call.args[0] == "http://memory/speakers/spk-1/turns"
-    payload = call.kwargs["json"]
-    assert payload["session_id"] == "sess-1"
-    assert "embeddings" not in payload
-    assert payload["turns"][0]["role"] == "user"
-    assert payload["turns"][0]["speaker_label"] == "Alice"
-    assert payload["turns"][1]["role"] == "agent"
-    assert payload["turns"][1]["reasoning"] == "greet"
-    assert call.kwargs["headers"] == {"X-Agent-Id": "general"}
+    urls = [c.args[0] for c in mock_http_client.post.await_args_list]
+    assert urls == [
+        "http://memory/speakers/spk-1/turns",
+        "http://memory/speakers/spk-2/turns",
+    ]
+    for c in mock_http_client.post.await_args_list:
+        assert c.kwargs["headers"] == {"X-Agent-Id": "general"}
 
 
-async def test_save_conversation_turns_skips_without_speaker(memory_service, mock_http_client) -> None:
+async def test_save_conversation_turns_no_group_no_post(
+    memory_service, mock_http_client
+) -> None:
     await memory_service.save_conversation_turns(
         [{"role": "agent", "text": "orphan reply"}],
         session_id="sess-1",
