@@ -132,3 +132,15 @@ caller of the `/context` endpoint.
 **Test data here must be text no human would say.** These tests share the real
 graph, and plausible values against a live database is a bad habit — cleanup is a
 `DETACH DELETE` of the speaker, so nothing shared is at risk now, but keep it up.
+
+## Agent skills
+
+### Issue tracker
+
+Issues and specs live as markdown files under `.scratch/<feature>/` (no git remote;
+local-markdown workflow). See `docs/agents/issue-tracker.md`.
+
+### Domain docs
+
+Multi-context — a root `CONTEXT-MAP.md` points at a per-service `CONTEXT.md`
+(one per bounded service). See `docs/agents/domain.md`.
