@@ -69,7 +69,7 @@ async def test_context_routes_by_relation(api_client, graph):
     # relation given -> only that relation's edges, found by edge type (not by
     # the entity's name). The rest of the profile stays shut, and no turns are
     # stapled on: facts and transcript stay separate.
-    graph.profile = {"name": "Piper", "edges": []}
+    graph.name = "Piper"  # get_name derives this off the turns
     graph.edges_by_relation_result = [{"relation": "WORKS_AS", "name": "plumber"}]
     graph.search_result = [{"role": "user", "speaker_label": "Piper", "text": "the pizza place"}]
 
@@ -84,7 +84,6 @@ async def test_context_routes_by_relation(api_client, graph):
 
 async def test_context_routes_by_entity(api_client, graph):
     # entity given -> edges matched by the entity's name, via edges_matching.
-    graph.profile = {"name": "Piper", "edges": []}
     graph.edges_matching_result = [{"relation": "ENJOYS", "name": "fishing", "score": 1.0}]
 
     resp = await api_client.get(f"/speakers/{SPEAKER}/context", params={"entity": "fishing"})
@@ -97,8 +96,8 @@ async def test_context_routes_by_entity(api_client, graph):
 async def test_context_without_args_returns_whole_profile(api_client, graph):
     # No relation, no entity -> the whole typed profile: name and every edge.
     # Bounded because typed facts are few, not a turn dump.
+    graph.name = "Piper"  # get_name derives this off the turns
     graph.profile = {
-        "name": "Piper",
         "edges": [
             {"relation": "LIVES_IN", "name": "fort collins", "kind": "place"},
             {"relation": "ENJOYS", "name": "fishing", "kind": "activity"},
@@ -111,12 +110,6 @@ async def test_context_without_args_returns_whole_profile(api_client, graph):
     assert "enjoys fishing" in context
     assert graph.searched == []
     assert graph.matched == [] and graph.by_relation == []
-
-
-async def test_set_name_routes(api_client, graph):
-    resp = await api_client.put(f"/speakers/{SPEAKER}/name", json={"name": "Piper"})
-    assert resp.status_code == 200
-    assert graph.names[SPEAKER] == "Piper"
 
 
 async def test_assert_routes_and_normalizes_relation(api_client, graph):

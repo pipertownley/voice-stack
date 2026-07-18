@@ -171,21 +171,24 @@ class Graph:
 
     # --- speaker profile --------------------------------------------------
 
-    async def set_name(self, speaker_id: str, name: str) -> None:
-        await self._run(
+    async def get_name(self, speaker_id: str) -> str | None:
+        """The speaker's name, read off their turns — the label the voice service
+        stamped on each one.
+
+        No name is stored on the Speaker node; the turn stream is the one home.
+        The most recent real label wins, so a rename lands the moment they next
+        speak. The placeholder labels an unidentified speaker carries are ignored.
+        """
+        records = await self._run(
             """
-            MERGE (s:Speaker {id: $sid})
-              ON CREATE SET s.created_at = $now
-            SET s.name = $name
+            MATCH (s:Speaker {id: $sid})-[:HAS_TURN]->(t:Turn)
+            WHERE t.speaker_label IS NOT NULL
+              AND NOT t.speaker_label IN ['Unknown', 'Unknown User']
+            RETURN t.speaker_label AS name
+            ORDER BY t.ts DESC
+            LIMIT 1
             """,
             sid=speaker_id,
-            name=name,
-            now=_now_iso(),
-        )
-
-    async def get_name(self, speaker_id: str) -> str | None:
-        records = await self._run(
-            "MATCH (s:Speaker {id: $sid}) RETURN s.name AS name", sid=speaker_id
         )
         return records[0]["name"] if records else None
 
@@ -228,20 +231,20 @@ class Graph:
         )
 
     async def get_profile(self, speaker_id: str) -> dict:
+        """The speaker's typed edges. The name is not here — it lives on the
+        turns; read it with get_name."""
         records = await self._run(
             """
             MATCH (s:Speaker {id: $sid})
             OPTIONAL MATCH (s)-[r]->(e:Entity)
-            RETURN s.name AS name,
-                   collect({relation: type(r), name: e.name, kind: e.kind}) AS edges
+            RETURN collect({relation: type(r), name: e.name, kind: e.kind}) AS edges
             """,
             sid=speaker_id,
         )
         if not records:
-            return {"name": None, "edges": []}
-        row = records[0]
-        edges = [e for e in row["edges"] if e["relation"] is not None]
-        return {"name": row["name"], "edges": edges}
+            return {"edges": []}
+        edges = [e for e in records[0]["edges"] if e["relation"] is not None]
+        return {"edges": edges}
 
     async def edges_by_relation(self, speaker_id: str, relation: str) -> list[dict]:
         """The speaker's edges of one relation type — 'what's my job' -> WORKS_AS.
@@ -302,16 +305,8 @@ class Graph:
         rewire in a graph; the old JSON model needed hand-written merge Cypher
         reaching into a private client to fake it.
         """
-        # Name: keep the target's if it has one, else adopt the source's.
-        await self._run(
-            """
-            MATCH (src:Speaker {id: $source})
-            MATCH (tgt:Speaker {id: $target})
-            SET tgt.name = coalesce(tgt.name, src.name)
-            """,
-            source=source,
-            target=target,
-        )
+        # No name to carry: it rides on the turns, which move below, so the
+        # merged speaker's name follows their conversation automatically.
 
         # Turns.
         await self._run(

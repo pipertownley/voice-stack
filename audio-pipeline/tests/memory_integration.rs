@@ -6,31 +6,27 @@ use audio_pipeline::config::MemoryConfig;
 use reqwest::Client;
 use uuid::Uuid;
 
-/// Exercises the memory surface the pipeline uses: storing the speaker's
-/// name and following a merge. Un-faked on purpose — `memory_client_test`
-/// proves we call the endpoints correctly against a mock, which can never
-/// prove the endpoints exist or accept our payloads. This is that proof.
+/// Exercises the memory surface the pipeline still uses: following a voice
+/// merge. Un-faked on purpose — `memory_client_test` proves we call the
+/// endpoint correctly against a mock, which can never prove the endpoint
+/// exists or accepts our payload. This is that proof.
 ///
-/// `#[ignore]` because it **writes to whatever graph it is pointed at**, and
-/// the default is the live one. A plain `cargo test` left an
-/// `integration-test` User behind on every single run; five of them
-/// accumulated in a real database before anyone noticed, because a passing
-/// suite says nothing about what it did on the way.
+/// The name is no longer written from here — it rides on every turn as the
+/// speaker label and memory derives it — so the merge is the only memory call
+/// the set-label flow makes.
 ///
-/// Run deliberately, against a graph you are willing to dirty:
+/// `#[ignore]` because it talks to whatever graph it is pointed at, and the
+/// default is the live one. Merging two unseen speaker ids is a no-op in the
+/// graph (both MATCHes miss), so unlike the old set_name version this leaves
+/// nothing behind.
+///
+/// Run deliberately, against a running stack:
 ///
 ///     docker compose up -d
 ///     cargo test -p audio-pipeline -- --ignored
-///
-/// It does NOT clean up after itself, and cannot: memory-service exposes no
-/// delete. Each deliberate run leaves one User named `integration-test`,
-/// removable with
-///
-///     MATCH (u:User) WHERE u.attributes_json CONTAINS 'integration-test'
-///     DETACH DELETE u
 #[tokio::test]
-#[ignore = "writes to a live memory graph; run with --ignored"]
-async fn test_set_name_and_merge() {
+#[ignore = "talks to a live memory graph; run with --ignored"]
+async fn test_merge_speakers_live() {
     let url = env::var("MEMORY_TEST_URL").unwrap_or_else(|_| "http://127.0.0.1:3000".into());
     let agent_id =
         env::var("MEMORY_TEST_AGENT_ID").unwrap_or_else(|_| "audio-pipeline-test".into());
@@ -55,14 +51,9 @@ async fn test_set_name_and_merge() {
     };
     let client = MemoryClient::new(Client::new(), config);
 
-    // Speaker ids are opaque to memory now — no speakers table, no FK.
+    // Speaker ids are opaque to memory — no speakers table, no FK.
     let source = Uuid::new_v4();
     let target = Uuid::new_v4();
-
-    client
-        .set_name(source, "integration-test", Uuid::nil(), Uuid::nil())
-        .await
-        .expect("set_name for an unseen speaker id should succeed");
 
     client
         .merge_speakers(source, target, Uuid::nil(), Uuid::nil())

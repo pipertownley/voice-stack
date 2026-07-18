@@ -69,6 +69,26 @@ async def _relation_names(store, speaker_id: str, relation: str) -> list[str]:
     return [r["name"] for r in records]
 
 
+async def _seed_named_turn(store, speaker_id: str, name: str, ts: float = 1.0) -> None:
+    """Give a speaker a name the way production does — a turn carrying the voice
+    label. The name is derived from the turn stream now, not a node property, so
+    a test establishes a name by putting a labelled turn on the speaker.
+    """
+    await store.graph._run(
+        """
+        MERGE (s:Speaker {id: $sid})
+        CREATE (t:Turn {id: $tid, speaker_id: $sid, role: 'user',
+                        speaker_label: $name, text: $name, ts: $ts,
+                        extracted: true})
+        MERGE (s)-[:HAS_TURN]->(t)
+        """,
+        sid=speaker_id,
+        tid=f"{speaker_id}-name-{name}",
+        name=name,
+        ts=ts,
+    )
+
+
 async def test_a_turn_is_embedded_and_searchable(store, speaker_id):
     """The one capability we kept from the old library: episodic recall.
 
@@ -196,7 +216,7 @@ async def test_merging_folds_provisional_into_canonical(store, speaker_id):
     canon_hobby = f"contract canon hobby {uuid.uuid4()}"
     prov_hobby = f"contract prov hobby {uuid.uuid4()}"
     try:
-        await store.set_name(speaker_id, "Quenby")
+        await _seed_named_turn(store, speaker_id, "Quenby")
         await store.assert_fact(speaker_id, "ENJOYS", canon_hobby, "activity")
         await store.assert_fact(prov, "WORKS_AS", "pearl diver", "occupation")
         await store.assert_fact(prov, "ENJOYS", prov_hobby, "activity")
@@ -241,7 +261,7 @@ async def test_recall_routes_by_relation_entity_or_whole_profile(store, speaker_
     job = f"quballa-{uuid.uuid4().hex[:8]}"  # single-word keys, cleanly matchable
     hobby = f"znorbling-{uuid.uuid4().hex[:8]}"
     try:
-        await store.set_name(speaker_id, "Vexil")
+        await _seed_named_turn(store, speaker_id, "Vexil")
         await store.assert_fact(speaker_id, "LIVES_IN", "zathering", "place")
         await store.assert_fact(speaker_id, "WORKS_AS", job, "occupation")
         await store.assert_fact(speaker_id, "ENJOYS", hobby, "activity")

@@ -60,16 +60,6 @@ async fn spawn_fake_memory(log: CallLog, fail_merge: bool) -> u16 {
                     }
                 }
             }),
-        )
-        .route(
-            "/speakers/{id}/name",
-            axum::routing::put(move |Path(id): Path<String>, Json(body): Json<serde_json::Value>| {
-                let log = log.clone();
-                async move {
-                    log.lock().await.push(format!("memory.name {id} {}", body["name"]));
-                    Json(json!({"status": "ok"}))
-                }
-            }),
         );
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let port = listener.local_addr().expect("addr").port();
@@ -167,7 +157,6 @@ async fn test_set_label_merge_orchestration() {
         &[
             format!("voice.label {source} \"Alice\""),
             format!("memory.merge {source} -> {canonical}"),
-            format!("memory.name {canonical} \"Alice\""),
         ]
     );
 }
@@ -194,13 +183,9 @@ async fn test_set_label_without_merge_skips_memory_merge() {
 
     assert_eq!(resp.status(), 200);
     let calls = log.lock().await;
-    assert_eq!(
-        calls.as_slice(),
-        &[
-            format!("voice.label {id} \"Alice\""),
-            format!("memory.name {id} \"Alice\""),
-        ]
-    );
+    // Not merged -> the set-label flow touches memory not at all now: the name
+    // is not written here, it rides on the turns.
+    assert_eq!(calls.as_slice(), &[format!("voice.label {id} \"Alice\"")]);
 }
 
 #[tokio::test]

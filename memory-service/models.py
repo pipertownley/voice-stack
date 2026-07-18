@@ -25,10 +25,6 @@ class SearchRequest(BaseModel):
     limit: int = 10
 
 
-class SetNameRequest(BaseModel):
-    name: str
-
-
 class AssertRequest(BaseModel):
     """Explicit write: the agent asserts one typed fact about the speaker."""
 

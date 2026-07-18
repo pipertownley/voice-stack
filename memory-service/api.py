@@ -8,7 +8,7 @@ from fastapi import FastAPI, Request
 
 from log_config import get_logger, reset_trace_ids, set_trace_ids
 from memory import MemoryStore, build_store
-from models import AssertRequest, SaveTurnsRequest, SearchRequest, SetNameRequest
+from models import AssertRequest, SaveTurnsRequest, SearchRequest
 from sweep import ExtractionSweeper
 
 logger = get_logger(__name__)
@@ -98,11 +98,6 @@ def create_app(store: MemoryStore | None = None) -> FastAPI:
             speaker_id, relation, entity
         )
         return {"context": context}
-
-    @app.put("/speakers/{speaker_id}/name")
-    async def set_name(speaker_id: str, payload: SetNameRequest, request: Request):
-        await request.app.state.store.set_name(speaker_id, payload.name)
-        return {"status": "ok"}
 
     @app.post("/speakers/{speaker_id}/assert")
     async def assert_fact(speaker_id: str, payload: AssertRequest, request: Request):

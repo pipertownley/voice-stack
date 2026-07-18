@@ -19,14 +19,14 @@ class FakeGraph:
         self.saved_turns = []
         self.searched = []
         self.upserts = []
-        self.names = {}
+        self.name = None  # what get_name derives off the turns
         self.merged = []
         self.marked = []
         self.matched = []
         self.by_relation = []
         # Configurable returns:
         self.search_result = []
-        self.profile = {"name": None, "edges": []}
+        self.profile = {"edges": []}
         self.edges_matching_result = []
         self.edges_by_relation_result = []
         self.backlog_data = []
@@ -42,11 +42,8 @@ class FakeGraph:
         self.searched.append({"speaker_id": speaker_id, "vec": query_vec, "limit": limit})
         return self.search_result
 
-    async def set_name(self, speaker_id, name):
-        self.names[speaker_id] = name
-
     async def get_name(self, speaker_id):
-        return self.names.get(speaker_id)
+        return self.name
 
     async def upsert_relation(self, speaker_id, relation, kind, obj, source_turn=None):
         self.upserts.append(

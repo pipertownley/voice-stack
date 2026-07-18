@@ -76,10 +76,9 @@ class MemoryStore:
         in the turn search, not here — facts and transcript stay separate.
         """
         parts: list[str] = []
-        profile = await self.graph.get_profile(speaker_id)
-
-        if profile["name"]:
-            parts.append(f"The speaker's name is {profile['name']}.")
+        name = await self.graph.get_name(speaker_id)
+        if name:
+            parts.append(f"The speaker's name is {name}.")
 
         relation = (relation or "").strip().upper()
         if relation:
@@ -89,6 +88,7 @@ class MemoryStore:
             rows = await self.graph.edges_matching(speaker_id, entity, limit=8)
             facts = [(r["relation"], r["name"]) for r in rows]
         else:
+            profile = await self.graph.get_profile(speaker_id)
             facts = [(e["relation"], e["name"]) for e in profile["edges"]]
 
         seen: set[tuple[str, str]] = set()
@@ -105,9 +105,6 @@ class MemoryStore:
         return "\n\n".join(parts)
 
     # --- profile writes ---------------------------------------------------
-
-    async def set_name(self, speaker_id: str, name: str) -> None:
-        await self.graph.set_name(speaker_id, name)
 
     async def assert_fact(
         self, speaker_id: str, relation: str, obj: str, kind: str = "thing"

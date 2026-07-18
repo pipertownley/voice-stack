@@ -37,7 +37,8 @@ struct SetLabelRequest {
 
 /// Label a speaker in the voice-identity service, then bring the memory side
 /// along: if the label collided and merged, reassign the source speaker's
-/// memories to the canonical id, and record the name as a `user_name` fact.
+/// memories to the canonical id. The name itself is not written here — it rides
+/// on every turn as the speaker label, and memory derives it from there.
 async fn set_speaker_label(
     State(state): State<AppState>,
     Json(req): Json<SetLabelRequest>,
@@ -87,21 +88,6 @@ async fn set_speaker_label(
                     })),
                 );
             }
-        }
-
-        if let Err(e) = state
-            .memory
-            .set_name(outcome.canonical_id, &req.label, nil, nil)
-            .await
-        {
-            tracing::error!(error = %e, "storing speaker name failed; retry set-label");
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({
-                    "error": "storing speaker name failed",
-                    "speaker_id": outcome.canonical_id,
-                })),
-            );
         }
     }
 
