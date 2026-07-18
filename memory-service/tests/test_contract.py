@@ -20,6 +20,7 @@ import uuid
 
 import pytest
 
+from memory import Fact
 from models import TurnIn
 
 pytestmark = pytest.mark.asyncio
@@ -120,9 +121,9 @@ async def test_a_single_valued_fact_is_corrected(store, speaker_id):
         await store.assert_fact(speaker_id, "WORKS_AS", "farrier", "occupation")
 
         assert await _relation_names(store, speaker_id, "WORKS_AS") == ["farrier"]
-        context = await store.build_context(speaker_id, relation="WORKS_AS")
-        assert "farrier" in context
-        assert "glassblower" not in context
+        facts = (await store.recall(speaker_id, relation="WORKS_AS")).facts
+        assert Fact("WORKS_AS", "farrier") in facts
+        assert Fact("WORKS_AS", "glassblower") not in facts
     finally:
         await _purge(store, speaker_id)
 
@@ -175,8 +176,12 @@ async def test_housemates_share_the_entity_not_the_edge(store, speaker_id):
         )
         # Recall the shared activity by naming it as the entity: the owner's
         # edge surfaces, the housemate who dropped their edge gets nothing.
-        assert shared in await store.build_context(speaker_id, entity=shared)
-        assert shared not in await store.build_context(other, entity=shared)
+        assert Fact("ENJOYS", shared) in (
+            await store.recall(speaker_id, entity=shared)
+        ).facts
+        assert Fact("ENJOYS", shared) not in (
+            await store.recall(other, entity=shared)
+        ).facts
     finally:
         await _purge(store, speaker_id)
         await _purge(store, other)
@@ -267,28 +272,30 @@ async def test_recall_routes_by_relation_entity_or_whole_profile(store, speaker_
         await store.assert_fact(speaker_id, "ENJOYS", hobby, "activity")
 
         # By relation: the category finds the fact whatever it is called.
-        on_job = await store.build_context(speaker_id, relation="WORKS_AS")
-        assert job in on_job, "relation routing did not surface the job"
-        assert hobby not in on_job, "a different relation leaked in"
+        on_job = (await store.recall(speaker_id, relation="WORKS_AS")).facts
+        assert Fact("WORKS_AS", job) in on_job, "relation routing did not surface the job"
+        assert Fact("ENJOYS", hobby) not in on_job, "a different relation leaked in"
 
-        on_hobby = await store.build_context(speaker_id, relation="ENJOYS")
-        assert hobby in on_hobby
-        assert job not in on_hobby
+        on_hobby = (await store.recall(speaker_id, relation="ENJOYS")).facts
+        assert Fact("ENJOYS", hobby) in on_hobby
+        assert Fact("WORKS_AS", job) not in on_hobby
 
         # By entity: a thing named directly still matches by name.
-        by_name = await store.build_context(speaker_id, entity=job)
-        assert job in by_name
+        by_name = (await store.recall(speaker_id, entity=job)).facts
+        assert Fact("WORKS_AS", job) in by_name
 
         # The category word as an entity term must NOT find it — that lexical
         # miss is the whole reason relation routing exists.
-        assert job not in await store.build_context(speaker_id, entity="job")
+        assert Fact("WORKS_AS", job) not in (
+            await store.recall(speaker_id, entity="job")
+        ).facts
 
         # No argument: the whole typed profile — name and every fact.
-        whole = await store.build_context(speaker_id)
-        assert "Vexil" in whole
-        assert job in whole and hobby in whole and "zathering" in whole, (
-            "the no-argument read must return the whole profile"
-        )
+        whole = await store.recall(speaker_id)
+        assert whole.name == "Vexil"
+        assert {Fact("WORKS_AS", job), Fact("ENJOYS", hobby), Fact("LIVES_IN", "zathering")} <= set(
+            whole.facts
+        ), "the no-argument read must return the whole profile"
     finally:
         await _purge(store, speaker_id)
 
@@ -322,8 +329,8 @@ async def test_saving_turns_then_extracting_forms_typed_facts(store, speaker_id)
         formed = await store.extract_for(speaker_id)
         assert formed >= 1, "extraction produced no typed facts from a fact-dense turn"
 
-        context = await store.build_context(speaker_id, relation="WORKS_AS")
-        assert "lighthouse keeper" in context
+        facts = (await store.recall(speaker_id, relation="WORKS_AS")).facts
+        assert Fact("WORKS_AS", "lighthouse keeper") in facts
     finally:
         await _purge(store, speaker_id)
 

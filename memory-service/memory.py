@@ -6,6 +6,7 @@ behind the conversation, on the sweep's schedule, never on the request path.
 """
 
 import uuid
+from dataclasses import dataclass
 
 from embeddings import Embedder
 from extraction import Extractor
@@ -14,6 +15,45 @@ from log_config import get_logger
 from schema import DEFAULT_KIND, RELATIONS
 
 logger = get_logger(__name__)
+
+
+@dataclass(frozen=True)
+class Fact:
+    """One typed edge, in recall's own vocabulary: the speaker <relation> <object>."""
+
+    relation: str  # the graph relation type, e.g. "WORKS_AS"
+    object: str  # the entity's name, e.g. "farrier"
+
+
+@dataclass(frozen=True)
+class Recall:
+    """What recall knows about a speaker: their name and their matching facts.
+
+    The result of a recall, before any prose. Tests assert on this; `render`
+    turns it into the string the agent reads.
+    """
+
+    name: str | None
+    facts: list[Fact]
+
+
+def render(recall: Recall) -> str:
+    """Turn a Recall into the prose the agent reads.
+
+    The one place recall becomes English: the name sentence, then each fact as
+    "<phrase> <object>" using the relation's reading from schema. A relation not
+    in the vocabulary falls back to its lowercased type rather than crashing.
+    """
+    parts: list[str] = []
+    if recall.name:
+        parts.append(f"The speaker's name is {recall.name}.")
+    lines = []
+    for f in recall.facts:
+        phrase = RELATIONS[f.relation].phrase if f.relation in RELATIONS else f.relation.lower()
+        lines.append(f"- {phrase} {f.object}")
+    if lines:
+        parts.append("Known about the speaker:\n" + "\n".join(lines))
+    return "\n\n".join(parts)
 
 
 class MemoryStore:
@@ -56,10 +96,10 @@ class MemoryStore:
 
     # --- recall -----------------------------------------------------------
 
-    async def build_context(
+    async def recall(
         self, speaker_id: str, relation: str = "", entity: str = ""
-    ) -> str:
-        """Assemble what the agent should know about this speaker, by how it asked.
+    ) -> Recall:
+        """What the agent should know about this speaker, by how it asked.
 
         Recall speaks the graph's own vocabulary, and the query picks the shape:
           - relation given -> that relation's edges. "What's my job" -> WORKS_AS,
@@ -70,39 +110,37 @@ class MemoryStore:
             honest "what do you know about me": bounded because typed facts are
             few, not a turn dump.
 
-        The name always rides along. No relation is hardcoded to always surface;
-        a fact appears because it was asked for by relation, matched by name, or
-        because the no-argument profile read includes it. Episodic wording lives
-        in the turn search, not here — facts and transcript stay separate.
+        Returns structured facts, deduped, with the name riding along. No relation
+        is hardcoded to always surface; a fact appears because it was asked for by
+        relation, matched by name, or included in the no-argument profile read.
+        Prose is `render`'s job; episodic wording lives in the turn search, not
+        here — facts and transcript stay separate.
         """
-        parts: list[str] = []
         name = await self.graph.get_name(speaker_id)
-        if name:
-            parts.append(f"The speaker's name is {name}.")
 
         relation = (relation or "").strip().upper()
         if relation:
             rows = await self.graph.edges_by_relation(speaker_id, relation)
-            facts = [(r["relation"], r["name"]) for r in rows]
         elif entity:
             rows = await self.graph.edges_matching(speaker_id, entity, limit=8)
-            facts = [(r["relation"], r["name"]) for r in rows]
         else:
-            profile = await self.graph.get_profile(speaker_id)
-            facts = [(e["relation"], e["name"]) for e in profile["edges"]]
+            rows = (await self.graph.get_profile(speaker_id))["edges"]
 
         seen: set[tuple[str, str]] = set()
-        lines = []
-        for rel, name in facts:
-            if (rel, name) in seen:
+        facts: list[Fact] = []
+        for r in rows:
+            key = (r["relation"], r["name"])
+            if key in seen:
                 continue
-            seen.add((rel, name))
-            phrase = RELATIONS[rel].phrase if rel in RELATIONS else rel.lower()
-            lines.append(f"- {phrase} {name}")
-        if lines:
-            parts.append("Known about the speaker:\n" + "\n".join(lines))
+            seen.add(key)
+            facts.append(Fact(relation=r["relation"], object=r["name"]))
+        return Recall(name=name, facts=facts)
 
-        return "\n\n".join(parts)
+    async def build_context(
+        self, speaker_id: str, relation: str = "", entity: str = ""
+    ) -> str:
+        """The prose an agent reads: recall this speaker, then render it."""
+        return render(await self.recall(speaker_id, relation, entity))
 
     # --- profile writes ---------------------------------------------------
 
