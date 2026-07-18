@@ -23,10 +23,12 @@ class FakeGraph:
         self.merged = []
         self.marked = []
         self.matched = []
+        self.by_relation = []
         # Configurable returns:
         self.search_result = []
         self.profile = {"name": None, "edges": []}
         self.edges_matching_result = []
+        self.edges_by_relation_result = []
         self.backlog_data = []
         self.unextracted = []
 
@@ -57,6 +59,10 @@ class FakeGraph:
     async def edges_matching(self, speaker_id, topic, limit):
         self.matched.append({"speaker_id": speaker_id, "topic": topic, "limit": limit})
         return self.edges_matching_result
+
+    async def edges_by_relation(self, speaker_id, relation):
+        self.by_relation.append({"speaker_id": speaker_id, "relation": relation})
+        return self.edges_by_relation_result
 
     async def merge(self, source, target):
         self.merged.append((source, target))

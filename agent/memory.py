@@ -127,13 +127,17 @@ class MemoryService:
             logger.warning("remember failed: %s", e)
             return tool_error("saving what the speaker told you")
 
-    async def get_context(self, speaker_id: str, query: str = "") -> str:
+    async def get_context(
+        self, speaker_id: str, relation: str = "", entity: str = ""
+    ) -> str:
         if not speaker_id:
             return ""
         try:
             params: dict[str, Any] = {}
-            if query:
-                params["query"] = query
+            if relation:
+                params["relation"] = relation
+            if entity:
+                params["entity"] = entity
             response = await self.http_client.get(
                 self._speaker_url(speaker_id, "/context"),
                 params=params,

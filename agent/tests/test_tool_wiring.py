@@ -25,6 +25,16 @@ TOOLS_MD = AGENTS_DIR / "_shared" / "TOOLS.md"
 
 TOOL_NAMES = {t["function"]["name"] for t in TOOLS}
 
+# Snake_case tokens that appear in the prose but are not tools: the relation
+# vocabulary the recall/remember tools expose as enum values (works_as,
+# lives_in, ...). Derived from the schemas so a new relation stays covered.
+RELATION_VALUES = {
+    v
+    for t in TOOLS
+    for prop in t["function"]["parameters"].get("properties", {}).values()
+    for v in prop.get("enum", [])
+}
+
 
 @pytest.fixture
 def tool_service_for_wiring() -> ToolService:
@@ -100,5 +110,5 @@ def test_prompt_names_only_real_tools() -> None:
     prose = TOOLS_MD.read_text()
     mentioned = set(re.findall(r"\b[a-z]+(?:_[a-z]+)+\b", prose))
 
-    unknown = mentioned - TOOL_NAMES
+    unknown = mentioned - TOOL_NAMES - RELATION_VALUES
     assert not unknown, f"TOOLS.md names things that are not tools: {unknown}"

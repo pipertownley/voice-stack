@@ -100,7 +100,7 @@ async def test_a_single_valued_fact_is_corrected(store, speaker_id):
         await store.assert_fact(speaker_id, "WORKS_AS", "farrier", "occupation")
 
         assert await _relation_names(store, speaker_id, "WORKS_AS") == ["farrier"]
-        context = await store.build_context(speaker_id, query="farrier")
+        context = await store.build_context(speaker_id, relation="WORKS_AS")
         assert "farrier" in context
         assert "glassblower" not in context
     finally:
@@ -153,10 +153,10 @@ async def test_housemates_share_the_entity_not_the_edge(store, speaker_id):
             sid=other,
             n=shared,
         )
-        # Recall the shared activity by naming it as the topic: the owner's
+        # Recall the shared activity by naming it as the entity: the owner's
         # edge surfaces, the housemate who dropped their edge gets nothing.
-        assert shared in await store.build_context(speaker_id, query=shared)
-        assert shared not in await store.build_context(other, query=shared)
+        assert shared in await store.build_context(speaker_id, entity=shared)
+        assert shared not in await store.build_context(other, entity=shared)
     finally:
         await _purge(store, speaker_id)
         await _purge(store, other)
@@ -221,13 +221,22 @@ async def test_merging_folds_provisional_into_canonical(store, speaker_id):
         await _purge(store, prov)
 
 
-async def test_recall_is_scoped_to_the_topic(store, speaker_id):
-    """Recall walks from the speaker to the facts that match the topic — only.
+async def test_recall_routes_by_relation_entity_or_whole_profile(store, speaker_id):
+    """Recall speaks the graph's vocabulary; the query picks the shape.
 
-    A speaker with facts on two unrelated topics recalls each only under its own
-    topic. Location is ambient and rides along with no topic at all; the rest of
-    the profile stays shut until asked for. This is the behavior the housemate
-    walk and the whole-profile dump both got wrong.
+    This replaces the topic-scoped ambient test and inverts two of its beliefs.
+    There, a category word could not find its fact — the job was stored as its
+    value and matched only by name — and a no-argument call returned name +
+    location only. Here:
+      - relation routes on edge type, so "what's my job" finds WORKS_AS whatever
+        the job is called — the exact miss that motivated this change;
+      - entity still matches a thing by its name;
+      - no argument returns the whole typed profile, deliberately.
+
+    A future failure means recall regressed toward the old shape: if the
+    category-word-as-entity assertion starts passing the fact through, or the
+    no-argument read goes back to hiding facts, memory can no longer answer
+    "what do I do" — which is the whole reason for relation routing.
     """
     job = f"quballa-{uuid.uuid4().hex[:8]}"  # single-word keys, cleanly matchable
     hobby = f"znorbling-{uuid.uuid4().hex[:8]}"
@@ -237,19 +246,29 @@ async def test_recall_is_scoped_to_the_topic(store, speaker_id):
         await store.assert_fact(speaker_id, "WORKS_AS", job, "occupation")
         await store.assert_fact(speaker_id, "ENJOYS", hobby, "activity")
 
-        on_job = await store.build_context(speaker_id, query=job)
-        assert job in on_job, "the job did not surface under its own topic"
-        assert hobby not in on_job, "an unrelated fact leaked into topic recall"
+        # By relation: the category finds the fact whatever it is called.
+        on_job = await store.build_context(speaker_id, relation="WORKS_AS")
+        assert job in on_job, "relation routing did not surface the job"
+        assert hobby not in on_job, "a different relation leaked in"
 
-        on_hobby = await store.build_context(speaker_id, query=hobby)
+        on_hobby = await store.build_context(speaker_id, relation="ENJOYS")
         assert hobby in on_hobby
         assert job not in on_hobby
 
-        # No topic: name and location only — never the accumulating facts.
-        ambient = await store.build_context(speaker_id, query="")
-        assert "Vexil" in ambient
-        assert "zathering" in ambient, "location is ambient and must always show"
-        assert job not in ambient and hobby not in ambient, "no-topic recall dumped the drawer"
+        # By entity: a thing named directly still matches by name.
+        by_name = await store.build_context(speaker_id, entity=job)
+        assert job in by_name
+
+        # The category word as an entity term must NOT find it — that lexical
+        # miss is the whole reason relation routing exists.
+        assert job not in await store.build_context(speaker_id, entity="job")
+
+        # No argument: the whole typed profile — name and every fact.
+        whole = await store.build_context(speaker_id)
+        assert "Vexil" in whole
+        assert job in whole and hobby in whole and "zathering" in whole, (
+            "the no-argument read must return the whole profile"
+        )
     finally:
         await _purge(store, speaker_id)
 
@@ -283,7 +302,7 @@ async def test_saving_turns_then_extracting_forms_typed_facts(store, speaker_id)
         formed = await store.extract_for(speaker_id)
         assert formed >= 1, "extraction produced no typed facts from a fact-dense turn"
 
-        context = await store.build_context(speaker_id, query="lighthouse keeper")
+        context = await store.build_context(speaker_id, relation="WORKS_AS")
         assert "lighthouse keeper" in context
     finally:
         await _purge(store, speaker_id)

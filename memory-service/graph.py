@@ -243,15 +243,35 @@ class Graph:
         edges = [e for e in row["edges"] if e["relation"] is not None]
         return {"name": row["name"], "edges": edges}
 
+    async def edges_by_relation(self, speaker_id: str, relation: str) -> list[dict]:
+        """The speaker's edges of one relation type — 'what's my job' -> WORKS_AS.
+
+        Routes on the relation, not on the entity's name, so a category question
+        finds the fact whatever the stored value is called. The relation is
+        validated against the closed set before it is interpolated into the
+        query by name, the same rule every write follows.
+        """
+        if relation not in RELATIONS:
+            return []
+        records = await self._run(
+            f"""
+            MATCH (s:Speaker {{id: $sid}})-[r:{relation}]->(e:Entity)
+            RETURN type(r) AS relation, e.name AS name
+            ORDER BY coalesce(r.since, '') DESC
+            """,
+            sid=speaker_id,
+        )
+        return [dict(r) for r in records]
+
     async def edges_matching(
         self, speaker_id: str, topic: str, limit: int
     ) -> list[dict]:
-        """The speaker's own facts whose entity matches a topic.
+        """The speaker's own facts whose entity matches a topic by name.
 
-        The one-hop walk that makes recall topic-scoped: from the speaker, out to
-        the things they relate to, kept to those whose name matches the topic in
-        the full-text index. Only this speaker's edges — no other people. The
-        entity is a canonical key, so this is a lexical match, not a vector one.
+        Routes on the entity's name: from the speaker, out to the things they
+        relate to, kept to those whose name matches the term in the full-text
+        index. Only this speaker's edges — no other people. Use when the speaker
+        names a thing ("fishing"); use edges_by_relation for a category ("job").
         """
         topic = _lucene_escape(topic)
         if not topic:

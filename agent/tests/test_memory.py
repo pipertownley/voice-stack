@@ -88,11 +88,11 @@ async def test_recall_topic_no_matches(memory_service, mock_http_client) -> None
 async def test_get_context_fetches_and_unwraps(memory_service, mock_http_client) -> None:
     mock_http_client.get.return_value = _response({"context": "The speaker's name is Alice."})
 
-    result = await memory_service.get_context("spk-1", query="hello")
+    result = await memory_service.get_context("spk-1", relation="works_as")
 
     call = mock_http_client.get.await_args
     assert call.args[0] == "http://memory/speakers/spk-1/context"
-    assert call.kwargs["params"] == {"query": "hello"}
+    assert call.kwargs["params"] == {"relation": "works_as"}
     assert result == "The speaker's name is Alice."
 
 
@@ -104,5 +104,5 @@ async def test_get_context_no_speaker_returns_empty(memory_service, mock_http_cl
 
 async def test_get_context_error_returns_empty(memory_service, mock_http_client) -> None:
     mock_http_client.get.side_effect = RuntimeError("boom")
-    result = await memory_service.get_context("spk-1", query="hi")
+    result = await memory_service.get_context("spk-1", entity="hi")
     assert result == ""

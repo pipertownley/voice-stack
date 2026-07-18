@@ -11,7 +11,7 @@ from embeddings import Embedder
 from extraction import Extractor
 from graph import Graph
 from log_config import get_logger
-from schema import AMBIENT_RELATIONS, DEFAULT_KIND, RELATIONS
+from schema import DEFAULT_KIND, RELATIONS
 
 logger = get_logger(__name__)
 
@@ -56,14 +56,24 @@ class MemoryStore:
 
     # --- recall -----------------------------------------------------------
 
-    async def build_context(self, speaker_id: str, query: str) -> str:
-        """Assemble what the agent should know about this speaker — scoped.
+    async def build_context(
+        self, speaker_id: str, relation: str = "", entity: str = ""
+    ) -> str:
+        """Assemble what the agent should know about this speaker, by how it asked.
 
-        Always the name and any ambient fact (location — it colors every
-        conversation). Then, only when a topic is given, the speaker's own facts
-        whose entity matches that topic and the past turns relevant to it.
-        Never the whole profile, never another person: a job or a hobby surfaces
-        only when the conversation is about it.
+        Recall speaks the graph's own vocabulary, and the query picks the shape:
+          - relation given -> that relation's edges. "What's my job" -> WORKS_AS,
+            found whatever the job is called, because the match is on edge type.
+          - entity given   -> edges whose entity matches the term by name
+            ("fishing"). Use when the speaker names a thing.
+          - neither        -> the whole typed profile, every stored edge. The
+            honest "what do you know about me": bounded because typed facts are
+            few, not a turn dump.
+
+        The name always rides along. No relation is hardcoded to always surface;
+        a fact appears because it was asked for by relation, matched by name, or
+        because the no-argument profile read includes it. Episodic wording lives
+        in the turn search, not here — facts and transcript stay separate.
         """
         parts: list[str] = []
         profile = await self.graph.get_profile(speaker_id)
@@ -71,35 +81,26 @@ class MemoryStore:
         if profile["name"]:
             parts.append(f"The speaker's name is {profile['name']}.")
 
-        # (relation, name) pairs already rendered, so a topic hit that is also
-        # ambient is not printed twice.
+        relation = (relation or "").strip().upper()
+        if relation:
+            rows = await self.graph.edges_by_relation(speaker_id, relation)
+            facts = [(r["relation"], r["name"]) for r in rows]
+        elif entity:
+            rows = await self.graph.edges_matching(speaker_id, entity, limit=8)
+            facts = [(r["relation"], r["name"]) for r in rows]
+        else:
+            facts = [(e["relation"], e["name"]) for e in profile["edges"]]
+
         seen: set[tuple[str, str]] = set()
-
-        ambient = [e for e in profile["edges"] if e["relation"] in AMBIENT_RELATIONS]
-        facts: list[tuple[str, str]] = [(e["relation"], e["name"]) for e in ambient]
-
-        if query:
-            for row in await self.graph.edges_matching(speaker_id, query, limit=8):
-                facts.append((row["relation"], row["name"]))
-
         lines = []
-        for relation, name in facts:
-            if (relation, name) in seen:
+        for rel, name in facts:
+            if (rel, name) in seen:
                 continue
-            seen.add((relation, name))
-            phrase = RELATIONS[relation].phrase if relation in RELATIONS else relation.lower()
+            seen.add((rel, name))
+            phrase = RELATIONS[rel].phrase if rel in RELATIONS else rel.lower()
             lines.append(f"- {phrase} {name}")
         if lines:
             parts.append("Known about the speaker:\n" + "\n".join(lines))
-
-        if query:
-            turns = await self.search_turns(speaker_id, query, limit=8)
-            if turns:
-                lines = []
-                for t in turns:
-                    who = "Agent" if t["role"] == "agent" else (t.get("speaker_label") or "Speaker")
-                    lines.append(f"[{who}]: {t['text']}")
-                parts.append("Relevant past conversation:\n" + "\n".join(lines))
 
         return "\n\n".join(parts)
 

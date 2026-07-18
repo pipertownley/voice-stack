@@ -91,8 +91,12 @@ def create_app(store: MemoryStore | None = None) -> FastAPI:
         )
 
     @app.get("/speakers/{speaker_id}/context")
-    async def get_context(speaker_id: str, request: Request, query: str = ""):
-        context = await request.app.state.store.build_context(speaker_id, query)
+    async def get_context(
+        speaker_id: str, request: Request, relation: str = "", entity: str = ""
+    ):
+        context = await request.app.state.store.build_context(
+            speaker_id, relation, entity
+        )
         return {"context": context}
 
     @app.put("/speakers/{speaker_id}/name")

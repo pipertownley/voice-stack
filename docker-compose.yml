@@ -67,6 +67,8 @@ services:
     build:
       context: ./agent
       dockerfile: Dockerfile
+    volumes:
+      - ./agent/agents:/app/agents
     environment:
       LLM_URL: https://api.deepseek.com
       LLM_API_KEY: ${LLM_API_KEY}

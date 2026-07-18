@@ -16,16 +16,23 @@ RECALL_TOPIC_TOOL = {
     "function": {
         "name": "recall_topic",
         "description": (
-            "Search past conversations with the current speaker for a specific topic. "
-            "Use when the user asks about something discussed previously that isn't in "
-            "your current context."
+            "Fallback episodic search: find the exact past turns where a concrete "
+            "subject came up — a place, a project, a specific thing that was said. "
+            "Reach for this only after recall_about_speaker, and only when you need "
+            "the wording of a past exchange. The query must be a concrete subject; "
+            "never search 'our conversation', 'last time', or 'what did we discuss' — "
+            "a vague query returns unrelated turns, not a summary. For who the speaker "
+            "is or what they're like, use recall_about_speaker."
         ),
         "parameters": {
             "type": "object",
             "properties": {
                 "query": {
                     "type": "string",
-                    "description": "topic or question to search for",
+                    "description": (
+                        "a concrete subject to find, e.g. 'the cabin in montana', "
+                        "'the soldering project' — not 'our last chat'"
+                    ),
                 },
             },
             "required": ["query"],
@@ -38,8 +45,9 @@ SET_NAME_TOOL = {
     "function": {
         "name": "set_speaker_name",
         "description": (
-            "Label the current speaker. This permanently stores their name and "
-            "creates a user_name memory automatically."
+            "Store the current speaker's name on their profile, so you recognize "
+            "them by name from here on. Call it the first time an unknown speaker "
+            "tells you their name."
         ),
         "parameters": {
             "type": "object",
@@ -56,25 +64,43 @@ RECALL_SPEAKER_TOOL = {
     "function": {
         "name": "recall_about_speaker",
         "description": (
-            "Recall durable facts and preferences stored about the current speaker "
-            "that bear on a topic — their habits, likes/dislikes, work, ongoing "
-            "projects. Pass the topic under discussion; you get back their name, "
-            "where they live, and the stored facts relevant to that topic. Recall "
-            "is scoped: unrelated facts are not returned. For a specific past "
-            "conversation rather than durable facts, use recall_topic instead."
+            "Your default for recall — read the current speaker's durable facts "
+            "from the knowledge graph. Ask by how the speaker relates to what you "
+            "want. Pass 'relation' for a category: works_as for their job, "
+            "lives_in for home, enjoys/dislikes for tastes, knows for people they "
+            "know, interested_in, has. Pass 'entity' instead to look a specific "
+            "thing up by name ('fishing'). Pass neither to get their whole "
+            "profile — name and every stored fact. The name always comes back. "
+            "For the exact wording of a specific past exchange, use recall_topic."
         ),
         "parameters": {
             "type": "object",
             "properties": {
-                "topic": {
+                "relation": {
+                    "type": "string",
+                    "enum": [
+                        "enjoys",
+                        "dislikes",
+                        "interested_in",
+                        "knows",
+                        "has",
+                        "works_as",
+                        "lives_in",
+                    ],
+                    "description": (
+                        "the category to recall — works_as for 'what do I do?', "
+                        "enjoys for 'what are my hobbies?', lives_in for 'where "
+                        "do I live?'"
+                    ),
+                },
+                "entity": {
                     "type": "string",
                     "description": (
-                        "what's being discussed, e.g. 'fishing', 'their job', "
-                        "'weekend plans' — the facts returned are scoped to this"
+                        "a specific thing to look up by name, e.g. 'fishing' — "
+                        "use instead of relation when the speaker names the thing"
                     ),
                 },
             },
-            "required": ["topic"],
         },
     },
 }
@@ -185,7 +211,7 @@ class ToolService:
         return {
             "recall_topic": lambda args: self.memory.recall_topic(args.get("query", ""), speaker_id),
             "recall_about_speaker": lambda args: self._recall_about_speaker(
-                speaker_id, args.get("topic", "")
+                speaker_id, args.get("relation", ""), args.get("entity", "")
             ),
             "remember_about_speaker": lambda args: self.memory.remember(
                 speaker_id,
@@ -196,15 +222,18 @@ class ToolService:
             "get_current_time": self._get_current_time,
         }
 
-    async def _recall_about_speaker(self, speaker_id: str | None, topic: str = "") -> str:
-        """Return stored facts about the speaker, scoped to a topic.
+    async def _recall_about_speaker(
+        self, speaker_id: str | None, relation: str = "", entity: str = ""
+    ) -> str:
+        """Return stored facts about the speaker — by relation, by entity, or all.
 
-        The topic scopes which facts come back; name and location ride along
-        regardless. No topic means only that ambient identity.
+        relation scopes to a category (works_as, enjoys, ...); entity looks a
+        thing up by name; neither returns the whole typed profile. The name
+        always rides along.
         """
         if not speaker_id:
             return "no speaker identified"
-        context = await self.memory.get_context(speaker_id, topic)
+        context = await self.memory.get_context(speaker_id, relation, entity)
         return context or "nothing stored about this speaker yet"
 
     async def _get_current_time(self, args: dict[str, Any]) -> str:

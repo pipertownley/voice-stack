@@ -65,35 +65,38 @@ async def test_search_embeds_query_and_scopes_to_speaker(api_client, graph, embe
     assert graph.searched[0] == {"speaker_id": SPEAKER, "vec": [0.1, 0.2, 0.3], "limit": 5}
 
 
-async def test_context_scopes_facts_to_the_topic(api_client, graph):
-    # Location is ambient (always shown); the topic-matched facts come from
-    # edges_matching. A fact the graph did not return for this topic must not
-    # appear — recall is scoped, not a profile dump.
-    graph.profile = {
-        "name": "Piper",
-        "edges": [
-            {"relation": "LIVES_IN", "name": "fort collins", "kind": "place"},
-            {"relation": "ENJOYS", "name": "fishing", "kind": "activity"},
-        ],
-    }
-    graph.edges_matching_result = [
-        {"relation": "WORKS_AS", "name": "plumber", "score": 1.0}
-    ]
+async def test_context_routes_by_relation(api_client, graph):
+    # relation given -> only that relation's edges, found by edge type (not by
+    # the entity's name). The rest of the profile stays shut, and no turns are
+    # stapled on: facts and transcript stay separate.
+    graph.profile = {"name": "Piper", "edges": []}
+    graph.edges_by_relation_result = [{"relation": "WORKS_AS", "name": "plumber"}]
     graph.search_result = [{"role": "user", "speaker_label": "Piper", "text": "the pizza place"}]
 
-    resp = await api_client.get(f"/speakers/{SPEAKER}/context", params={"query": "job"})
+    resp = await api_client.get(f"/speakers/{SPEAKER}/context", params={"relation": "works_as"})
     context = resp.json()["context"]
     assert "The speaker's name is Piper." in context
-    assert "lives in fort collins" in context  # ambient, always
-    assert "works as plumber" in context  # matched the topic
-    assert "fishing" not in context  # in the profile, but not for this topic
-    assert "[Piper]: the pizza place" in context
-    assert graph.matched[0]["topic"] == "job"
+    assert "works as plumber" in context
+    assert graph.by_relation[0] == {"speaker_id": SPEAKER, "relation": "WORKS_AS"}
+    assert "pizza place" not in context  # no turn stapling
+    assert graph.searched == []
 
 
-async def test_context_without_query_is_ambient_only(api_client, graph, embedder):
-    # No topic: name and location, nothing that accumulates. No turn search, no
-    # topic walk — the drawer stays shut.
+async def test_context_routes_by_entity(api_client, graph):
+    # entity given -> edges matched by the entity's name, via edges_matching.
+    graph.profile = {"name": "Piper", "edges": []}
+    graph.edges_matching_result = [{"relation": "ENJOYS", "name": "fishing", "score": 1.0}]
+
+    resp = await api_client.get(f"/speakers/{SPEAKER}/context", params={"entity": "fishing"})
+    context = resp.json()["context"]
+    assert "enjoys fishing" in context
+    assert graph.matched[0]["topic"] == "fishing"
+    assert graph.by_relation == []
+
+
+async def test_context_without_args_returns_whole_profile(api_client, graph):
+    # No relation, no entity -> the whole typed profile: name and every edge.
+    # Bounded because typed facts are few, not a turn dump.
     graph.profile = {
         "name": "Piper",
         "edges": [
@@ -105,10 +108,9 @@ async def test_context_without_query_is_ambient_only(api_client, graph, embedder
     context = resp.json()["context"]
     assert "The speaker's name is Piper." in context
     assert "lives in fort collins" in context
-    assert "fishing" not in context
+    assert "enjoys fishing" in context
     assert graph.searched == []
-    assert graph.matched == []
-    assert embedder.embedded == []
+    assert graph.matched == [] and graph.by_relation == []
 
 
 async def test_set_name_routes(api_client, graph):
