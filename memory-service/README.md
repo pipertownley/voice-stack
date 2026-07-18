@@ -61,7 +61,7 @@ forming, and that test is what makes it loud.
 | `GET` | `/health` | `{"status":"ok"}`; runs `RETURN 1` against Neo4j. |
 | `POST` | `/speakers/{id}/turns` | `{session_id, turns:[{role, text, speaker_label?}]}` → `{"saved":n}`. Embeds and stores each turn. |
 | `POST` | `/speakers/{id}/turns/search` | `{query, limit}` → `[{role, speaker_label, text, created_at}]`. Vector search, speaker-scoped. |
-| `GET` | `/speakers/{id}/context?query=` | → `{"context": "<prose block>"}`. Profile, plus query-matched turns if `query` given. |
+| `GET` | `/speakers/{id}/context?query=` | → `{"context": "<prose block>"}`. Name + location always; with `query`, the facts whose entity matches that topic plus query-matched turns. |
 | `PUT` | `/speakers/{id}/name` | `{name}` → `{"status":"ok"}`. A name is a property on the speaker. |
 | `POST` | `/speakers/{id}/assert` | `{relation, object, kind?}` → `{"status":"ok"}`. One typed edge; `kind` is inferred from the relation if omitted. |
 | `POST` | `/speakers/{id}/extract` | Force the sweep for one speaker now, ahead of the idle window. Exists for probes. |
@@ -70,18 +70,26 @@ forming, and that test is what makes it loud.
 Unknown speakers are not an error: `/context` returns `{"context":""}` and search
 `[]`, both 200. `role: "agent"` is stored and returned as `"agent"`.
 
-`/context` reads the speaker's profile (name as its own sentence, then relations
-grouped by phrase), each shared trait annotated with the housemate who shares it
-— a one-hop walk out to any other named speaker holding the same relation to the
-same entity — and, only with `?query=`, semantically matched past turns:
+`/context` is topic-scoped. It always returns the speaker's name and their
+location (`LIVES_IN` is ambient — it colors any conversation). Everything else is
+gated on `?query=`: the query runs against a full-text index over entity names,
+and only the speaker's own facts whose entity matches come back, alongside
+semantically matched past turns. No topic, no accumulating facts; and never
+another person — recall walks out from the speaker and stops there.
+
+With `?query=synth`:
 
 ```
 The speaker's name is Rosa.
 
 Known about the speaker:
-- works as marine biologist
-- enjoys vintage synthesizers, tide pooling (also Bram)
+- lives in monterey
+- enjoys vintage synthesizers
 ```
+
+The same call with no query returns only the name and `lives in monterey`. The
+marine-biology job and any other hobby stay put until the conversation is about
+them.
 
 ## Configuration
 
@@ -118,8 +126,9 @@ curl -s localhost:3000/speakers/$SID/turns -H 'Content-Type: application/json' \
   -d '{"session_id":"s","turns":[{"role":"user","speaker_label":"Q",
        "text":"I earn my living as a lighthouse keeper and I love competitive whistling."}]}'
 curl -s -X POST localhost:3000/speakers/$SID/extract    # => {"statements":2}
-curl -s localhost:3000/speakers/$SID/context
-# => {"context":"Known about the speaker:\n- enjoys competitive whistling\n- works as lighthouse keeper"}
+curl -s "localhost:3000/speakers/$SID/context?query=whistling"
+# => {"context":"Known about the speaker:\n- enjoys competitive whistling\n..."}
+# The job does not appear here — it is not the topic. Ask ?query=lighthouse for that.
 ```
 
 Cleanup is a `DETACH DELETE` of the speaker and their turns; nothing about a

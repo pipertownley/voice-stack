@@ -35,6 +35,12 @@ RELATIONS: dict[str, Relation] = {
 ALLOWED_RELATIONS = frozenset(RELATIONS)
 SINGLE_VALUED = frozenset(r for r, meta in RELATIONS.items() if meta.single_valued)
 
+# Ambient relations surface in every recall, with no topic — they color any
+# conversation. Location does; a job or a hobby does not, so those stay
+# topic-gated. Deliberately just LIVES_IN: recall is topic-scoped by default,
+# and this is the one standing exception, not a list that wants to grow.
+AMBIENT_RELATIONS = frozenset({"LIVES_IN"})
+
 # Entity kinds are advisory — a label for the shared node, guiding both the
 # extractor and readback. Not validated as strictly as relations because they
 # never touch Cypher structure, only a property value.

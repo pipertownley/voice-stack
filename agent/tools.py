@@ -56,12 +56,26 @@ RECALL_SPEAKER_TOOL = {
     "function": {
         "name": "recall_about_speaker",
         "description": (
-            "Recall durable facts and preferences already stored about the current "
-            "speaker (habits, likes/dislikes, ongoing projects). Use when you need "
-            "to know something lasting about who you're talking to. For a specific "
-            "past conversation, use recall_topic instead."
+            "Recall durable facts and preferences stored about the current speaker "
+            "that bear on a topic — their habits, likes/dislikes, work, ongoing "
+            "projects. Pass the topic under discussion; you get back their name, "
+            "where they live, and the stored facts relevant to that topic. Recall "
+            "is scoped: unrelated facts are not returned. For a specific past "
+            "conversation rather than durable facts, use recall_topic instead."
         ),
-        "parameters": {"type": "object", "properties": {}},
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "topic": {
+                    "type": "string",
+                    "description": (
+                        "what's being discussed, e.g. 'fishing', 'their job', "
+                        "'weekend plans' — the facts returned are scoped to this"
+                    ),
+                },
+            },
+            "required": ["topic"],
+        },
     },
 }
 
@@ -170,7 +184,9 @@ class ToolService:
     def _all_callables(self, speaker_id: str | None) -> dict[str, Any]:
         return {
             "recall_topic": lambda args: self.memory.recall_topic(args.get("query", ""), speaker_id),
-            "recall_about_speaker": lambda args: self._recall_about_speaker(speaker_id),
+            "recall_about_speaker": lambda args: self._recall_about_speaker(
+                speaker_id, args.get("topic", "")
+            ),
             "remember_about_speaker": lambda args: self.memory.remember(
                 speaker_id,
                 args.get("relation", ""),
@@ -180,11 +196,15 @@ class ToolService:
             "get_current_time": self._get_current_time,
         }
 
-    async def _recall_about_speaker(self, speaker_id: str | None) -> str:
-        """Return stored facts and preferences about the current speaker."""
+    async def _recall_about_speaker(self, speaker_id: str | None, topic: str = "") -> str:
+        """Return stored facts about the speaker, scoped to a topic.
+
+        The topic scopes which facts come back; name and location ride along
+        regardless. No topic means only that ambient identity.
+        """
         if not speaker_id:
             return "no speaker identified"
-        context = await self.memory.get_context(speaker_id)
+        context = await self.memory.get_context(speaker_id, topic)
         return context or "nothing stored about this speaker yet"
 
     async def _get_current_time(self, args: dict[str, Any]) -> str:

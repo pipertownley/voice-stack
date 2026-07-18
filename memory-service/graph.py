@@ -62,6 +62,11 @@ class Graph:
             f"FOR (t:Turn) ON (t.embedding) OPTIONS {{indexConfig: {{"
             f"`vector.dimensions`: {config.EMBEDDING_DIMENSIONS}, "
             f"`vector.similarity_function`: 'cosine'}}}}",
+            # Entities are canonical keys ("fishing", "plumber"), not prose, so
+            # topic recall matches them lexically through Neo4j's own full-text
+            # index — no embeddings on nodes, no second vector index.
+            "CREATE FULLTEXT INDEX entity_name_idx IF NOT EXISTS "
+            "FOR (e:Entity) ON EACH [e.name]",
         ]
         for stmt in statements:
             await self._run(stmt)
@@ -238,24 +243,31 @@ class Graph:
         edges = [e for e in row["edges"] if e["relation"] is not None]
         return {"name": row["name"], "edges": edges}
 
-    async def connections(self, speaker_id: str) -> list[dict]:
-        """Other named speakers who share one of this speaker's traits.
+    async def edges_matching(
+        self, speaker_id: str, topic: str, limit: int
+    ) -> list[dict]:
+        """The speaker's own facts whose entity matches a topic.
 
-        The one-hop walk that makes recall graph-aware: from the speaker, out to
-        each thing they relate to, back to any other *named* speaker holding the
-        same relation to it. "Also enjoys fishing, like Alex." Free once
-        activities are shared nodes; impossible when a profile was a JSON blob.
+        The one-hop walk that makes recall topic-scoped: from the speaker, out to
+        the things they relate to, kept to those whose name matches the topic in
+        the full-text index. Only this speaker's edges — no other people. The
+        entity is a canonical key, so this is a lexical match, not a vector one.
         """
+        topic = _lucene_escape(topic)
+        if not topic:
+            return []
         records = await self._run(
             """
-            MATCH (s:Speaker {id: $sid})-[r1]->(e:Entity)<-[r2]-(other:Speaker)
-            WHERE other.id <> $sid
-              AND other.name IS NOT NULL
-              AND type(r1) = type(r2)
-            RETURN type(r1) AS relation, e.name AS entity,
-                   collect(DISTINCT other.name) AS others
+            CALL db.index.fulltext.queryNodes('entity_name_idx', $topic)
+              YIELD node, score
+            MATCH (s:Speaker {id: $sid})-[r]->(node)
+            RETURN type(r) AS relation, node.name AS name, score
+            ORDER BY score DESC
+            LIMIT $limit
             """,
+            topic=topic,
             sid=speaker_id,
+            limit=limit,
         )
         return [dict(r) for r in records]
 
@@ -327,6 +339,24 @@ class Graph:
             sid=speaker_id,
         )
         return bool(records) and records[0]["n"] > 0
+
+
+_LUCENE_SPECIAL = set(r'+-&|!(){}[]^"~*?:\/')
+
+
+def _lucene_escape(topic: str) -> str:
+    """Make a free-text topic safe as a Lucene query string.
+
+    The topic comes from the agent (ultimately from conversation), so it can
+    carry characters the full-text parser treats as operators. Escape each with
+    a backslash; the query then matches the words literally instead of throwing.
+    """
+    out = []
+    for ch in topic.strip():
+        if ch in _LUCENE_SPECIAL:
+            out.append("\\")
+        out.append(ch)
+    return "".join(out)
 
 
 def _now_iso() -> str:

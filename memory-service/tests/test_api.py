@@ -65,43 +65,49 @@ async def test_search_embeds_query_and_scopes_to_speaker(api_client, graph, embe
     assert graph.searched[0] == {"speaker_id": SPEAKER, "vec": [0.1, 0.2, 0.3], "limit": 5}
 
 
-async def test_context_assembles_profile_and_conversation(api_client, graph):
+async def test_context_scopes_facts_to_the_topic(api_client, graph):
+    # Location is ambient (always shown); the topic-matched facts come from
+    # edges_matching. A fact the graph did not return for this topic must not
+    # appear — recall is scoped, not a profile dump.
     graph.profile = {
         "name": "Piper",
         "edges": [
-            {"relation": "WORKS_AS", "name": "plumber", "kind": "occupation"},
+            {"relation": "LIVES_IN", "name": "fort collins", "kind": "place"},
             {"relation": "ENJOYS", "name": "fishing", "kind": "activity"},
-            {"relation": "ENJOYS", "name": "woodworking", "kind": "activity"},
         ],
     }
+    graph.edges_matching_result = [
+        {"relation": "WORKS_AS", "name": "plumber", "score": 1.0}
+    ]
     graph.search_result = [{"role": "user", "speaker_label": "Piper", "text": "the pizza place"}]
 
-    resp = await api_client.get(f"/speakers/{SPEAKER}/context", params={"query": "dinner"})
+    resp = await api_client.get(f"/speakers/{SPEAKER}/context", params={"query": "job"})
     context = resp.json()["context"]
     assert "The speaker's name is Piper." in context
-    assert "works as plumber" in context
-    # Multi-valued relation groups its objects on one line.
-    assert "enjoys fishing, woodworking" in context
+    assert "lives in fort collins" in context  # ambient, always
+    assert "works as plumber" in context  # matched the topic
+    assert "fishing" not in context  # in the profile, but not for this topic
     assert "[Piper]: the pizza place" in context
+    assert graph.matched[0]["topic"] == "job"
 
 
-async def test_context_annotates_shared_entities(api_client, graph):
+async def test_context_without_query_is_ambient_only(api_client, graph, embedder):
+    # No topic: name and location, nothing that accumulates. No turn search, no
+    # topic walk — the drawer stays shut.
     graph.profile = {
         "name": "Piper",
-        "edges": [{"relation": "ENJOYS", "name": "fishing", "kind": "activity"}],
+        "edges": [
+            {"relation": "LIVES_IN", "name": "fort collins", "kind": "place"},
+            {"relation": "ENJOYS", "name": "fishing", "kind": "activity"},
+        ],
     }
-    graph.connections_data = [
-        {"relation": "ENJOYS", "entity": "fishing", "others": ["Alex"]}
-    ]
     resp = await api_client.get(f"/speakers/{SPEAKER}/context")
-    assert "enjoys fishing (also Alex)" in resp.json()["context"]
-
-
-async def test_context_without_query_skips_search(api_client, graph, embedder):
-    graph.profile = {"name": "Piper", "edges": []}
-    resp = await api_client.get(f"/speakers/{SPEAKER}/context")
-    assert resp.status_code == 200
+    context = resp.json()["context"]
+    assert "The speaker's name is Piper." in context
+    assert "lives in fort collins" in context
+    assert "fishing" not in context
     assert graph.searched == []
+    assert graph.matched == []
     assert embedder.embedded == []
 
 

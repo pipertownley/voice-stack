@@ -69,10 +69,11 @@ async def test_recall_about_speaker_returns_context(tool_service, sample_profile
     memory_service.get_context = AsyncMock(return_value="The speaker's name is Piper.")
     tool_map = tool_service.make_tool_map("spk-1", sample_profile)
 
-    result = await tool_map["recall_about_speaker"]({})
+    result = await tool_map["recall_about_speaker"]({"topic": "fishing"})
 
     assert result == "The speaker's name is Piper."
-    memory_service.get_context.assert_awaited_once_with("spk-1")
+    # The topic scopes recall and must reach the service.
+    memory_service.get_context.assert_awaited_once_with("spk-1", "fishing")
 
 
 @pytest.mark.asyncio

@@ -100,7 +100,7 @@ async def test_a_single_valued_fact_is_corrected(store, speaker_id):
         await store.assert_fact(speaker_id, "WORKS_AS", "farrier", "occupation")
 
         assert await _relation_names(store, speaker_id, "WORKS_AS") == ["farrier"]
-        context = await store.build_context(speaker_id, query="")
+        context = await store.build_context(speaker_id, query="farrier")
         assert "farrier" in context
         assert "glassblower" not in context
     finally:
@@ -153,8 +153,10 @@ async def test_housemates_share_the_entity_not_the_edge(store, speaker_id):
             sid=other,
             n=shared,
         )
-        assert shared in await store.build_context(speaker_id, query="")
-        assert shared not in await store.build_context(other, query="")
+        # Recall the shared activity by naming it as the topic: the owner's
+        # edge surfaces, the housemate who dropped their edge gets nothing.
+        assert shared in await store.build_context(speaker_id, query=shared)
+        assert shared not in await store.build_context(other, query=shared)
     finally:
         await _purge(store, speaker_id)
         await _purge(store, other)
@@ -201,10 +203,14 @@ async def test_merging_folds_provisional_into_canonical(store, speaker_id):
 
         await store.merge_speakers(prov, speaker_id)
 
-        context = await store.build_context(speaker_id, query="")
-        assert "Quenby" in context, "the target's name was lost"
-        assert "pearl diver" in context, "the provisional's job was dropped"
-        assert canon_hobby in context and prov_hobby in context, "hobbies must union"
+        # Verify the fold in the graph, not through recall — recall is
+        # topic-scoped and would need three separate topics to see all of this.
+        assert await store.graph.get_name(speaker_id) == "Quenby", "the target's name was lost"
+        assert await _relation_names(store, speaker_id, "WORKS_AS") == ["pearl diver"], (
+            "the provisional's job was dropped"
+        )
+        hobbies = sorted(await _relation_names(store, speaker_id, "ENJOYS"))
+        assert canon_hobby in hobbies and prov_hobby in hobbies, "hobbies must union"
 
         gone = await store.graph._run(
             "MATCH (s:Speaker {id: $sid}) RETURN count(s) AS n", sid=prov
@@ -215,30 +221,37 @@ async def test_merging_folds_provisional_into_canonical(store, speaker_id):
         await _purge(store, prov)
 
 
-async def test_recall_surfaces_household_connections(store, speaker_id):
-    """Graph-aware recall: a shared trait names the housemate who shares it.
+async def test_recall_is_scoped_to_the_topic(store, speaker_id):
+    """Recall walks from the speaker to the facts that match the topic — only.
 
-    The one-hop walk that a JSON-blob profile could never do. Two named speakers
-    who both enjoy the same thing each see the other named in recall, and it is
-    symmetric.
+    A speaker with facts on two unrelated topics recalls each only under its own
+    topic. Location is ambient and rides along with no topic at all; the rest of
+    the profile stays shut until asked for. This is the behavior the housemate
+    walk and the whole-profile dump both got wrong.
     """
-    other = f"{speaker_id}-housemate"
-    shared = f"contract shared activity {uuid.uuid4()}"
+    job = f"quballa-{uuid.uuid4().hex[:8]}"  # single-word keys, cleanly matchable
+    hobby = f"znorbling-{uuid.uuid4().hex[:8]}"
     try:
-        await store.set_name(speaker_id, "Zzyzx")
-        await store.set_name(other, "Qwentyn")
-        await store.assert_fact(speaker_id, "ENJOYS", shared, "activity")
-        await store.assert_fact(other, "ENJOYS", shared, "activity")
+        await store.set_name(speaker_id, "Vexil")
+        await store.assert_fact(speaker_id, "LIVES_IN", "zathering", "place")
+        await store.assert_fact(speaker_id, "WORKS_AS", job, "occupation")
+        await store.assert_fact(speaker_id, "ENJOYS", hobby, "activity")
 
-        mine = await store.build_context(speaker_id, query="")
-        assert shared in mine
-        assert "Qwentyn" in mine, "recall did not name the housemate who shares it"
+        on_job = await store.build_context(speaker_id, query=job)
+        assert job in on_job, "the job did not surface under its own topic"
+        assert hobby not in on_job, "an unrelated fact leaked into topic recall"
 
-        # Symmetric: the other speaker's recall names this one.
-        assert "Zzyzx" in await store.build_context(other, query="")
+        on_hobby = await store.build_context(speaker_id, query=hobby)
+        assert hobby in on_hobby
+        assert job not in on_hobby
+
+        # No topic: name and location only — never the accumulating facts.
+        ambient = await store.build_context(speaker_id, query="")
+        assert "Vexil" in ambient
+        assert "zathering" in ambient, "location is ambient and must always show"
+        assert job not in ambient and hobby not in ambient, "no-topic recall dumped the drawer"
     finally:
         await _purge(store, speaker_id)
-        await _purge(store, other)
 
 
 async def test_saving_turns_then_extracting_forms_typed_facts(store, speaker_id):
@@ -270,7 +283,7 @@ async def test_saving_turns_then_extracting_forms_typed_facts(store, speaker_id)
         formed = await store.extract_for(speaker_id)
         assert formed >= 1, "extraction produced no typed facts from a fact-dense turn"
 
-        context = await store.build_context(speaker_id, query="")
+        context = await store.build_context(speaker_id, query="lighthouse keeper")
         assert "lighthouse keeper" in context
     finally:
         await _purge(store, speaker_id)

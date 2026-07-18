@@ -11,7 +11,7 @@ from embeddings import Embedder
 from extraction import Extractor
 from graph import Graph
 from log_config import get_logger
-from schema import DEFAULT_KIND, RELATIONS
+from schema import AMBIENT_RELATIONS, DEFAULT_KIND, RELATIONS
 
 logger = get_logger(__name__)
 
@@ -57,11 +57,13 @@ class MemoryStore:
     # --- recall -----------------------------------------------------------
 
     async def build_context(self, speaker_id: str, query: str) -> str:
-        """Assemble what the agent should know about this speaker.
+        """Assemble what the agent should know about this speaker — scoped.
 
-        The speaker's own profile, each shared trait annotated with the
-        housemate who shares it (the graph-aware one-hop walk), plus — if a
-        query is given — the turns most relevant to it.
+        Always the name and any ambient fact (location — it colors every
+        conversation). Then, only when a topic is given, the speaker's own facts
+        whose entity matches that topic and the past turns relevant to it.
+        Never the whole profile, never another person: a job or a hobby surfaces
+        only when the conversation is about it.
         """
         parts: list[str] = []
         profile = await self.graph.get_profile(speaker_id)
@@ -69,28 +71,25 @@ class MemoryStore:
         if profile["name"]:
             parts.append(f"The speaker's name is {profile['name']}.")
 
-        # Graph-aware recall: annotate each thing the speaker relates to with
-        # any other named housemate who shares it — "enjoys fishing (also Alex)".
-        connections = await self.graph.connections(speaker_id)
-        shared: dict[tuple[str, str], list[str]] = {
-            (c["relation"], c["entity"]): c["others"] for c in connections
-        }
+        # (relation, name) pairs already rendered, so a topic hit that is also
+        # ambient is not printed twice.
+        seen: set[tuple[str, str]] = set()
 
-        grouped: dict[str, list[str]] = {}
-        for edge in profile["edges"]:
-            grouped.setdefault(edge["relation"], []).append(edge["name"])
-        if grouped:
-            lines = []
-            for relation, names in grouped.items():
-                phrase = RELATIONS[relation].phrase if relation in RELATIONS else relation.lower()
-                rendered = []
-                for name in sorted(set(names)):
-                    others = shared.get((relation, name))
-                    if others:
-                        rendered.append(f"{name} (also {', '.join(sorted(others))})")
-                    else:
-                        rendered.append(name)
-                lines.append(f"- {phrase} {', '.join(rendered)}")
+        ambient = [e for e in profile["edges"] if e["relation"] in AMBIENT_RELATIONS]
+        facts: list[tuple[str, str]] = [(e["relation"], e["name"]) for e in ambient]
+
+        if query:
+            for row in await self.graph.edges_matching(speaker_id, query, limit=8):
+                facts.append((row["relation"], row["name"]))
+
+        lines = []
+        for relation, name in facts:
+            if (relation, name) in seen:
+                continue
+            seen.add((relation, name))
+            phrase = RELATIONS[relation].phrase if relation in RELATIONS else relation.lower()
+            lines.append(f"- {phrase} {name}")
+        if lines:
             parts.append("Known about the speaker:\n" + "\n".join(lines))
 
         if query:
