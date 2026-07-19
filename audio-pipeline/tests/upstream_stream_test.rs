@@ -22,6 +22,7 @@ fn segment_result() -> SegmentResult {
         },
         speaker_id: Uuid::new_v4(),
         speaker_label: Some("Alice".into()),
+        trusted: true,
         seg_start_epoch_ms: 0,
         seg_start: std::time::Instant::now(),
         agent_profile_id: None,

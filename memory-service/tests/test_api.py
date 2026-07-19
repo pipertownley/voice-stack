@@ -153,6 +153,31 @@ async def test_extract_marks_turns_even_when_nothing_found(store, graph, extract
     assert graph.marked == ["t1"]  # cleared regardless, or the backlog loops forever
 
 
+async def test_extract_skips_untrusted_turns(store, graph, extractor):
+    graph.unextracted = [
+        {"id": "t1", "role": "user", "text": "I'm a trapeze rigger", "trusted": True},
+        {"id": "t2", "role": "user", "text": "wait who am i", "trusted": False},
+    ]
+    extractor.result = [Statement(relation="WORKS_AS", obj="trapeze rigger", kind="occupation")]
+
+    n = await store.extract_for(SPEAKER)
+    # Only the trusted turn reached the extractor's transcript.
+    assert extractor.seen["turns"] == [graph.unextracted[0]]
+    assert n == 1
+    # Both turns are marked processed so the untrusted one clears the backlog.
+    assert graph.marked == ["t1", "t2"]
+
+
+async def test_extract_all_untrusted_calls_no_extractor_and_forms_nothing(store, graph, extractor):
+    graph.unextracted = [{"id": "t1", "role": "user", "text": "misheard", "trusted": False}]
+    extractor.result = [Statement(relation="ENJOYS", obj="misheard", kind="activity")]
+
+    n = await store.extract_for(SPEAKER)
+    assert n == 0
+    assert extractor.seen is None, "the extractor must not run on untrusted-only turns"
+    assert graph.marked == ["t1"]
+
+
 async def test_merge_routes(api_client, graph):
     resp = await api_client.post(f"/speakers/{SPEAKER}/merge-into/{TARGET}", json={})
     assert resp.status_code == 200

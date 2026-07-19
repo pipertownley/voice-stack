@@ -88,6 +88,7 @@ class Graph:
         speaker_label: str | None,
         embedding: list[float],
         created_at: str | None,
+        trusted: bool = True,
     ) -> None:
         await self._run(
             """
@@ -97,7 +98,7 @@ class Graph:
                 id: $tid, speaker_id: $sid, session_id: $session,
                 role: $role, text: $text, speaker_label: $label,
                 embedding: $embedding, created_at: coalesce($created_at, $now),
-                ts: $ts, extracted: false
+                ts: $ts, extracted: false, trusted: $trusted
             })
             MERGE (s)-[:HAS_TURN]->(t)
             """,
@@ -109,6 +110,7 @@ class Graph:
             label=speaker_label,
             embedding=embedding,
             created_at=created_at,
+            trusted=trusted,
             now=_now_iso(),
             ts=time.time(),
         )
@@ -176,7 +178,8 @@ class Graph:
         records = await self._run(
             """
             MATCH (t:Turn {speaker_id: $sid, extracted: false})
-            RETURN t.id AS id, t.role AS role, t.text AS text
+            RETURN t.id AS id, t.role AS role, t.text AS text,
+                   coalesce(t.trusted, true) AS trusted
             ORDER BY t.ts ASC
             """,
             sid=speaker_id,

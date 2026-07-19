@@ -67,6 +67,7 @@ class MemoryService:
                         "role": "agent" if t.get("role") == "agent" else "user",
                         "speaker_label": t.get("speaker"),
                         "text": t.get("text", ""),
+                        "trusted": t.get("trusted", True),
                         **({"created_at": t["created_at"]} if t.get("created_at") else {}),
                     }
                     for t in speaker_turns

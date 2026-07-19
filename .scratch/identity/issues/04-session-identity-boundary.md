@@ -20,6 +20,18 @@ two) depending on thresholds and the hint.
 
 ## Status
 
-Under active design discussion — do not implement against this yet. Capturing
-the question so the discussion has a home. Fill in the concrete failure
-scenarios as they surface in that conversation.
+Split into two on 2026-07-19:
+
+- **2a — facts on the wrong person: DONE.** A per-turn `trusted` bit now rides
+  from the identity verdict (`matched`/`new` trusted; `folded`/`ambiguous`/
+  `untrusted` not) through pipeline → agent → memory, and the extraction sweep
+  excludes untrusted turns from the transcript entirely. An untrusted attribution
+  stays searchable but never crystallizes a fact — even on a confirmed speaker,
+  which the permanence gate could not protect. Verified live (a confirmed
+  speaker's untrusted turn formed no fact) and mutation-checked.
+
+- **2b — new person never recognized: OPEN, needs a hands-on session.** This is
+  identify policy — how eagerly to mint a new provisional vs fold a near-miss
+  into the current speaker (`identity.py` branches 3/3b, thresholds). It's a
+  tradeoff call plus real-voice tuning (the `/compare` tool exists for it), not
+  a patch. Do it with real voices, not by guessing thresholds.

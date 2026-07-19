@@ -668,6 +668,7 @@ impl SessionState {
             transcript,
             speaker_id: speaker.id,
             speaker_label: speaker.label,
+            trusted: speaker.trusted,
             seg_start_epoch_ms,
             seg_start,
             agent_profile_id: self.agent_profile.as_ref().map(|p| p.id.clone()),

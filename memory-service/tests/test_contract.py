@@ -419,6 +419,44 @@ async def test_agent_turn_payload_round_trips_through_the_http_api(store):
         await _purge(store, sid)
 
 
+async def test_untrusted_turn_forms_no_facts_even_when_confirmed(store, speaker_id):
+    """An untrusted attribution never crystallizes a fact — even on a known speaker.
+
+    This is leak 2: a brief, ambiguous, or near-miss utterance attributed to the
+    current (confirmed) speaker must not become their fact. The speaker is
+    confirmed, so the permanence gate passes; the per-turn trust flag is the only
+    thing between a misattributed sentence and a wrong fact on a real person. If
+    this regresses, whoever happens to be talking absorbs a stranger's statements
+    into their profile.
+    """
+    try:
+        await store.save_turns(
+            speaker_id,
+            "contract-session",
+            [
+                TurnIn(
+                    role="user",
+                    text="I work as a lamplighter.",
+                    speaker_label="Brindlewick",
+                    trusted=True,
+                ),
+                TurnIn(
+                    role="user",
+                    text="I secretly captain a nuclear submarine.",
+                    speaker_label="Brindlewick",
+                    trusted=False,
+                ),
+            ],
+        )
+        await store.confirm(speaker_id)  # forms the backlog under a known id
+
+        objs = {f.object for f in (await store.recall(speaker_id)).facts}
+        assert any("lamplighter" in o for o in objs), "the trusted fact did not form"
+        assert not any("submarine" in o for o in objs), "an untrusted turn formed a fact"
+    finally:
+        await _purge(store, speaker_id)
+
+
 async def test_embeddings_match_the_vector_index_dimension(store, speaker_id):
     """The vector index is created for a fixed dimension; ollama must agree.
 

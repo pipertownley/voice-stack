@@ -109,11 +109,13 @@ def _finalize_turn(
                 "text": payload.transcript.get("text", ""),
                 "speaker": payload.speaker_label or "Unknown User",
                 "speaker_id": payload.speaker_id,
+                "trusted": payload.trusted,
                 "created_at": now_iso,
             },
             {
                 "role": "agent",
                 "text": response_text,
+                "trusted": payload.trusted,
                 "created_at": now_iso,
             },
         ],

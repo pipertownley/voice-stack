@@ -84,6 +84,7 @@ class MemoryStore:
                 speaker_label=turn.speaker_label,
                 embedding=embedding,
                 created_at=turn.created_at,
+                trusted=turn.trusted,
             )
             saved += 1
         return saved
@@ -187,21 +188,29 @@ class MemoryStore:
     async def extract_for(self, speaker_id: str) -> int:
         """Extract typed facts from a speaker's un-extracted turns.
 
-        Marks the turns processed whether or not anything was found, so the
-        backlog clears and the sweep does not reprocess them forever.
+        Only *trusted* turns form facts. An untrusted turn — a near-miss fold,
+        an ambiguous or too-short attribution — is a turn we are not sure this
+        speaker actually spoke, so it must not crystallize a fact onto them; it
+        is excluded from the extraction transcript entirely, not merely skipped
+        as a fact source. Every processed turn is marked extracted regardless, so
+        untrusted turns clear the backlog instead of being reconsidered forever.
         """
         turns = await self.graph.unextracted_turns(speaker_id)
         if not turns:
             return 0
-        name = await self.graph.get_name(speaker_id)
-        statements = await self.extractor.extract(turns, name)
-        for st in statements:
-            await self.graph.upsert_relation(speaker_id, st.relation, st.kind, st.obj)
+        trusted = [t for t in turns if t.get("trusted", True)]
+        statements = []
+        if trusted:
+            name = await self.graph.get_name(speaker_id)
+            statements = await self.extractor.extract(trusted, name)
+            for st in statements:
+                await self.graph.upsert_relation(speaker_id, st.relation, st.kind, st.obj)
         await self.graph.mark_extracted([t["id"] for t in turns])
         logger.info(
             "extracted for speaker",
             speaker_id=speaker_id,
             turns=len(turns),
+            trusted=len(trusted),
             statements=len(statements),
         )
         return len(statements)

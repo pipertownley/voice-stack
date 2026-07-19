@@ -19,6 +19,12 @@ pub struct SpeakerMatch {
     pub label: Option<String>,
     /// True while the service is not yet committed to who this is.
     pub provisional: bool,
+    /// Whether this attribution is confident enough to form durable facts from.
+    /// A clean match or a genuinely new voice is trusted; a near-miss fold, an
+    /// ambiguous park, or a too-short utterance kept on the current speaker is
+    /// not — those turns stay searchable but never crystallize a fact onto
+    /// whoever happened to catch them. Derived from the service's verdict.
+    pub trusted: bool,
     /// Set when the service just resolved a provisional participant into
     /// this (known) speaker; the caller must merge memories accordingly.
     pub resolved_from: Option<Uuid>,

@@ -47,6 +47,7 @@ impl VoiceIdentityClient for MockVoiceIdentityClient {
             role: SpeakerRole::User,
             label: None,
             provisional: true,
+            trusted: true,
             resolved_from: None,
         })
     }

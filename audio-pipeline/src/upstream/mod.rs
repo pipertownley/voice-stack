@@ -5,6 +5,10 @@ use crate::whisper;
 pub mod http;
 pub mod mock;
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SegmentResult {
     pub session_id: uuid::Uuid,
@@ -12,6 +16,11 @@ pub struct SegmentResult {
     pub transcript: whisper::Transcript,
     pub speaker_id: uuid::Uuid,
     pub speaker_label: Option<String>,
+    /// Whether this turn's speaker attribution is confident enough to form
+    /// durable facts. Defaults true so a caller (or probe) that omits it is not
+    /// silently suppressed; the pipeline sets it from the identity verdict.
+    #[serde(default = "default_true")]
+    pub trusted: bool,
     #[serde(default)]
     pub seg_start_epoch_ms: i64,
     /// Monotonic instant when segment processing started. Not serialized to the upstream agent.

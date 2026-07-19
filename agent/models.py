@@ -10,6 +10,11 @@ class SegmentPayload(BaseModel):
     transcript: dict
     speaker_id: str
     speaker_label: str | None = None
+    # Whether the identity attribution is confident enough to form durable facts.
+    # Defaults true so a probe that omits it behaves as before; the pipeline sets
+    # it from the identity verdict (a near-miss fold / ambiguous / too-short
+    # attribution arrives false and never crystallizes a fact onto this speaker).
+    trusted: bool = True
 
 
 class AgentResponse(BaseModel):

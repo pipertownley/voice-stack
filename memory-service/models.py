@@ -11,6 +11,10 @@ class TurnIn(BaseModel):
     role: str
     text: str = ""
     speaker_label: str | None = None
+    # Whether this turn's speaker attribution is confident enough to form facts.
+    # Defaults true; the pipeline sends false for a near-miss / ambiguous /
+    # too-short attribution, and the extraction sweep skips those turns.
+    trusted: bool = True
     created_at: str | None = None
 
 

@@ -120,6 +120,12 @@ impl VoiceIdentityClient for HttpVoiceIdentityClient {
             role: resp.role,
             label: resp.label,
             provisional: resp.provisional,
+            // Only a clean match or a genuinely new voice forms facts. A fold,
+            // an ambiguous park, or a too-short "untrusted" verdict attributed
+            // to the current speaker must not (an unknown verdict is treated as
+            // untrusted — safer to drop a fact than to file it on the wrong
+            // person).
+            trusted: matches!(resp.verdict.as_str(), "matched" | "new"),
             resolved_from: resp.resolved_from,
         })
     }
