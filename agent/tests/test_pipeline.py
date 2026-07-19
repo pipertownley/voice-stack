@@ -24,7 +24,9 @@ async def test_set_speaker_name_hits_set_label(pipeline_service, mock_http_clien
 
     result = await pipeline_service.set_speaker_name("Alice", "spk-1")
 
-    assert result == "speaker named: Alice"
+    # Model-facing text confirms the name; the merge state rides in meta.
+    assert result.text == "speaker named: Alice"
+    assert result.meta == {"merged": False, "canonical_id": "spk-1"}
     mock_http_client.post.assert_awaited_once_with(
         "http://pipeline/speakers/set-label",
         json={"speaker_id": "spk-1", "label": "Alice"},
@@ -39,7 +41,10 @@ async def test_set_speaker_name_merge(pipeline_service, mock_http_client) -> Non
 
     result = await pipeline_service.set_speaker_name("Alice", "spk-1")
 
-    assert "merged into canonical-uuid" in result
+    # The canonical id is structured metadata, never scraped from the prose the
+    # model reads. The model-facing text does not mention the merge at all.
+    assert result.meta == {"merged": True, "canonical_id": "canonical-uuid"}
+    assert "canonical-uuid" not in result.text
 
 
 @pytest.mark.asyncio

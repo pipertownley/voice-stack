@@ -96,8 +96,9 @@ async def test_successful_tool_result_is_not_marked(mock_http_client) -> None:
 
     result = await pipeline.set_speaker_name("Piper", "spk-1")
 
-    assert not is_tool_error(result)
-    assert "Piper" in result
+    # set_speaker_name now returns a ToolResult; the model-facing text is .text.
+    assert not is_tool_error(result.text)
+    assert "Piper" in result.text
 
 
 def test_tool_error_marker_survives_a_leading_newline() -> None:

@@ -10,6 +10,7 @@ from llm import OllamaProvider, OpenAIProvider
 from llm.base import CompletionResult, LLMService, TextDelta, ToolCallInfo
 from memory import MemoryService
 from models import SegmentPayload
+from pipeline import PipelineService
 from tools import ToolService
 
 
@@ -208,7 +209,66 @@ async def test_run_llm_executes_tool_call(
     assert text == "Done"
     assert tool_calls is not None
     assert tool_calls[0]["name"] == "recall_topic"
+    assert "meta" not in tool_calls[0], "a plain-string tool result carries no meta"
     memory_service.recall_topic.assert_awaited_once()
+
+
+def test_split_tool_result_normalizes_str_and_toolresult():
+    from llm.base import _split_tool_result
+    from tool_results import ToolResult
+
+    assert _split_tool_result("plain") == ("plain", None)
+    assert _split_tool_result(ToolResult("t", {"a": 1})) == ("t", {"a": 1})
+    # Empty meta collapses to None so it never lands on the tool-call record.
+    assert _split_tool_result(ToolResult("t")) == ("t", None)
+
+
+@pytest.mark.asyncio
+async def test_run_llm_carries_tool_result_meta(
+    mock_profile_repo: MagicMock,
+    tool_service: ToolService,
+    sample_profile: AgentProfile,
+    mock_client: MagicMock,
+    pipeline_service: PipelineService,
+):
+    from tool_results import ToolResult
+
+    provider = OpenAIProvider(
+        profile_repo=mock_profile_repo,
+        tool_service=tool_service,
+        base_url="",
+    )
+    provider.client = mock_client
+
+    tc = MagicMock()
+    tc.id = "tc1"
+    tc.function.name = "set_speaker_name"
+    tc.function.arguments = json.dumps({"name": "Bob"})
+
+    first_msg = make_message(tool_calls=[tc])
+    second_msg = make_message(content="Nice to meet you, Bob.")
+    mock_client.chat.completions.create = AsyncMock(
+        side_effect=[make_response(first_msg), make_response(second_msg)]
+    )
+    pipeline_service.set_speaker_name = AsyncMock(
+        return_value=ToolResult(
+            text="speaker named: Bob",
+            meta={"merged": True, "canonical_id": "canon-9"},
+        )
+    )
+
+    _text, _thinking, tool_calls = await provider.run_llm(
+        [{"role": "user", "content": "i'm Bob"}],
+        speaker_id="spk1",
+        speaker_label="Unknown",
+        profile=sample_profile,
+    )
+
+    assert tool_calls is not None
+    entry = next(t for t in tool_calls if t["name"] == "set_speaker_name")
+    # Structured merge state reaches the finalize path; the model saw only text.
+    assert entry["meta"] == {"merged": True, "canonical_id": "canon-9"}
+    assert entry["result"] == "speaker named: Bob"
 
 
 @pytest.mark.asyncio

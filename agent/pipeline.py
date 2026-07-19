@@ -3,7 +3,7 @@
 import logging
 
 from clients import HttpClient
-from tool_results import tool_error
+from tool_results import ToolResult, tool_error
 
 logger = logging.getLogger(__name__)
 
@@ -15,11 +15,16 @@ class PipelineService:
         self.http_client = http_client
         self.pipeline_url = pipeline_url.rstrip("/")
 
-    async def set_speaker_name(self, name: str, speaker_id: str | None = None) -> str:
+    async def set_speaker_name(
+        self, name: str, speaker_id: str | None = None
+    ) -> ToolResult | str:
         """Ask the pipeline service to associate a speaker id with a name.
 
-        Returns a string indicating the result. If a merge occurred,
-        the canonical speaker_id is included.
+        The model-facing text just confirms the name — the merge is invisible to
+        it. When a name collision merged this speaker into a canonical one, the
+        canonical id rides back in `meta` for the agent's own bookkeeping
+        (reassigning session turns, saving this turn under the right id), never
+        scraped out of the prose.
         """
         if not speaker_id:
             return "no speaker to name"
@@ -32,9 +37,10 @@ class PipelineService:
             data = response.json()
             canonical_id = data.get("speaker_id", speaker_id)
             merged = data.get("merged", False)
-            if merged:
-                return f"speaker named: {name} (merged into {canonical_id})"
-            return f"speaker named: {name}"
+            return ToolResult(
+                text=f"speaker named: {name}",
+                meta={"merged": merged, "canonical_id": canonical_id},
+            )
         except Exception as exc:
             # The detail belongs in the log, not in the model's mouth.
             logger.warning("set_speaker_name failed: %s", exc)

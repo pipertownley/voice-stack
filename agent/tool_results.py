@@ -12,7 +12,23 @@ What it can do is make failure unmistakable, say plainly what to do about it,
 and keep HTTP wreckage away from something that is going to be spoken out loud.
 """
 
+from dataclasses import dataclass, field
+
 TOOL_ERROR_PREFIX = "ERROR:"
+
+
+@dataclass
+class ToolResult:
+    """A tool result that carries structured metadata beside the model-facing text.
+
+    `text` is what the model reads — identical in kind to a bare-string result.
+    `meta` is for the agent's own bookkeeping (e.g. the canonical id after a
+    speaker merge) and is never shown to the model. A tool that has nothing
+    structured to report just returns a plain string instead.
+    """
+
+    text: str
+    meta: dict = field(default_factory=dict)
 
 
 def tool_error(action: str) -> str:

@@ -10,7 +10,7 @@ from typing import Any
 
 from config import AgentProfile, ProfileRepository
 from log_config import get_logger
-from tool_results import is_tool_error
+from tool_results import ToolResult, is_tool_error
 from tools import ToolService
 
 logger = get_logger(__name__)
@@ -35,6 +35,17 @@ class CompletionResult:
 @dataclass
 class TextDelta:
     text: str
+
+
+def _split_tool_result(raw: Any) -> tuple[str, dict | None]:
+    """Normalize a tool handler's return into (model-facing text, bookkeeping meta).
+
+    Handlers may return a plain string or a ToolResult. The meta rides the
+    tool-call record for the agent's own use and never reaches the model.
+    """
+    if isinstance(raw, ToolResult):
+        return raw.text, (raw.meta or None)
+    return raw, None
 
 
 class LLMService(ABC):
@@ -188,15 +199,17 @@ class LLMService(ABC):
                 messages.append(result.raw_message)
                 for tc in result.tool_calls:
                     handler = tool_map.get(tc.name)
-                    result_str = await handler(tc.arguments) if handler else "unknown tool"
+                    raw = await handler(tc.arguments) if handler else "unknown tool"
+                    result_str, meta = _split_tool_result(raw)
                     # A tool that failed is not routine traffic. The model may
                     # answer as though it worked, so the log is the only place
                     # the failure is certain to show up.
                     log = logger.warning if is_tool_error(result_str) else logger.info
                     log("tool call: %s(%s) -> %s", tc.name, tc.arguments, result_str)
-                    tool_calls_log.append(
-                        {"name": tc.name, "arguments": json.dumps(tc.arguments), "result": result_str}
-                    )
+                    entry = {"name": tc.name, "arguments": json.dumps(tc.arguments), "result": result_str}
+                    if meta:
+                        entry["meta"] = meta
+                    tool_calls_log.append(entry)
                     messages.append(self._make_tool_result_message(tc, result_str))
 
                 result = await self._complete(
@@ -297,13 +310,16 @@ class LLMService(ABC):
                 messages.append(result.raw_message)
                 for tc in result.tool_calls:
                     handler = tool_map.get(tc.name)
-                    result_str = await handler(tc.arguments) if handler else "unknown tool"
+                    raw = await handler(tc.arguments) if handler else "unknown tool"
+                    result_str, meta = _split_tool_result(raw)
                     # A tool that failed is not routine traffic. The model may
                     # answer as though it worked, so the log is the only place
                     # the failure is certain to show up.
                     log = logger.warning if is_tool_error(result_str) else logger.info
                     log("tool call: %s(%s) -> %s", tc.name, tc.arguments, result_str)
                     entry = {"name": tc.name, "arguments": json.dumps(tc.arguments), "result": result_str}
+                    if meta:
+                        entry["meta"] = meta
                     tool_calls_log.append(entry)
                     messages.append(self._make_tool_result_message(tc, result_str))
                     yield {"type": "tool_call", **entry}
