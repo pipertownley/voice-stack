@@ -116,6 +116,17 @@ def create_app(store: MemoryStore | None = None) -> FastAPI:
         n = await request.app.state.store.extract_for(speaker_id)
         return {"statements": n}
 
+    @app.post("/speakers/{speaker_id}/confirm")
+    async def confirm_speaker(speaker_id: str, request: Request):
+        """Mark a speaker permanent and form the facts from their backlog.
+
+        The pipeline calls this when naming settles who a provisional speaker is.
+        Until then the sweep leaves their turns un-extracted, so a misidentified
+        or never-named voice forms no facts.
+        """
+        formed = await request.app.state.store.confirm(speaker_id)
+        return {"status": "ok", "statements": formed}
+
     @app.post("/speakers/{source}/merge-into/{target}")
     async def merge_speakers(source: str, target: str, request: Request):
         await request.app.state.store.merge_speakers(source, target)

@@ -92,7 +92,7 @@ class Graph:
         await self._run(
             """
             MERGE (s:Speaker {id: $sid})
-              ON CREATE SET s.created_at = $now
+              ON CREATE SET s.created_at = $now, s.confirmed = false
             CREATE (t:Turn {
                 id: $tid, speaker_id: $sid, session_id: $session,
                 role: $role, text: $text, speaker_label: $label,
@@ -140,15 +140,37 @@ class Graph:
     # --- extraction backlog ----------------------------------------------
 
     async def backlog(self) -> list[dict]:
-        """Per-speaker un-extracted turn counts and the newest turn's time."""
+        """Per-speaker un-extracted turn counts and the newest turn's time.
+
+        Confirmed speakers only. A provisional speaker accumulates turns but the
+        automatic sweep never forms facts from them — extraction waits until the
+        identity is settled (see set_confirmed). A misidentified or never-named
+        voice therefore leaves no typed facts behind.
+        """
         records = await self._run(
             """
-            MATCH (t:Turn {extracted: false})
+            MATCH (s:Speaker {confirmed: true})-[:HAS_TURN]->(t:Turn {extracted: false})
             RETURN t.speaker_id AS speaker_id, count(t) AS count,
                    max(t.ts) AS newest_ts
             """
         )
         return [dict(r) for r in records]
+
+    async def set_confirmed(self, speaker_id: str) -> None:
+        """Mark a speaker permanent: naming or resolution settled who they are.
+
+        Idempotent. From here the sweep may form facts from their turns; before
+        it, a provisional's turns sit un-extracted and disposable.
+        """
+        await self._run(
+            """
+            MERGE (s:Speaker {id: $sid})
+              ON CREATE SET s.created_at = $now
+            SET s.confirmed = true
+            """,
+            sid=speaker_id,
+            now=_now_iso(),
+        )
 
     async def unextracted_turns(self, speaker_id: str) -> list[dict]:
         records = await self._run(
@@ -215,7 +237,7 @@ class Graph:
         await self._run(
             f"""
             MERGE (s:Speaker {{id: $sid}})
-              ON CREATE SET s.created_at = $now
+              ON CREATE SET s.created_at = $now, s.confirmed = false
             MERGE (e:Entity {{key: $key}})
               ON CREATE SET e.kind = $kind, e.name = $name
             MERGE (s)-[rel:{relation}]->(e)

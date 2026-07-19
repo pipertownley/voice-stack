@@ -157,3 +157,17 @@ async def test_merge_routes(api_client, graph):
     resp = await api_client.post(f"/speakers/{SPEAKER}/merge-into/{TARGET}", json={})
     assert resp.status_code == 200
     assert graph.merged == [(SPEAKER, TARGET)]
+    # The target is now permanent and its moved backlog must be allowed to form.
+    assert graph.confirmed == [TARGET]
+
+
+async def test_confirm_marks_permanent_and_extracts_backlog(api_client, graph, extractor):
+    graph.unextracted = [{"id": "t1", "role": "user", "text": "I dowse for opals"}]
+    extractor.result = [Statement(relation="WORKS_AS", obj="opal dowser", kind="occupation")]
+
+    resp = await api_client.post(f"/speakers/{SPEAKER}/confirm")
+    assert resp.status_code == 200
+    assert resp.json()["statements"] == 1
+    assert graph.confirmed == [SPEAKER]  # marked permanent
+    assert graph.upserts[0]["relation"] == "WORKS_AS"  # backlog extracted
+    assert graph.marked == ["t1"]

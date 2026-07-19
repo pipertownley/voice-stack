@@ -335,6 +335,43 @@ async def test_saving_turns_then_extracting_forms_typed_facts(store, speaker_id)
         await _purge(store, speaker_id)
 
 
+async def test_provisional_forms_no_facts_until_confirmed(store, speaker_id):
+    """The automatic sweep forms no facts from an unconfirmed speaker.
+
+    A provisional voice accumulates turns but no typed edges: a misidentified or
+    never-named speaker leaves nothing in the graph. Confirming the speaker (what
+    the pipeline does once naming settles who they are) forms the backlog under
+    the now-settled id.
+
+    If this regresses — the sweep starts extracting unconfirmed speakers — an
+    unheard voice's facts leak onto whatever id happened to catch the turn. That
+    leak is the whole reason the gate exists, so make its failure loud.
+    """
+    try:
+        await store.save_turns(
+            speaker_id,
+            "contract-session",
+            [TurnIn(
+                role="user",
+                text="I earn my keep as a quernstone dresser.",
+                speaker_label="Grimwold",
+            )],
+        )
+
+        # Unconfirmed: invisible to the sweep, so no facts can form automatically.
+        backlog_ids = [r["speaker_id"] for r in await store.graph.backlog()]
+        assert speaker_id not in backlog_ids, "an unconfirmed speaker is in the sweep backlog"
+        assert not (await store.recall(speaker_id)).facts, "facts formed before confirm"
+
+        # Naming settles the identity; confirm forms the backlog under this id.
+        formed = await store.confirm(speaker_id)
+        assert formed >= 1, "confirm did not form facts from the backlog"
+        facts = (await store.recall(speaker_id, relation="WORKS_AS")).facts
+        assert any(f.relation == "WORKS_AS" for f in facts), "the confirmed speaker's job did not form"
+    finally:
+        await _purge(store, speaker_id)
+
+
 async def test_embeddings_match_the_vector_index_dimension(store, speaker_id):
     """The vector index is created for a fixed dimension; ollama must agree.
 

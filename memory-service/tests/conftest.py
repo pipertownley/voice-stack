@@ -21,6 +21,7 @@ class FakeGraph:
         self.upserts = []
         self.name = None  # what get_name derives off the turns
         self.merged = []
+        self.confirmed = []
         self.marked = []
         self.matched = []
         self.by_relation = []
@@ -63,6 +64,9 @@ class FakeGraph:
 
     async def merge(self, source, target):
         self.merged.append((source, target))
+
+    async def set_confirmed(self, speaker_id):
+        self.confirmed.append(speaker_id)
 
     async def backlog(self):
         return self.backlog_data

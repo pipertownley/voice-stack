@@ -159,8 +159,28 @@ class MemoryStore:
             kind = DEFAULT_KIND.get(relation, "thing")
         await self.graph.upsert_relation(speaker_id, relation, kind, obj)
 
+    async def confirm(self, speaker_id: str) -> int:
+        """A speaker just became permanent — name it, then form its backlog facts.
+
+        The naming path calls this once the voice-identity service has settled who
+        the speaker is. Marking confirmed lets the sweep form facts from here on;
+        the immediate extract clears the backlog that piled up while provisional,
+        under the now-settled id. Returns the number of facts formed.
+        """
+        await self.graph.set_confirmed(speaker_id)
+        return await self.extract_for(speaker_id)
+
     async def merge_speakers(self, source: str, target: str) -> None:
+        """Fold source into target, then form the target's newly-moved backlog.
+
+        The target is a permanent speaker by construction (resolution and the
+        naming-collision path both merge into a known id), so confirm it and
+        extract: the provisional's turns, un-extracted while it was provisional,
+        now form facts under the canonical id.
+        """
         await self.graph.merge(source, target)
+        await self.graph.set_confirmed(target)
+        await self.extract_for(target)
 
     # --- extraction (driven by the sweep, or triggered directly) ----------
 
