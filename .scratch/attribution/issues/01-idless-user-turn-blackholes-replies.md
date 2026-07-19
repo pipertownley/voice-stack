@@ -1,7 +1,14 @@
 # Attribution: an id-less user turn blackholes the agent's replies
 
-Status: needs-triage
+Status: resolved
 Type: task
+
+## Resolution (2026-07-19)
+
+Fixed in `attribute_turns`: an id-less user turn is dropped (no owner to key on)
+but no longer resets `current_sid`, so the identified speaker's following turns
+are kept instead of blackholed. Pinned by property tests over turn orderings
+(id-less mid-stream, id-less first) and mutation-checked.
 
 ## Problem
 

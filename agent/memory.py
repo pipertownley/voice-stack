@@ -17,19 +17,23 @@ def attribute_turns(
     """Group turns by the speaker responsible for each.
 
     A user turn is attributed to its own speaker_id. The agent's replies are
-    attributed to the most recent user's speaker_id — the user it answered.
+    attributed to the most recent identified user — the user it answered.
 
-    Behavior is preserved exactly from the pre-extraction loop, including a
-    known latent bug: a user turn whose speaker_id is missing resets attribution
-    to nobody, so that turn and the agent replies that follow it are dropped
-    until the next identified user turn. This is under review — see
-    .scratch/attribution/ — so do NOT pin that drop behavior as correct.
+    A user turn with no speaker_id has no owner: memory keys on the id and there
+    is none, so it is dropped. Crucially it does NOT reset the current speaker —
+    the turns that follow still attribute to the last identified user rather than
+    being blackholed until the next identified turn.
     """
     speakers: dict[str, list[dict[str, Any]]] = defaultdict(list)
     current_sid: str | None = None
     for turn in turns:
         if turn.get("role") == "user":
-            current_sid = turn.get("speaker_id")
+            sid = turn.get("speaker_id")
+            if not sid:
+                # Unknown speaker: nowhere to file this turn, but keep tracking
+                # the last identified user so following turns aren't lost.
+                continue
+            current_sid = sid
         if current_sid:
             speakers[current_sid].append(turn)
     return dict(speakers)
