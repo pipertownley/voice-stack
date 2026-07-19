@@ -1,7 +1,16 @@
 # The agent→memory-service turn payload is never tested for real
 
-Status: needs-triage
+Status: resolved
 Type: task
+
+## Resolution (2026-07-19)
+
+`reasoning` decided: stop sending it. It had no consumer in memory (recall never
+surfaces it), so the agent no longer puts it on the wire and it's dropped from
+`TurnIn`. It stays in the agent's in-process session history, where the LLM does
+re-read it. The seam is now pinned by an un-faked round-trip contract test:
+the agent's exact wire shape posted to the real HTTP API against real Neo4j,
+read back with its fields. Verified on the live stack.
 
 ## Problem
 

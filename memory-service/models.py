@@ -11,7 +11,6 @@ class TurnIn(BaseModel):
     role: str
     text: str = ""
     speaker_label: str | None = None
-    reasoning: str | None = None
     created_at: str | None = None
 
 

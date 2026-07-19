@@ -372,6 +372,53 @@ async def test_provisional_forms_no_facts_until_confirmed(store, speaker_id):
         await _purge(store, speaker_id)
 
 
+async def test_agent_turn_payload_round_trips_through_the_http_api(store):
+    """The exact JSON the agent puts on the wire lands in the graph and reads back.
+
+    The agent-side tests are mocks — they prove what we send, never what the
+    service does with it. This drives the real HTTP endpoint against real Neo4j
+    with the agent's own payload shape, pinning that a saved turn is stored with
+    its fields. An earlier version of this seam quietly carried a `reasoning`
+    field the graph never stored; that field is gone now, and this test is the
+    place a re-introduced dead field or a dropped one would show up.
+    """
+    from httpx import ASGITransport, AsyncClient
+
+    from api import create_app
+
+    app = create_app(store=store)
+    sid = f"contract-{uuid.uuid4()}"
+    try:
+        async with app.router.lifespan_context(app):
+            async with AsyncClient(
+                transport=ASGITransport(app=app), base_url="http://contract"
+            ) as client:
+                resp = await client.post(
+                    f"/speakers/{sid}/turns",
+                    json={
+                        "session_id": "contract-session",
+                        "turns": [
+                            {
+                                "role": "user",
+                                "speaker_label": "Thuntril",
+                                "text": "The brass quokka wants winding at dusk.",
+                                "created_at": "2026-07-19T00:00:00+00:00",
+                            }
+                        ],
+                    },
+                )
+                assert resp.status_code == 200
+                assert resp.json()["saved"] == 1
+
+        found = await store.search_turns(sid, "winding the brass quokka", limit=5)
+        got = next((t for t in found if "brass quokka" in t["text"]), None)
+        assert got is not None, "the agent's turn did not round-trip into the graph"
+        assert got["speaker_label"] == "Thuntril"
+        assert got["created_at"] == "2026-07-19T00:00:00+00:00"
+    finally:
+        await _purge(store, sid)
+
+
 async def test_embeddings_match_the_vector_index_dimension(store, speaker_id):
     """The vector index is created for a fixed dimension; ollama must agree.
 

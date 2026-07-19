@@ -115,7 +115,6 @@ def _finalize_turn(
             {
                 "role": "agent",
                 "text": response_text,
-                "reasoning": thinking,
                 "created_at": now_iso,
             },
         ],
