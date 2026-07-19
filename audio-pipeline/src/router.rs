@@ -65,29 +65,38 @@ async fn set_speaker_label(
     // Dev mode mocks the whole voice/memory backend; skip real memory calls.
     if !state.settings.dev.use_mocks {
         let nil = uuid::Uuid::nil();
-        if let Some(source) = outcome.merged_from {
-            if let Err(e) = state
+        let memory_result = if let Some(source) = outcome.merged_from {
+            // Collision: the voice pools merged, so the source speaker's memories
+            // must follow to the canonical id (which memory then confirms and
+            // extracts).
+            state
                 .memory
                 .merge_speakers(source, outcome.canonical_id, nil, nil)
                 .await
-            {
-                // The voice merge already happened; retrying the whole
-                // set-label flow is safe (re-label is a no-op, merging an
-                // already-merged speaker moves zero rows).
-                tracing::error!(
-                    error = %e,
-                    source = %source,
-                    canonical = %outcome.canonical_id,
-                    "voice pools merged but memory merge failed; retry set-label"
-                );
-                return (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(serde_json::json!({
-                        "error": "memory merge failed",
-                        "speaker_id": outcome.canonical_id,
-                    })),
-                );
-            }
+        } else {
+            // Plain naming: no merge, but the speaker just became permanent.
+            // Confirm them so memory forms the facts that piled up while they
+            // were provisional.
+            state.memory.confirm(outcome.canonical_id, nil, nil).await
+        };
+
+        if let Err(e) = memory_result {
+            // The voice change already happened; retrying the whole set-label
+            // flow is safe (re-label is a no-op, merging an already-merged
+            // speaker moves zero rows, confirm is idempotent).
+            tracing::error!(
+                error = %e,
+                canonical = %outcome.canonical_id,
+                merged = outcome.merged,
+                "voice identity updated but memory follow-through failed; retry set-label"
+            );
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({
+                    "error": "memory follow-through failed",
+                    "speaker_id": outcome.canonical_id,
+                })),
+            );
         }
     }
 

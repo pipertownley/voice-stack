@@ -78,4 +78,58 @@ impl MemoryClient {
         Ok(())
     }
 
+    /// Mark a speaker permanent in memory and form the facts from their backlog.
+    /// Called when naming settles who a provisional speaker is (no collision);
+    /// until a speaker is confirmed, memory's sweep forms no facts from them.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the HTTP request fails or the server returns a
+    /// non-2xx status.
+    pub async fn confirm(
+        &self,
+        speaker_id: Uuid,
+        session_id: Uuid,
+        turn_id: Uuid,
+    ) -> anyhow::Result<()> {
+        let url = self.url(&format!("/speakers/{speaker_id}/confirm"));
+        let start = std::time::Instant::now();
+        tracing::info!(
+            %session_id, %turn_id,
+            method = "POST", url = %url,
+            "outgoing request"
+        );
+
+        let response = self
+            .client
+            .post(&url)
+            .header("X-Agent-Id", self.header_value())
+            .header("X-Session-ID", session_id.to_string())
+            .header("X-Turn-ID", turn_id.to_string())
+            .json(&json!({}))
+            .timeout(std::time::Duration::from_millis(self.config.timeout_ms))
+            .send()
+            .await?;
+
+        let status = response.status();
+        let duration_ms = start.elapsed().as_millis();
+
+        if !status.is_success() {
+            let body = response.text().await.unwrap_or_default();
+            tracing::warn!(
+                %session_id, %turn_id,
+                status = %status, duration_ms,
+                response_body = %body,
+                "outgoing response (error)"
+            );
+            anyhow::bail!("confirm failed: {status} {body}");
+        }
+
+        tracing::info!(
+            %session_id, %turn_id,
+            status = %status, duration_ms,
+            "outgoing response"
+        );
+        Ok(())
+    }
 }

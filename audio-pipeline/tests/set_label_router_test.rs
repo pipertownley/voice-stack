@@ -46,6 +46,7 @@ async fn spawn_fake_voice_identity(
 
 async fn spawn_fake_memory(log: CallLog, fail_merge: bool) -> u16 {
     let merge_log = log.clone();
+    let confirm_log = log.clone();
     let app = Router::new()
         .route(
             "/speakers/{source}/merge-into/{target}",
@@ -58,6 +59,16 @@ async fn spawn_fake_memory(log: CallLog, fail_merge: bool) -> u16 {
                     } else {
                         (axum::http::StatusCode::OK, Json(json!(())))
                     }
+                }
+            }),
+        )
+        .route(
+            "/speakers/{id}/confirm",
+            post(move |Path(id): Path<String>| {
+                let log = confirm_log.clone();
+                async move {
+                    log.lock().await.push(format!("memory.confirm {id}"));
+                    (axum::http::StatusCode::OK, Json(json!({"status": "ok", "statements": 0})))
                 }
             }),
         );
@@ -162,7 +173,7 @@ async fn test_set_label_merge_orchestration() {
 }
 
 #[tokio::test]
-async fn test_set_label_without_merge_skips_memory_merge() {
+async fn test_set_label_without_merge_confirms_speaker() {
     let id = uuid::Uuid::new_v4();
     let log: CallLog = Arc::default();
 
@@ -183,9 +194,15 @@ async fn test_set_label_without_merge_skips_memory_merge() {
 
     assert_eq!(resp.status(), 200);
     let calls = log.lock().await;
-    // Not merged -> the set-label flow touches memory not at all now: the name
-    // is not written here, it rides on the turns.
-    assert_eq!(calls.as_slice(), &[format!("voice.label {id} \"Alice\"")]);
+    // Not merged -> the speaker just became permanent. Confirm them so memory
+    // forms the facts that piled up while they were provisional.
+    assert_eq!(
+        calls.as_slice(),
+        &[
+            format!("voice.label {id} \"Alice\""),
+            format!("memory.confirm {id}"),
+        ]
+    );
 }
 
 #[tokio::test]
