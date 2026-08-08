@@ -110,9 +110,16 @@ post-include, the honest way to see what the model was told.
 exactly the advertised set, so a model that names a withdrawn tool gets back
 `unknown tool` rather than executing it. Restricting a profile to
 `["get_current_time"]` yields a tool map of exactly `['get_current_time']`. Omit
-`allowed_tools` (or set it null) and the profile gets all five. Separately,
+`allowed_tools` (or set it null) and the profile gets all eight. Separately,
 `set_speaker_name` is withdrawn whenever the speaker is already named:
-`speaker_label: "Probe"` is offered four tools, `"Unknown"` or no label all five.
+`speaker_label: "Probe"` is offered seven tools, `"Unknown"` or no label all eight.
+
+The added general-purpose tools are `search_web`, `fetch_web_page`, and
+`manage_notes`. Web search uses DuckDuckGo's keyless HTML endpoint. Page fetches
+accept public HTTP(S) URLs, reject local/private addresses, cap response size,
+and convert HTML to Markdown. Notes are shared Markdown files rooted at
+`NOTES_DIR` (`notes/` locally and `/data/notes` in Compose); the Compose volume
+keeps them across container replacement.
 
 `allowed_skills` and `allowed_mcps` parse and are returned by the API, but no
 skills or MCP runtime exists; they have no effect on the tools offered, and the

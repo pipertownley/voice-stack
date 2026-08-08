@@ -9,9 +9,11 @@ from clients import HttpClient
 from config import AgentProfile, ProfileRepository
 from llm import LLMService, OpenAIProvider
 from memory import MemoryService
+from notes import NotesService
 from pipeline import PipelineService
 from sessions import SessionService
 from tools import ToolService
+from web_tools import WebService
 
 
 @pytest.fixture
@@ -76,8 +78,13 @@ def pipeline_service(mock_http_client: HttpClient) -> PipelineService:
 
 
 @pytest.fixture
-def tool_service(memory_service: MemoryService, pipeline_service: PipelineService) -> ToolService:
-    return ToolService(memory_service=memory_service, pipeline_service=pipeline_service)
+def tool_service(memory_service: MemoryService, pipeline_service: PipelineService, tmp_path) -> ToolService:
+    return ToolService(
+        memory_service=memory_service,
+        pipeline_service=pipeline_service,
+        web_service=WebService(),
+        notes_service=NotesService(tmp_path / "notes"),
+    )
 
 
 @pytest.fixture

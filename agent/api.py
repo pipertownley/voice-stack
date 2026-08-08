@@ -138,7 +138,9 @@ def _finalize_turn(
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Initialize and tear down service dependencies."""
-    from config import ProfileRepository
+    from config import NOTES_DIR, ProfileRepository
+    from notes import NotesService
+    from web_tools import WebService
 
     profile_repo = ProfileRepository(
         config_path=AGENTS_CONFIG_PATH,
@@ -163,6 +165,8 @@ async def lifespan(app: FastAPI):
     tool_service = ToolService(
         memory_service=memory_service,
         pipeline_service=pipeline_service,
+        web_service=WebService(),
+        notes_service=NotesService(NOTES_DIR),
     )
 
     llm_service = create_provider(

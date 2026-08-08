@@ -7,8 +7,16 @@ from tools import ToolService
 
 
 @pytest.fixture
-def tool_service(memory_service, pipeline_service) -> ToolService:
-    return ToolService(memory_service=memory_service, pipeline_service=pipeline_service)
+def tool_service(memory_service, pipeline_service, tmp_path) -> ToolService:
+    from notes import NotesService
+    from web_tools import WebService
+
+    return ToolService(
+        memory_service=memory_service,
+        pipeline_service=pipeline_service,
+        web_service=WebService(),
+        notes_service=NotesService(tmp_path / "notes"),
+    )
 
 
 @pytest.fixture

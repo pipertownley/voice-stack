@@ -7,3 +7,6 @@ allowed_tools:
   - recall_about_speaker
   - remember_about_speaker
   - get_current_time
+  - fetch_web_page
+  - search_web
+  - manage_notes

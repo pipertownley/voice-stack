@@ -18,7 +18,9 @@ from unittest.mock import MagicMock
 import pytest
 import yaml
 
+from notes import NotesService
 from tools import TOOLS, ToolService
+from web_tools import WebService
 
 AGENTS_DIR = Path(__file__).resolve().parent.parent / "agents"
 TOOLS_MD = AGENTS_DIR / "_shared" / "TOOLS.md"
@@ -37,8 +39,13 @@ RELATION_VALUES = {
 
 
 @pytest.fixture
-def tool_service_for_wiring() -> ToolService:
-    return ToolService(memory_service=MagicMock(), pipeline_service=MagicMock())
+def tool_service_for_wiring(tmp_path) -> ToolService:
+    return ToolService(
+        memory_service=MagicMock(),
+        pipeline_service=MagicMock(),
+        web_service=WebService(),
+        notes_service=NotesService(tmp_path / "notes"),
+    )
 
 
 def test_every_tool_has_a_callable(tool_service_for_wiring) -> None:

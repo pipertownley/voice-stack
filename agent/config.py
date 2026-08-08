@@ -19,6 +19,7 @@ MEMORY_URL = os.environ.get("MEMORY_URL", "http://memory:3000")
 SESSION_TIMEOUT = int(os.environ.get("AGENT_SESSION_TIMEOUT_SECS", "60"))
 PIPELINE_URL = os.environ.get("PIPELINE_URL", "http://audio-pipeline:3002")
 AGENTS_CONFIG_PATH = os.environ.get("AGENTS_CONFIG_PATH", "agents")
+NOTES_DIR = Path(os.environ.get("NOTES_DIR", "notes"))
 
 # The agent's local timezone. Drives the date line at the top of the system
 # prompt and the get_current_time tool. Fort Collins runs on Mountain Time,

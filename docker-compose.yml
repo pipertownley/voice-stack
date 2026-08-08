@@ -69,6 +69,7 @@ services:
       dockerfile: Dockerfile
     volumes:
       - ./agent/agents:/app/agents
+      - agent_notes:/data/notes
     environment:
       LLM_URL: https://api.deepseek.com
       LLM_API_KEY: ${LLM_API_KEY}
@@ -81,6 +82,7 @@ services:
       PIPELINE_URL: http://audio-pipeline:3002
       AGENT_SESSION_TIMEOUT_SECS: "1800"
       AGENTS_CONFIG_PATH: /app/agents
+      NOTES_DIR: /data/notes
       LOG_LEVEL: info
     ports:
       - "3003:3003"
@@ -154,3 +156,4 @@ services:
 volumes:
   neo4j_data:
   speaker_id_data:
+  agent_notes:

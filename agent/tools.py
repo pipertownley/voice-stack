@@ -6,7 +6,9 @@ from typing import Any
 
 from config import AGENT_TZ
 from memory import MemoryService
+from notes import NotesService
 from pipeline import PipelineService
+from web_tools import WebService
 
 logger = logging.getLogger(__name__)
 
@@ -158,7 +160,81 @@ GET_TIME_TOOL = {
     },
 }
 
-TOOLS = [SET_NAME_TOOL, RECALL_TOPIC_TOOL, RECALL_SPEAKER_TOOL, REMEMBER_TOOL, GET_TIME_TOOL]
+FETCH_WEB_PAGE_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "fetch_web_page",
+        "description": "Fetch a public HTML page and return its readable content as Markdown.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "url": {"type": "string", "description": "full public http or https URL"},
+            },
+            "required": ["url"],
+        },
+    },
+}
+
+SEARCH_WEB_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "search_web",
+        "description": "Search the public web for current information. Returns titles, URLs, and snippets.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "specific web search query"},
+                "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 10,
+                    "description": "maximum results; defaults to 5",
+                },
+            },
+            "required": ["query"],
+        },
+    },
+}
+
+MANAGE_NOTES_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "manage_notes",
+        "description": (
+            "Manage shared Markdown notes and todo lists. Use nested paths to organize notes. "
+            "List or read existing notes; create, replace, or delete a note when the user asks."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["list", "read", "create", "update", "delete"],
+                },
+                "path": {
+                    "type": "string",
+                    "description": "relative path such as todos/home.md; optional only for list",
+                },
+                "content": {
+                    "type": "string",
+                    "description": "complete Markdown content for create or update",
+                },
+            },
+            "required": ["action"],
+        },
+    },
+}
+
+TOOLS = [
+    SET_NAME_TOOL,
+    RECALL_TOPIC_TOOL,
+    RECALL_SPEAKER_TOOL,
+    REMEMBER_TOOL,
+    GET_TIME_TOOL,
+    FETCH_WEB_PAGE_TOOL,
+    SEARCH_WEB_TOOL,
+    MANAGE_NOTES_TOOL,
+]
 
 
 class ToolService:
@@ -168,9 +244,13 @@ class ToolService:
         self,
         memory_service: MemoryService,
         pipeline_service: PipelineService,
+        web_service: WebService,
+        notes_service: NotesService,
     ) -> None:
         self.memory = memory_service
         self.pipeline = pipeline_service
+        self.web = web_service
+        self.notes = notes_service
 
     def get_profile_tools(self, profile, speaker_label: str | None = None) -> list[dict[str, Any]]:
         """Return tools filtered by the profile's allowed_tools list.
@@ -220,6 +300,9 @@ class ToolService:
             ),
             "set_speaker_name": lambda args: self.pipeline.set_speaker_name(args.get("name", ""), speaker_id),
             "get_current_time": self._get_current_time,
+            "fetch_web_page": self.web.fetch_page,
+            "search_web": self.web.search,
+            "manage_notes": self.notes.manage,
         }
 
     async def _recall_about_speaker(
