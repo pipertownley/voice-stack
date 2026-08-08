@@ -32,4 +32,6 @@ speaker-id-py/test*.wav
 speaker-id-py/agent_samples/
 *.swp
 .claude/
+.remember
+.scratch
 
