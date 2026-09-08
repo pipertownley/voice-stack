@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from config import AgentProfile
-from llm import OllamaProvider, OpenAIProvider
+from llm import OpenAIProvider
 from llm.base import CompletionResult, LLMService, TextDelta, ToolCallInfo
 from memory import MemoryService
 from models import SegmentPayload
@@ -37,20 +37,6 @@ def make_message(**kwargs) -> MagicMock:
 def make_response(message: MagicMock) -> MagicMock:
     resp = MagicMock()
     resp.choices = [MagicMock(message=message)]
-    return resp
-
-
-def make_ollama_message(**kwargs) -> MagicMock:
-    msg = MagicMock()
-    msg.content = kwargs.get("content", "")
-    msg.thinking = kwargs.get("thinking")
-    msg.tool_calls = kwargs.get("tool_calls")
-    return msg
-
-
-def make_ollama_response(message: MagicMock) -> MagicMock:
-    resp = MagicMock()
-    resp.message = message
     return resp
 
 
@@ -343,61 +329,6 @@ async def test_openai_thinking_enabled_sends_reasoning_effort_and_extra_body(
     assert thinking == "step-by-step"
 
 
-@pytest.mark.asyncio
-async def test_ollama_thinking_enabled_sends_think_param(
-    mock_profile_repo: MagicMock,
-    tool_service: ToolService,
-    sample_profile: AgentProfile,
-    mock_ollama_client: MagicMock,
-):
-    provider = OllamaProvider(
-        profile_repo=mock_profile_repo,
-        tool_service=tool_service,
-        base_url="",
-    )
-    provider.client = mock_ollama_client
-    profile = thinking_profile(sample_profile)
-    msg = make_ollama_message(content="ok", thinking="ollama reasoning")
-    mock_ollama_client.chat = AsyncMock(return_value=make_ollama_response(msg))
-
-    text, thinking, _ = await provider.run_llm(
-        [{"role": "user", "content": "hi"}], profile=profile
-    )
-
-    call_kwargs = mock_ollama_client.chat.await_args.kwargs
-    assert call_kwargs["think"] == "high"
-    assert "reasoning_effort" not in call_kwargs
-    assert "extra_body" not in call_kwargs
-    assert text == "ok"
-    assert thinking == "ollama reasoning"
-
-
-@pytest.mark.asyncio
-async def test_ollama_thinking_disabled_sends_think_false(
-    mock_profile_repo: MagicMock,
-    tool_service: ToolService,
-    sample_profile: AgentProfile,
-    mock_ollama_client: MagicMock,
-):
-    provider = OllamaProvider(
-        profile_repo=mock_profile_repo,
-        tool_service=tool_service,
-        base_url="",
-    )
-    provider.client = mock_ollama_client
-    msg = make_ollama_message(content="ok")
-    mock_ollama_client.chat = AsyncMock(return_value=make_ollama_response(msg))
-
-    text, thinking, _ = await provider.run_llm(
-        [{"role": "user", "content": "hi"}], profile=sample_profile
-    )
-
-    call_kwargs = mock_ollama_client.chat.await_args.kwargs
-    assert call_kwargs["think"] is False
-    assert "reasoning_effort" not in call_kwargs
-    assert "extra_body" not in call_kwargs
-    assert text == "ok"
-    assert thinking is None
 
 
 class ScriptedStreamProvider(LLMService):
@@ -566,40 +497,6 @@ async def test_run_llm_stream_error_yields_fallback_final(
     assert events[-1]["text"] == "Partial  Sorry, trouble processing.".strip()
 
 
-@pytest.mark.asyncio
-async def test_ollama_complete_stream_yields_deltas_excludes_thinking(
-    mock_profile_repo: MagicMock,
-    tool_service: ToolService,
-    sample_profile: AgentProfile,
-    mock_ollama_client: MagicMock,
-):
-    provider = OllamaProvider(
-        profile_repo=mock_profile_repo,
-        tool_service=tool_service,
-        base_url="",
-    )
-    provider.client = mock_ollama_client
-    profile = thinking_profile(sample_profile)
-    parts = [
-        make_ollama_response(make_ollama_message(content="", thinking="let me think")),
-        make_ollama_response(make_ollama_message(content="Hello ")),
-        make_ollama_response(make_ollama_message(content="there.", thinking=" more")),
-    ]
-    mock_ollama_client.chat = AsyncMock(return_value=make_async_stream(parts))
-
-    events = await collect_events(
-        provider.run_llm_stream([{"role": "user", "content": "hi"}], profile=profile)
-    )
-
-    call_kwargs = mock_ollama_client.chat.await_args.kwargs
-    assert call_kwargs["stream"] is True
-    assert call_kwargs["think"] == "high"
-    assert [e["type"] for e in events] == ["delta", "delta", "final"]
-    assert events[0]["text"] == "Hello "
-    assert events[1]["text"] == "there."
-    assert events[-1]["text"] == "Hello there."
-    assert events[-1]["thinking"] == "let me think more"
-
 
 @pytest.mark.asyncio
 async def test_openai_complete_stream_accumulates_tool_call_fragments(
@@ -662,25 +559,4 @@ async def test_openai_complete_stream_accumulates_tool_call_fragments(
     memory_service.recall_topic.assert_awaited_once()
 
 
-@pytest.mark.asyncio
-async def test_ollama_reads_thinking_field(
-    mock_profile_repo: MagicMock,
-    tool_service: ToolService,
-    sample_profile: AgentProfile,
-    mock_ollama_client: MagicMock,
-):
-    provider = OllamaProvider(
-        profile_repo=mock_profile_repo,
-        tool_service=tool_service,
-        base_url="",
-    )
-    provider.client = mock_ollama_client
-    profile = thinking_profile(sample_profile)
-    msg = make_ollama_message(content="ok", thinking="native thinking")
-    mock_ollama_client.chat = AsyncMock(return_value=make_ollama_response(msg))
 
-    _, thinking, _ = await provider.run_llm(
-        [{"role": "user", "content": "hi"}], profile=profile
-    )
-
-    assert thinking == "native thinking"

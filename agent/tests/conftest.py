@@ -95,13 +95,6 @@ def mock_profile_repo(sample_profile: AgentProfile) -> ProfileRepository:
 
 
 @pytest.fixture
-def mock_ollama_client() -> MagicMock:
-    client = MagicMock()
-    client.chat = AsyncMock()
-    return client
-
-
-@pytest.fixture
 def llm_service(mock_profile_repo: ProfileRepository, tool_service: ToolService) -> LLMService:
     return OpenAIProvider(
         profile_repo=mock_profile_repo,

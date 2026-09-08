@@ -163,7 +163,7 @@ amount of prompt work has made it so.
 **The provider name is a wire protocol, not a vendor.** `LLM_PROVIDER` is unset in
 compose, so it defaults to `openai` — the deployment runs `OpenAIProvider` against
 `https://api.deepseek.com` with model `deepseek-v4-flash`. A `deepseek` provider
-class exists and is not what's running. Available: `openai`, `deepseek`, `ollama`.
+class exists and is not what's running. Available: `openai`, `deepseek`.
 
 **Timezone** defaults to `America/Denver` (`AGENT_TIMEZONE`) — what the date line
 and `get_current_time` report.

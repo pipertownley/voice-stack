@@ -4,7 +4,7 @@ Usage:
     from llm import create_provider
 
     service = create_provider(
-        provider="ollama",
+        provider="openai",
         profile_repo=repo,
         tool_service=tools,
         base_url=LLM_URL,
@@ -18,14 +18,12 @@ from tools import ToolService
 
 from .base import CompletionResult, LLMService, ToolCallInfo
 from .deepseek import DeepSeekProvider
-from .ollama import OllamaProvider
 from .openai import OpenAIProvider
 
 __all__ = [
     "CompletionResult",
     "DeepSeekProvider",
     "LLMService",
-    "OllamaProvider",
     "OpenAIProvider",
     "ToolCallInfo",
     "create_provider",
@@ -34,7 +32,6 @@ __all__ = [
 _PROVIDERS: dict[str, type[LLMService]] = {
     "openai": OpenAIProvider,
     "deepseek": DeepSeekProvider,
-    "ollama": OllamaProvider,
 }
 
 
