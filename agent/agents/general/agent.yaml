@@ -1,6 +1,6 @@
 name: General
 description: General-purpose conversational voice assistant
-voice: general
+voice: eryn
 allowed_tools:
   - set_speaker_name
   - recall_topic
