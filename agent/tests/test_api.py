@@ -298,6 +298,21 @@ def test_receive_segment_ndjson_echo_when_no_llm(client: TestClient) -> None:
 
 
 def test_close_session(client: TestClient) -> None:
+    """The session id is the whole body. /close once shared SegmentPayload, so
+    it rejected a bare session id and demanded a speaker_id and a transcript it
+    never read."""
+    session_service = client.app.state.session_service
+    session_service.close_session = AsyncMock()
+
+    response = client.post("/close", json={"session_id": "s1"})
+
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok"}
+    session_service.close_session.assert_awaited_once_with("s1")
+
+
+def test_close_session_still_accepts_a_whole_segment(client: TestClient) -> None:
+    """A caller that sends the old body must keep working."""
     session_service = client.app.state.session_service
     session_service.close_session = AsyncMock()
 
@@ -310,9 +325,13 @@ def test_close_session(client: TestClient) -> None:
             "speaker_label": "Alice",
         },
     )
+
     assert response.status_code == 200
-    assert response.json() == {"status": "ok"}
     session_service.close_session.assert_awaited_once_with("s1")
+
+
+def test_close_session_without_a_session_id_is_rejected(client: TestClient) -> None:
+    assert client.post("/close", json={}).status_code == 422
 
 
 def test_receive_segment_model_validation(client: TestClient) -> None:

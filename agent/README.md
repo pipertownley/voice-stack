@@ -34,9 +34,9 @@ cd agent && .venv/bin/python -m pytest tests/ -q     # 118 passing
 `transcript`; `speaker_label` is optional. A missing required field is a 422.
 `transcript` is a free-form dict — `{}` is accepted and treated as empty text.
 
-`POST /close` — ends a session and drops its history. It takes the same body shape
-as `/`, so a bare `{"session_id":"x"}` is a 422; pass a dummy `speaker_id` and
-`transcript` too. `GET /health` returns `{"text":"ok"}`. `GET /profiles` and
+`POST /close` — ends a session and drops its history. The body is just
+`{"session_id":"x"}`. Extra fields are ignored, so a caller sending a whole
+segment still works. `GET /health` returns `{"text":"ok"}`. `GET /profiles` and
 `GET /profiles/{id}` list and detail; detail adds the fully-assembled `prompt`,
 model, and thinking settings, and 404s on an unknown id.
 
