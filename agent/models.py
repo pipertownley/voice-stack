@@ -17,15 +17,6 @@ class SegmentPayload(BaseModel):
     trusted: bool = True
 
 
-class CloseSessionPayload(BaseModel):
-    """Only the session id. /close shared SegmentPayload once, which made a
-    bare {"session_id": "x"} a 422 and demanded a speaker_id and a transcript
-    that the endpoint never read. Extra fields are still accepted, so a caller
-    that sends a whole segment keeps working."""
-
-    session_id: str
-
-
 class AgentResponse(BaseModel):
     text: str
     thinking: str | None = None

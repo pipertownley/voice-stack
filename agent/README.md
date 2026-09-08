@@ -34,9 +34,7 @@ cd agent && .venv/bin/python -m pytest tests/ -q     # 118 passing
 `transcript`; `speaker_label` is optional. A missing required field is a 422.
 `transcript` is a free-form dict — `{}` is accepted and treated as empty text.
 
-`POST /close` — ends a session and drops its history. The body is just
-`{"session_id":"x"}`. Extra fields are ignored, so a caller sending a whole
-segment still works. `GET /health` returns `{"text":"ok"}`. `GET /profiles` and
+`GET /health` returns `{"text":"ok"}`. `GET /profiles` and
 `GET /profiles/{id}` list and detail; detail adds the fully-assembled `prompt`,
 model, and thinking settings, and 404s on an unknown id.
 
@@ -138,10 +136,11 @@ post-tool text — a real response read `Let me check the exact time.It's curren
 3:27 PM...`, missing space and all. The service logs a warning when it happens.
 
 History is per `session_id`, in process memory only — nothing survives a restart.
-It ends on `/close` or after `AGENT_SESSION_TIMEOUT_SECS` of idle (1800 in
-compose; the idle path was not waited out and is unverified here). Posting to a
+It ends after `AGENT_SESSION_TIMEOUT_SECS` of idle (1800 in compose). That timer
+is the only thing that ends a session — there is no close endpoint. Posting to a
 closed session id just starts a fresh one, no error. Within a session the model
-answers from history; after `/close` the same question comes back "I'm not sure."
+answers from history; once the session has timed out the same question comes back
+"I'm not sure."
 Independently of history, every turn is fire-and-forget saved to `memory`.
 
 ## Gotchas worth knowing

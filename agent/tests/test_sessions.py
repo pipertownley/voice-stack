@@ -1,6 +1,6 @@
 """Tests for sessions.SessionService."""
 
-from unittest.mock import AsyncMock
+import asyncio
 
 import pytest
 
@@ -24,41 +24,21 @@ async def test_get_history_unknown_session(session_service: SessionService) -> N
 
 
 @pytest.mark.asyncio
-async def test_close_session(
-    session_service: SessionService,
-    sample_profile,
-) -> None:
-    session_service.add_turn(
-        "s1",
-        {
-            "role": "user",
-            "text": "I like pizza",
-            "speaker": "Alice",
-            "speaker_id": "alice-1",
-        },
-    )
-    session_service.add_turn(
-        "s1",
-        {"role": "agent", "text": "noted", "speaker_id": "__agent__"},
-    )
+async def test_idle_timer_drops_the_history(session_service: SessionService) -> None:
+    """The idle timer is the only thing that ends a session."""
+    session_service.timeout = 0
+    session_service.add_turn("s1", {"role": "user", "text": "I like pizza", "speaker": "Alice"})
 
-    await session_service.close_session("s1")
+    session_service.schedule_idle_cleanup("s1")
+    await asyncio.sleep(0.01)
 
     assert session_service.get_history("s1") == []
-
-
-@pytest.mark.asyncio
-async def test_close_session_empty_session(session_service: SessionService) -> None:
-    await session_service.close_session("missing")
-    assert session_service.get_history("missing") == []
+    assert "s1" not in session_service.session_timers
 
 
 @pytest.mark.asyncio
 async def test_schedule_idle_cleanup_replaces_timer(session_service: SessionService) -> None:
-    import asyncio
-
     session_service.timeout = 3600  # long enough that it won't fire
-    session_service.close_session = AsyncMock()
 
     session_service.schedule_idle_cleanup("s1")
     first_task = session_service.session_timers["s1"]

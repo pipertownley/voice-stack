@@ -39,7 +39,6 @@ from log_config import get_logger, reset_trace_ids, set_trace_ids
 from memory import MemoryService
 from models import (
     AgentResponse,
-    CloseSessionPayload,
     HealthResponse,
     ProfileDetail,
     ProfileSummary,
@@ -286,14 +285,6 @@ def create_app() -> FastAPI:
     @app.get("/health", response_model=HealthResponse)
     async def health_check():
         return HealthResponse(text="ok")
-
-    @app.post("/close")
-    async def close_session(payload: CloseSessionPayload, request: Request):
-        session_service: SessionService = request.app.state.session_service
-        logger.info("closing session %s", payload.session_id)
-        await session_service.close_session(payload.session_id)
-        session_service.session_timers.pop(payload.session_id, None)
-        return {"status": "ok"}
 
     @app.post("/", response_model=AgentResponse)
     async def receive_segment(

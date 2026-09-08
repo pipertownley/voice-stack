@@ -23,10 +23,6 @@ class SessionService:
             if turn.get("speaker_id") == old_speaker_id:
                 turn["speaker_id"] = new_speaker_id
 
-    async def close_session(self, session_id: str) -> None:
-        turns = self.conversations.pop(session_id, [])
-        logger.info("session %s closed, %d turns in memory", session_id, len(turns))
-
     def schedule_idle_cleanup(self, session_id: str) -> None:
         existing = self.session_timers.pop(session_id, None)
         if existing:
@@ -34,8 +30,9 @@ class SessionService:
 
         async def delayed() -> None:
             await asyncio.sleep(self.timeout)
-            await self.close_session(session_id)
+            turns = self.conversations.pop(session_id, [])
             self.session_timers.pop(session_id, None)
+            logger.info("session %s closed, %d turns in memory", session_id, len(turns))
 
         self.session_timers[session_id] = asyncio.create_task(delayed())
         logger.debug("session %s idle timer reset: %ds", session_id, self.timeout)
