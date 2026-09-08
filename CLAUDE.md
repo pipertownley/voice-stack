@@ -124,7 +124,7 @@ saving turns and sweeping *forms* typed facts — the exact inverse of the belie
 the old contract test pinned, and if a model change breaks it, memory silently
 stops forming.
 
-Recall is on demand, never auto-injected: the agent's `build_messages` assembles
+Recall is on demand, never auto-injected: the agent's `llm/history.py` assembles
 the system prompt, history, and the current turn, and never touches memory. Facts
 reach the model only when it calls `recall_about_speaker`, the single production
 caller of the `/context` endpoint.

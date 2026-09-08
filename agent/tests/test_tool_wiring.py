@@ -1,94 +1,97 @@
-"""Consistency checks across the four places a tool has to be spelled right.
+"""Consistency checks across the places a tool has to be spelled right.
 
-A tool only works if its schema is in TOOLS, a callable is in the tool map,
-the profile's allowed_tools names it, and TOOLS.md tells the model it
-exists. Three of those four fail *silently*: allowed_tools is an
-intersection, so a typo removes the capability without error; a schema with
-no callable only explodes when the model calls it; and an undocumented tool
-is one the model never thinks to use.
+A tool only works if it is registered on the agent, the profile's allowed_tools
+names it, and TOOLS.md tells the model it exists. All of those fail *silently*:
+allowed_tools is an intersection, so a typo removes the capability without
+error, and an undocumented tool is one the model never thinks to use.
 
-The memory system shipped with a working /memories endpoint and no tool
-wired to it. These are cheap and mechanical, and they cover that seam.
+The memory system shipped with a working /memories endpoint and no tool wired
+to it. These are cheap and mechanical, and they cover that seam.
+
+The tool definitions here are the real ones pydantic-ai generates from the
+function signatures and docstrings, so a docstring that stops describing a
+parameter shows up as a missing description, not as prose drift.
 """
 
 import re
 from pathlib import Path
-from unittest.mock import MagicMock
+from typing import get_args
 
 import pytest
 import yaml
+from pydantic_ai import ToolDefinition
+from pydantic_ai.messages import ModelResponse, TextPart
+from pydantic_ai.models.function import AgentInfo, FunctionModel
 
-from notes import NotesService
-from tools import TOOLS, ToolService
-from web_tools import WebService
+from config import AgentProfile
+from tools import TOOL_NAMES, Relation, RunDeps
 
 AGENTS_DIR = Path(__file__).resolve().parent.parent / "agents"
 TOOLS_MD = AGENTS_DIR / "_shared" / "TOOLS.md"
 
-TOOL_NAMES = {t["function"]["name"] for t in TOOLS}
-
 # Snake_case tokens that appear in the prose but are not tools: the relation
 # vocabulary the recall/remember tools expose as enum values (works_as,
-# lives_in, ...). Derived from the schemas so a new relation stays covered.
-RELATION_VALUES = {
-    v
-    for t in TOOLS
-    for prop in t["function"]["parameters"].get("properties", {}).values()
-    for v in prop.get("enum", [])
-}
+# lives_in, ...). Derived from the schema so a new relation stays covered.
+RELATION_VALUES = set(get_args(Relation))
+
+
+async def offered_tools(agent, deps: RunDeps) -> list[ToolDefinition]:
+    """The tool definitions the model is actually handed for this turn."""
+    captured: list[ToolDefinition] = []
+
+    async def capture(messages, info: AgentInfo) -> ModelResponse:
+        captured.extend(info.function_tools)
+        return ModelResponse(parts=[TextPart("ok")])
+
+    await agent.run("[User]: hi", deps=deps, model=FunctionModel(capture))
+    return captured
 
 
 @pytest.fixture
-def tool_service_for_wiring(tmp_path) -> ToolService:
-    return ToolService(
-        memory_service=MagicMock(),
-        pipeline_service=MagicMock(),
-        web_service=WebService(),
-        notes_service=NotesService(tmp_path / "notes"),
-    )
+def deps(tool_service, sample_profile: AgentProfile) -> RunDeps:
+    return RunDeps(tools=tool_service, profile=sample_profile, speaker_id="spk-1", speaker_label="Unknown")
 
 
-def test_every_tool_has_a_callable(tool_service_for_wiring) -> None:
-    tool_map = tool_service_for_wiring.make_tool_map("spk-1", None)
+async def test_every_tool_reaches_the_model(agent, deps):
+    deps.profile.allowed_tools = None
 
-    missing = TOOL_NAMES - set(tool_map)
-    assert not missing, f"tools with a schema but no implementation: {missing}"
-
-
-def test_no_callable_without_a_schema(tool_service_for_wiring) -> None:
-    tool_map = tool_service_for_wiring.make_tool_map("spk-1", None)
-
-    orphaned = set(tool_map) - TOOL_NAMES
-    assert not orphaned, f"callables the model can never reach: {orphaned}"
+    assert {t.name for t in await offered_tools(agent, deps)} == TOOL_NAMES
 
 
-@pytest.mark.parametrize("speaker_label", ["Unknown", "Piper", None])
-def test_executable_tools_match_advertised_tools(
-    tool_service_for_wiring, sample_profile, speaker_label
-) -> None:
-    """Filtering what the model is *offered* means nothing if the executor
-    will still run whatever it names. A live model called a withdrawn
-    set_speaker_name and it executed, so this is pinned rather than assumed.
-    """
-    advertised = {
-        t["function"]["name"]
-        for t in tool_service_for_wiring.get_profile_tools(sample_profile, speaker_label)
-    }
-    executable = set(
-        tool_service_for_wiring.make_tool_map("spk-1", sample_profile, speaker_label)
-    )
+async def test_allowed_tools_narrows_what_is_offered(agent, deps):
+    deps.profile.allowed_tools = ["get_current_time"]
 
-    assert executable == advertised
+    assert {t.name for t in await offered_tools(agent, deps)} == {"get_current_time"}
 
 
-def test_disallowed_tool_cannot_execute(tool_service_for_wiring, sample_profile) -> None:
-    """allowed_tools must be enforced, not advisory."""
-    sample_profile.allowed_tools = ["get_current_time"]
+async def test_set_speaker_name_is_withdrawn_once_the_speaker_is_known(agent, deps):
+    """A named speaker has nothing to save and must not be renamed."""
+    deps.profile.allowed_tools = None
+    deps.speaker_label = "Quillsworth"
 
-    tool_map = tool_service_for_wiring.make_tool_map("spk-1", sample_profile)
+    names = {t.name for t in await offered_tools(agent, deps)}
 
-    assert set(tool_map) == {"get_current_time"}
-    assert "remember_about_speaker" not in tool_map
+    assert "set_speaker_name" not in names
+    assert "recall_topic" in names
+
+
+@pytest.mark.parametrize("label", ["Unknown", None])
+async def test_set_speaker_name_is_offered_when_the_speaker_is_not_known(agent, deps, label):
+    deps.profile.allowed_tools = None
+    deps.speaker_label = label
+
+    assert "set_speaker_name" in {t.name for t in await offered_tools(agent, deps)}
+
+
+async def test_every_tool_describes_itself_and_its_parameters(agent, deps):
+    """The docstrings are wire format. An undescribed parameter is one the model
+    has to guess at."""
+    deps.profile.allowed_tools = None
+
+    for tool in await offered_tools(agent, deps):
+        assert tool.description, f"{tool.name} has no description"
+        for name, schema in tool.parameters_json_schema.get("properties", {}).items():
+            assert schema.get("description"), f"{tool.name}.{name} has no description"
 
 
 @pytest.mark.parametrize(

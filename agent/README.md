@@ -25,7 +25,7 @@ Neo4j asynchronously, so probing leaves real nodes behind. Clean them up.
 Tests run locally, not in the container (`.dockerignore` excludes them):
 
 ```bash
-cd agent && .venv/bin/python -m pytest tests/ -q     # 84 passing
+cd agent && .venv/bin/python -m pytest tests/ -q     # 118 passing
 ```
 
 ## Endpoints
@@ -77,21 +77,20 @@ Probefellow!" The failure is invisible unless you read `tool_calls`.
 
 ## Context assembly
 
-`build_messages` in `llm/base.py` builds the whole message list: one system
-message (`Today's date is <date>.` + the profile prompt), then session history,
-then the current turn. History user turns render as
+`llm/history.py` builds what the model sees. `build_instructions` makes the system
+message (`Today's date is <date>.` + the profile prompt), `build_history` turns
+session turns into pydantic-ai messages, and `build_prompt` renders the current
+turn. History user turns render as
 `[2026-07-16 15:22] [Probe]: hello`; the current turn is `[Probe]: <text>` with no
 timestamp. Assistant turns are added bare — no timestamp prefix — because a model
 mirrors the format of what it's replying to and will otherwise speak timestamps
 out loud. Only the date rides the prompt, for that reason plus cache stability.
 
-**Stored memory is never injected.** `build_messages` takes no memory service and
-has no memory parameter — its arguments are `payload, profile, history, today`. A
-speaker with `works_as: plumber in Fort Collins` in the graph produces a message
-list containing "plumber" nowhere. The model reaches long-term memory only by
-calling `recall_about_speaker` or `recall_topic`. This is a design decision, not a
-gap — the function was renamed from `build_context` today because the old name
-made people explain it wrongly.
+**Stored memory is never injected.** `build_history` takes no memory service and
+has no memory parameter — its only argument is `turns`. A speaker with
+`works_as: plumber in Fort Collins` in the graph produces a message list
+containing "plumber" nowhere. The model reaches long-term memory only by calling
+`recall_about_speaker` or `recall_topic`. This is a design decision, not a gap.
 
 ## Profiles
 
@@ -106,13 +105,14 @@ Both profiles pull in `_shared/TOOLS.md` this way — that's where the memory an
 speaker-identity instructions live. `GET /profiles/{id}` returns the prompt
 post-include, the honest way to see what the model was told.
 
-`allowed_tools` is **enforced, not advisory**: the callable map is built from
-exactly the advertised set, so a model that names a withdrawn tool gets back
-`unknown tool` rather than executing it. Restricting a profile to
-`["get_current_time"]` yields a tool map of exactly `['get_current_time']`. Omit
-`allowed_tools` (or set it null) and the profile gets all eight. Separately,
-`set_speaker_name` is withdrawn whenever the speaker is already named:
-`speaker_label: "Probe"` is offered seven tools, `"Unknown"` or no label all eight.
+`allowed_tools` decides what the model is offered, in `_prepare_tools`
+(`llm/agent.py`), which runs on every step of every turn. Restricting a profile to
+`["get_current_time"]` offers exactly that one. Omit `allowed_tools` (or set it
+null) and the profile gets all eight. Separately, `set_speaker_name` is withdrawn
+whenever the speaker is already named: `speaker_label: "Probe"` is offered seven
+tools, `"Unknown"` or no label all eight. A model that names a tool it was not
+offered gets a retry prompt back from pydantic-ai rather than an execution, and
+`set_speaker_name` refuses on its own when there is no speaker id.
 
 The added general-purpose tools are `search_web`, `fetch_web_page`, and
 `manage_notes`. Web search uses DuckDuckGo's keyless HTML endpoint. Page fetches
@@ -160,10 +160,18 @@ and answered "Nice to meet you, Probefellow!" having saved nothing. This is
 unfixed. `deepseek-v4-flash` is not reliable at deciding to use a tool, and no
 amount of prompt work has made it so.
 
-**The provider name is a wire protocol, not a vendor.** `LLM_PROVIDER` is unset in
-compose, so it defaults to `openai` — the deployment runs `OpenAIProvider` against
-`https://api.deepseek.com` with model `deepseek-v4-flash`. A `deepseek` provider
-class exists and is not what's running. Available: `openai`, `deepseek`.
+**One provider, and the endpoint is a wire protocol, not a vendor.** The turn runs
+on pydantic-ai (`llm/`), against a single OpenAI-compatible endpoint — compose
+points `LLM_URL` at `https://api.deepseek.com` with model `deepseek-v4-flash`.
+There is no `LLM_PROVIDER` switch any more.
+
+**Thinking does not go through pydantic-ai's portable setting.**
+`ModelSettings(thinking=...)` puts nothing on the wire for an OpenAI-compatible
+endpoint — probed against the live API, `True`, `"high"` and `False` all produced
+an identical request body. `model_settings` in `llm/agent.py` sends
+`reasoning_effort` plus a `thinking` object in `extra_body` instead, which is what
+DeepSeek reads. If that is ever "simplified" to the portable setting, reasoning
+silently stops happening. See `.scratch/pydantic-ai-migration/probe.md`.
 
 **Timezone** defaults to `America/Denver` (`AGENT_TIMEZONE`) — what the date line
 and `get_current_time` report.

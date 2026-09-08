@@ -1,58 +1,16 @@
-"""LLM provider package — clean separation of provider logic.
+"""The LLM turn: the agent, its message history, and the two ways to run it."""
 
-Usage:
-    from llm import create_provider
-
-    service = create_provider(
-        provider="openai",
-        profile_repo=repo,
-        tool_service=tools,
-        base_url=LLM_URL,
-        api_key=LLM_API_KEY,
-    )
-    text, thinking, tool_calls = await service.run_llm(messages, profile=profile)
-"""
-
-from config import ProfileRepository
-from tools import ToolService
-
-from .base import CompletionResult, LLMService, ToolCallInfo
-from .deepseek import DeepSeekProvider
-from .openai import OpenAIProvider
+from .agent import ModelFactory, create_agent, model_settings
+from .history import build_history, build_instructions, build_prompt
+from .runner import run_turn, stream_turn
 
 __all__ = [
-    "CompletionResult",
-    "DeepSeekProvider",
-    "LLMService",
-    "OpenAIProvider",
-    "ToolCallInfo",
-    "create_provider",
+    "ModelFactory",
+    "build_history",
+    "build_instructions",
+    "build_prompt",
+    "create_agent",
+    "model_settings",
+    "run_turn",
+    "stream_turn",
 ]
-
-_PROVIDERS: dict[str, type[LLMService]] = {
-    "openai": OpenAIProvider,
-    "deepseek": DeepSeekProvider,
-}
-
-
-def create_provider(
-    provider: str,
-    profile_repo: ProfileRepository,
-    tool_service: ToolService,
-    *,
-    base_url: str = "",
-    api_key: str = "none",
-) -> LLMService:
-    """Select a provider class by name and hand in config.
-
-    All providers accept the same LLM_URL / LLM_API_KEY values.
-    """
-    cls = _PROVIDERS.get(provider.lower())
-    if cls is None:
-        raise ValueError(f"unknown LLM provider: {provider!r} (available: {', '.join(_PROVIDERS)})")
-    return cls(
-        profile_repo=profile_repo,
-        tool_service=tool_service,
-        base_url=base_url,  # type: ignore[call-arg]
-        api_key=api_key,  # type: ignore[call-arg]
-    )

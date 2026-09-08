@@ -2,24 +2,11 @@ import asyncio
 import logging
 from collections import defaultdict
 
-from config import ProfileRepository
-from llm import LLMService
-from memory import MemoryService
-
 logger = logging.getLogger(__name__)
 
 
 class SessionService:
-    def __init__(
-        self,
-        llm_service: LLMService,
-        memory_service: MemoryService,
-        profile_repo: ProfileRepository,
-        timeout: int,
-    ) -> None:
-        self.llm = llm_service
-        self.memory = memory_service
-        self.profile_repo = profile_repo
+    def __init__(self, timeout: int) -> None:
         self.timeout = timeout
         self.conversations: dict[str, list[dict]] = defaultdict(list)
         self.session_timers: dict[str, asyncio.Task] = {}

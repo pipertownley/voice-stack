@@ -2,6 +2,8 @@
 
 import json
 import os
+from dataclasses import dataclass, field
+from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
@@ -10,6 +12,8 @@ os.environ.setdefault("LLM_URL", "")
 os.environ.setdefault("LLM_API_KEY", "")
 
 from fastapi.testclient import TestClient
+from pydantic_ai.messages import ModelResponse, TextPart
+from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from api import create_app
 
@@ -19,6 +23,44 @@ def client():
     app = create_app()
     with TestClient(app) as test_client:
         yield test_client
+
+
+@dataclass
+class Capture:
+    """What the model was actually handed, per request."""
+
+    messages: list[Any] = field(default_factory=list)
+    info: list[AgentInfo] = field(default_factory=list)
+
+    @property
+    def sent(self) -> str:
+        return json.dumps(self.messages, default=str)
+
+
+def install_model(client: TestClient, reply="hi there", parts=None, stream=None) -> Capture:
+    """Route the agent at a scripted model and record what reaches it."""
+    captured = Capture()
+
+    async def fn(messages, info: AgentInfo) -> ModelResponse:
+        captured.messages.extend(messages)
+        captured.info.append(info)
+        return ModelResponse(parts=parts or [TextPart(reply)])
+
+    async def stream_fn(messages, info: AgentInfo):
+        captured.messages.extend(messages)
+        captured.info.append(info)
+        for chunk in stream:
+            yield chunk
+
+    model = FunctionModel(stream_function=stream_fn) if stream else FunctionModel(fn)
+    client.app.state.model_factory.model_for = lambda name: model
+    client.app.state.memory_service.save_conversation_turns = AsyncMock()
+    return captured
+
+
+def disable_model(client: TestClient) -> None:
+    client.app.state.model_factory.model_for = lambda name: None
+    client.app.state.memory_service.save_conversation_turns = AsyncMock()
 
 
 def test_health(client: TestClient) -> None:
@@ -48,69 +90,58 @@ def test_get_profile_detail_missing(client: TestClient) -> None:
 
 
 def test_receive_segment_thinking_header_overrides_profile(client: TestClient) -> None:
-    llm = client.app.state.llm_service
-    llm.client = object()  # truthy sentinel
-    llm.build_messages = lambda **kwargs: []  # type: ignore[assignment]
-    llm.run_llm = AsyncMock(return_value=("hi there", "thinking", None))
-    client.app.state.memory_service.save_conversation_turns = AsyncMock()
+    """The override must win for the turn and leave the stored profile alone.
 
-    # Whatever the deployment config says today, the override must win for
-    # the turn and leave the stored profile exactly as it was.
+    Asserted on the settings that actually reached the model, not on a profile
+    object: reasoning only happens if reasoning_effort and the thinking body
+    make it onto the wire."""
+    captured = install_model(client)
     stored_before = client.app.state.profile_repo.get_profile("general").thinking
 
-    payload = {
-        "session_id": "s2b",
-        "transcript": {"text": "hello"},
-        "speaker_id": "u2b",
-        "speaker_label": "Bob",
-    }
     response = client.post(
         "/",
-        json=payload,
+        json={
+            "session_id": "s2b",
+            "transcript": {"text": "hello"},
+            "speaker_id": "u2b",
+            "speaker_label": "Bob",
+        },
         headers={
             "X-Agent-Profile": "general",
             "X-Thinking-Enabled": "true",
             "X-Reasoning-Effort": "max",
         },
     )
-    assert response.status_code == 200
-    used_profile = llm.run_llm.call_args.kwargs["profile"]
-    assert used_profile.thinking is True
-    assert used_profile.reasoning_effort == "max"
 
-    # the stored profile itself is untouched by the per-turn override
+    assert response.status_code == 200
+    settings = captured.info[0].model_settings
+    assert settings["openai_reasoning_effort"] == "max"
+    assert settings["extra_body"] == {"thinking": {"type": "enabled"}}
     assert client.app.state.profile_repo.get_profile("general").thinking is stored_before
 
 
 def test_receive_segment_thinking_header_disable_only(client: TestClient) -> None:
-    llm = client.app.state.llm_service
-    llm.client = object()
-    llm.build_messages = lambda **kwargs: []  # type: ignore[assignment]
-    llm.run_llm = AsyncMock(return_value=("hi there", None, None))
-    client.app.state.memory_service.save_conversation_turns = AsyncMock()
+    captured = install_model(client)
 
-    profile = client.app.state.profile_repo.get_profile("general")
-    original_effort = profile.reasoning_effort
-    payload = {
-        "session_id": "s2c",
-        "transcript": {"text": "hello"},
-        "speaker_id": "u2c",
-        "speaker_label": "Bob",
-    }
     response = client.post(
         "/",
-        json=payload,
+        json={
+            "session_id": "s2c",
+            "transcript": {"text": "hello"},
+            "speaker_id": "u2c",
+            "speaker_label": "Bob",
+        },
         headers={"X-Agent-Profile": "general", "X-Thinking-Enabled": "false"},
     )
+
     assert response.status_code == 200
-    used_profile = llm.run_llm.call_args.kwargs["profile"]
-    assert used_profile.thinking is False
-    assert used_profile.reasoning_effort == original_effort
+    settings = captured.info[0].model_settings
+    assert settings["extra_body"] == {"thinking": {"type": "disabled"}}
+    assert "openai_reasoning_effort" not in settings
 
 
 def test_receive_segment_fallback(client: TestClient) -> None:
-    client.app.state.llm_service.client = None
-    client.app.state.memory_service.save_conversation_turns = AsyncMock()
+    disable_model(client)
 
     payload = {
         "session_id": "s1",
@@ -141,22 +172,19 @@ def test_turn_never_injects_speaker_memory(client: TestClient) -> None:
     session would read "assemble the context" and see nothing telling it
     the omission was the point.
 
-    Note build_messages is NOT stubbed here: this drives the real assembler
-    so injection through any path shows up in what the model is sent.
+    Nothing is stubbed between the route and the model here, so injection
+    through any path shows up in what the model is sent.
 
     If this fails, someone re-added proactive context. That is a design
     reversal to argue for on purpose, not a gap to quietly fill.
     """
-    llm = client.app.state.llm_service
-    llm.client = object()  # truthy sentinel
-    llm.run_llm = AsyncMock(return_value=("hi there", None, None))
+    captured = install_model(client)
 
     memory = client.app.state.memory_service
     stored_fact = "works_as: senior site reliability engineer"
     memory.get_context = AsyncMock(
         return_value=f"The speaker's name is Piper.\n{stored_fact}"
     )
-    memory.save_conversation_turns = AsyncMock()
 
     response = client.post(
         "/",
@@ -174,17 +202,15 @@ def test_turn_never_injects_speaker_memory(client: TestClient) -> None:
     memory.get_context.assert_not_awaited()
 
     # And nothing resembling a stored fact reached the model.
-    sent = json.dumps(llm.run_llm.call_args.kwargs["messages"])
+    sent = captured.sent + (captured.info[0].instructions or "")
     assert stored_fact not in sent
     assert "Piper" in sent, "sanity: the speaker label really does ride the turn"
 
 
 def test_receive_segment_with_llm(client: TestClient) -> None:
-    llm = client.app.state.llm_service
-    llm.client = object()  # truthy sentinel
-    llm.build_messages = lambda **kwargs: []  # type: ignore[assignment]
-    llm.run_llm = AsyncMock(return_value=("hi there", "thinking", None))
-    client.app.state.memory_service.save_conversation_turns = AsyncMock()
+    from pydantic_ai.messages import ThinkingPart
+
+    install_model(client, parts=[ThinkingPart("thinking"), TextPart("hi there")])
 
     payload = {
         "session_id": "s2",
@@ -200,17 +226,7 @@ def test_receive_segment_with_llm(client: TestClient) -> None:
 
 
 def test_receive_segment_ndjson_streams_events(client: TestClient) -> None:
-    llm = client.app.state.llm_service
-    llm.client = object()  # truthy sentinel
-    llm.build_messages = lambda **kwargs: []  # type: ignore[assignment]
-
-    async def fake_stream(**kwargs):
-        yield {"type": "delta", "text": "hi "}
-        yield {"type": "delta", "text": "there"}
-        yield {"type": "final", "text": "hi there", "thinking": None, "tool_calls": None}
-
-    llm.run_llm_stream = fake_stream  # type: ignore[assignment]
-    client.app.state.memory_service.save_conversation_turns = AsyncMock()
+    install_model(client, stream=["hi ", "there"])
 
     payload = {
         "session_id": "s3",
@@ -237,11 +253,7 @@ def test_receive_segment_ndjson_streams_events(client: TestClient) -> None:
 
 
 def test_receive_segment_ndjson_respects_profile_stream_false(client: TestClient) -> None:
-    llm = client.app.state.llm_service
-    llm.client = object()
-    llm.build_messages = lambda **kwargs: []  # type: ignore[assignment]
-    llm.run_llm = AsyncMock(return_value=("plain answer", None, None))
-    client.app.state.memory_service.save_conversation_turns = AsyncMock()
+    install_model(client, reply="plain answer")
 
     profile = client.app.state.profile_repo.get_profile("general")
     original = profile.stream
@@ -266,8 +278,7 @@ def test_receive_segment_ndjson_respects_profile_stream_false(client: TestClient
 
 
 def test_receive_segment_ndjson_echo_when_no_llm(client: TestClient) -> None:
-    client.app.state.llm_service.client = None
-    client.app.state.memory_service.save_conversation_turns = AsyncMock()
+    disable_model(client)
 
     response = client.post(
         "/",

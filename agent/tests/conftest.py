@@ -3,16 +3,15 @@
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from openai import AsyncOpenAI
 
 from clients import HttpClient
 from config import AgentProfile, ProfileRepository
-from llm import LLMService, OpenAIProvider
+from llm import create_agent
 from memory import MemoryService
 from notes import NotesService
 from pipeline import PipelineService
 from sessions import SessionService
-from tools import ToolService
+from tools import RunDeps, ToolService
 from web_tools import WebService
 
 
@@ -41,15 +40,6 @@ def sample_profile() -> AgentProfile:
         reasoning_effort=None,
         allowed_tools=None,
     )
-
-
-@pytest.fixture
-def mock_client() -> MagicMock:
-    client = MagicMock(spec=AsyncOpenAI)
-    client.chat = MagicMock()
-    client.chat.completions = MagicMock()
-    client.chat.completions.create = AsyncMock()
-    return client
 
 
 @pytest.fixture
@@ -95,23 +85,20 @@ def mock_profile_repo(sample_profile: AgentProfile) -> ProfileRepository:
 
 
 @pytest.fixture
-def llm_service(mock_profile_repo: ProfileRepository, tool_service: ToolService) -> LLMService:
-    return OpenAIProvider(
-        profile_repo=mock_profile_repo,
-        tool_service=tool_service,
-        base_url="",
-    )
+def session_service() -> SessionService:
+    return SessionService(timeout=1)
 
 
 @pytest.fixture
-def session_service(
-    llm_service: LLMService,
-    memory_service: MemoryService,
-    profile_repo: ProfileRepository,
-) -> SessionService:
-    return SessionService(
-        llm_service=llm_service,
-        memory_service=memory_service,
-        profile_repo=profile_repo,
-        timeout=1,
+def agent():
+    return create_agent()
+
+
+@pytest.fixture
+def run_deps(tool_service: ToolService, sample_profile: AgentProfile) -> RunDeps:
+    return RunDeps(
+        tools=tool_service,
+        profile=sample_profile,
+        speaker_id="spk1",
+        speaker_label="User",
     )

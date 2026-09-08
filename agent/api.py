@@ -21,13 +21,20 @@ from config import (
     DEFAULT_TEMPERATURE,
     DEFAULT_VOICE,
     LLM_API_KEY,
-    LLM_PROVIDER,
     LLM_URL,
     MEMORY_URL,
     PIPELINE_URL,
     SESSION_TIMEOUT,
 )
-from llm import LLMService, create_provider
+from llm import (
+    ModelFactory,
+    build_history,
+    build_prompt,
+    create_agent,
+    model_settings,
+    run_turn,
+    stream_turn,
+)
 from log_config import get_logger, reset_trace_ids, set_trace_ids
 from memory import MemoryService
 from models import (
@@ -39,7 +46,7 @@ from models import (
 )
 from pipeline import PipelineService
 from sessions import SessionService
-from tools import ToolService
+from tools import RunDeps, ToolService
 
 logger = get_logger(__name__)
 stdlib_logger = logging.getLogger(__name__)
@@ -169,30 +176,21 @@ async def lifespan(app: FastAPI):
         notes_service=NotesService(NOTES_DIR),
     )
 
-    llm_service = create_provider(
-        provider=LLM_PROVIDER,
-        profile_repo=profile_repo,
-        tool_service=tool_service,
-        base_url=LLM_URL,
-        api_key=LLM_API_KEY,
-    )
-    session_service = SessionService(
-        llm_service=llm_service,
-        memory_service=memory_service,
-        profile_repo=profile_repo,
-        timeout=SESSION_TIMEOUT,
-    )
+    model_factory = ModelFactory(base_url=LLM_URL, api_key=LLM_API_KEY)
+    session_service = SessionService(timeout=SESSION_TIMEOUT)
 
     app.state.profile_repo = profile_repo
     app.state.http_client = http_client
     app.state.memory_service = memory_service
     app.state.pipeline_service = pipeline_service
     app.state.tool_service = tool_service
-    app.state.llm_service = llm_service
+    app.state.model_factory = model_factory
+    app.state.agent = create_agent()
     app.state.session_service = session_service
 
     logger.info("Agent service started with %d profiles", len(profile_repo.profiles))
     yield
+    await model_factory.close()
     await http_client.close()
 
 
@@ -325,7 +323,8 @@ def create_app() -> FastAPI:
 
         session_service: SessionService = request.app.state.session_service
         memory_service: MemoryService = request.app.state.memory_service
-        llm_service: LLMService = request.app.state.llm_service
+        model_factory = request.app.state.model_factory
+        agent = request.app.state.agent
 
         session_service.schedule_idle_cleanup(payload.session_id)
 
@@ -334,33 +333,34 @@ def create_app() -> FastAPI:
         now = datetime.now(AGENT_TZ)
         now_display = now.strftime("%Y-%m-%d %H:%M")
         now_iso = now.isoformat()
-        today_display = now.strftime("%A, %Y-%m-%d")
 
-        messages: list[dict] | None = None
-        if llm_service.client is None:
+        model = model_factory.model_for(profile.model)
+        if model is None:
             stdlib_logger.warning("LLM client not configured, echoing input")
+            turn = None
         else:
-            history = session_service.get_history(payload.session_id)
-            messages = llm_service.build_messages(
-                payload=payload,
-                profile=profile,
-                history=history,
-                today=today_display,
+            turn = dict(
+                agent=agent,
+                prompt=build_prompt(payload.speaker_label, payload.transcript.get("text", "")),
+                deps=RunDeps(
+                    tools=request.app.state.tool_service,
+                    profile=profile,
+                    speaker_id=speaker_id,
+                    speaker_label=payload.speaker_label,
+                ),
+                message_history=build_history(session_service.get_history(payload.session_id)),
+                model=model,
+                settings=model_settings(profile),
             )
 
         wants_stream = profile.stream and "application/x-ndjson" in request.headers.get("accept", "")
 
         if wants_stream:
             async def event_stream():
-                if messages is None:
+                if turn is None:
                     events = _echo_events(payload.transcript.get("text", ""))
                 else:
-                    events = llm_service.run_llm_stream(
-                        messages=messages,
-                        speaker_id=speaker_id,
-                        profile=profile,
-                        speaker_label=payload.speaker_label,
-                    )
+                    events = stream_turn(**turn)
                 async for event in events:
                     # Finalize before yielding "final" so a client disconnect
                     # mid-stream can't skip turn recording.
@@ -381,17 +381,12 @@ def create_app() -> FastAPI:
 
             return StreamingResponse(event_stream(), media_type="application/x-ndjson")
 
-        if messages is None:
+        if turn is None:
             response_text = payload.transcript.get("text", "")
             thinking = None
             tool_calls = None
         else:
-            response_text, thinking, tool_calls = await llm_service.run_llm(
-                messages=messages,
-                speaker_id=speaker_id,
-                profile=profile,
-                speaker_label=payload.speaker_label,
-            )
+            response_text, thinking, tool_calls = await run_turn(**turn)
 
         _finalize_turn(
             session_service,
