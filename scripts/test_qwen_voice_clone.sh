@@ -18,9 +18,9 @@ PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
 
 # ── Defaults ───────────────────────────────────────────────────────────
 
-REF_WAV="${PROJECT_ROOT}/spanish-voice-sample-01-s150-166.wav"
-REF_TXT="${PROJECT_ROOT}/spanish-voice-sample-01-s150-166.txt"
-OUT_WAV="${PROJECT_ROOT}/qwen_cloned_output.wav"
+REF_WAV="${PROJECT_ROOT}/voices/spanish-voice-sample-01-s150-166.wav"
+REF_TXT="${PROJECT_ROOT}/voices/spanish-voice-sample-01-s150-166.txt"
+OUT_WAV="${PROJECT_ROOT}/voices/qwen_cloned_output.wav"
 
 QWEN_TTS_URL="${QWEN_TTS_URL:-http://riptide.local:8000}"
 MODEL="Qwen/Qwen3-TTS-12Hz-1.7B-Base"
