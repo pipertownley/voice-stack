@@ -387,11 +387,6 @@ let currentSessionId = null;
 async function startSession() {
   if (sessionActive) return;
 
-  if (!window.isSecureContext) {
-    console.error('AudioWorklet requires HTTPS or localhost');
-    setStatus('HTTPS required');
-    return;
-  }
   if (typeof AudioWorkletNode === 'undefined') {
     console.error('AudioWorklet is unavailable in this browser');
     setStatus('audio unsupported');
