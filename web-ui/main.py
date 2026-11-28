@@ -1,7 +1,7 @@
 import os
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 
 HERE = Path(__file__).parent
@@ -23,8 +23,11 @@ async def index():
 
 
 @app.get("/config")
-async def config():
+async def config(request: Request):
+    # Default to the host the browser used to reach this page, so the
+    # pipeline and agent URLs work from any machine on the network.
+    host = request.url.hostname
     return {
-        "ws_url": os.environ.get("PIPELINE_WS_URL", "ws://localhost:3002/ws"),
-        "agent_url": os.environ.get("AGENT_URL", "http://localhost:3003"),
+        "ws_url": os.environ.get("PIPELINE_WS_URL") or f"ws://{host}:3002/ws",
+        "agent_url": os.environ.get("AGENT_URL") or f"http://{host}:3003",
     }

@@ -133,8 +133,6 @@ services:
       context: ./web-ui
       dockerfile: Dockerfile
     environment:
-      PIPELINE_WS_URL: ws://localhost:3002/ws
-      AGENT_URL: http://localhost:3003
       BUILD_ID: "20260627-16"
     ports:
       - "8080:8080"
