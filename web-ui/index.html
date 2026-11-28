@@ -149,7 +149,7 @@ body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-
 <script>
 const CONFIG = {};
 let ws = null;
-let mediaRecorder = null;
+let captureResources = null;
 let audioContext = null;
 let analyser = null;
 let vuFrame = null;
@@ -387,6 +387,17 @@ let currentSessionId = null;
 async function startSession() {
   if (sessionActive) return;
 
+  if (!window.isSecureContext) {
+    console.error('AudioWorklet requires HTTPS or localhost');
+    setStatus('HTTPS required');
+    return;
+  }
+  if (typeof AudioWorkletNode === 'undefined') {
+    console.error('AudioWorklet is unavailable in this browser');
+    setStatus('audio unsupported');
+    return;
+  }
+
   try {
     const stream = await navigator.mediaDevices.getUserMedia({
       audio: {
@@ -395,8 +406,11 @@ async function startSession() {
         autoGainControl: true,
       }
     });
+    captureResources = { stream, captureNode: null, source: null };
     audioContext = new AudioContext({ sampleRate: 16000 });
+    await audioContext.audioWorklet.addModule('/audio-capture-processor.js');
     const source = audioContext.createMediaStreamSource(stream);
+    captureResources.source = source;
 
     analyser = audioContext.createAnalyser();
     analyser.fftSize = 256;
@@ -412,6 +426,14 @@ async function startSession() {
     }
     updateVuMeter();
 
+    const captureNode = new AudioWorkletNode(audioContext, 'pcm-capture-processor');
+    captureResources.captureNode = captureNode;
+    captureNode.port.onmessage = (e) => {
+      if (!micPaused && ws && ws.readyState === WebSocket.OPEN) ws.send(e.data);
+    };
+    source.connect(captureNode);
+    captureNode.connect(audioContext.destination);
+
     currentSessionId = crypto.randomUUID();
     document.getElementById('session-id').textContent = currentSessionId;
     document.getElementById('session-info').textContent = 'session: ' + currentSessionId.substring(0, 8);
@@ -424,27 +446,12 @@ async function startSession() {
     ws.binaryType = 'arraybuffer';
 
     ws.onopen = () => {
+      captureNode.port.postMessage({type:'set-capturing', capturing:true});
       setStatus('connected', 'connected');
       document.getElementById('btn-start').disabled = true;
       document.getElementById('btn-pause').disabled = false;
       document.getElementById('btn-stop').disabled = false;
 
-      const scriptNode = audioContext.createScriptProcessor(4096, 1, 1);
-      source.connect(scriptNode);
-      scriptNode.connect(audioContext.destination);
-
-      scriptNode.onaudioprocess = (e) => {
-        if (!micPaused && ws && ws.readyState === WebSocket.OPEN) {
-          const input = e.inputBuffer.getChannelData(0);
-          const pcm = new Int16Array(input.length);
-          for (let i = 0; i < input.length; i++) {
-            pcm[i] = Math.max(-32768, Math.min(32767, input[i] * 32768));
-          }
-          ws.send(pcm.buffer);
-        }
-      };
-
-      mediaRecorder = { stream, scriptNode, source };
       sessionActive = true;
 
       if (userThinkingOverride !== null || userReasoningEffortOverride !== null) {
@@ -553,6 +560,7 @@ async function startSession() {
 
   } catch (err) {
     console.error('Failed to start session:', err);
+    cleanup();
     setStatus('mic error');
   }
 }
@@ -678,11 +686,13 @@ function pauseSession() {
     btn.textContent = 'Resume';
     setStatus('paused');
     if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({type:'pause'}));
+    if (captureResources) captureResources.captureNode.port.postMessage({type:'set-capturing', capturing:false});
   } else {
     btn.className = 'btn btn-pause';
     btn.textContent = 'Pause';
     setStatus('connected', 'connected');
     if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({type:'resume'}));
+    if (captureResources) captureResources.captureNode.port.postMessage({type:'set-capturing', capturing:true});
   }
 }
 
@@ -705,10 +715,14 @@ function stopSession() {
 function cleanup() {
   if (vuFrame) cancelAnimationFrame(vuFrame);
   vuFrame = null;
-  if (mediaRecorder) {
-    if (mediaRecorder.scriptNode) mediaRecorder.scriptNode.disconnect();
-    mediaRecorder.stream.getTracks().forEach(t => t.stop());
-    mediaRecorder = null;
+  if (captureResources) {
+    if (captureResources.captureNode) {
+      captureResources.captureNode.port.onmessage = null;
+      captureResources.captureNode.disconnect();
+    }
+    if (captureResources.source) captureResources.source.disconnect();
+    captureResources.stream.getTracks().forEach(t => t.stop());
+    captureResources = null;
   }
   if (audioContext) {
     audioContext.close();

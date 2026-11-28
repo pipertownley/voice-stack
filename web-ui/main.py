@@ -2,7 +2,7 @@ import os
 from pathlib import Path
 
 from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 
 HERE = Path(__file__).parent
 
@@ -20,6 +20,14 @@ async def index():
     build = os.environ.get("BUILD_ID", "dev")
     html = html.replace("{{ BUILD }}", build)
     return HTMLResponse(html)
+
+
+@app.get("/audio-capture-processor.js")
+async def audio_capture_processor():
+    return FileResponse(
+        HERE / "audio-capture-processor.js",
+        media_type="text/javascript",
+    )
 
 
 @app.get("/config")
