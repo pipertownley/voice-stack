@@ -84,4 +84,8 @@ With the Compose stack running:
 cargo test --workspace
 ```
 
-The workspace tests target the service URLs configured in `docker-compose.yml` when run inside the network. For local integration tests against Compose, run the tests from within the `audio-pipeline` container or expose the ports and point tests to `localhost`.
+The agent and audio pipeline are available on the Compose network. For host-side tests or voice enrollment scripts, start Compose with the loopback-only port override.
+
+```sh
+docker compose -f docker-compose.yaml -f docker-compose.dev.yaml up --build
+```

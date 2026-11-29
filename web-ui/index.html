@@ -147,7 +147,6 @@ body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-
 </div>
 
 <script>
-const CONFIG = {};
 let ws = null;
 let captureResources = null;
 let audioContext = null;
@@ -180,9 +179,7 @@ let totalLatencies = [];
 const EFFORT_MAP = ['high', 'max'];
 const EFFORT_DEFAULT = 'high';
 
-async function loadConfig() {
-  const r = await fetch('/config');
-  Object.assign(CONFIG, await r.json());
+async function loadInitialProfile() {
   await loadProfiles();
   if (currentProfileId) {
     await loadAgentConfig(currentProfileId);
@@ -191,7 +188,7 @@ async function loadConfig() {
 
 async function loadAgentConfig(profileId) {
   try {
-    const r = await fetch(CONFIG.agent_url + '/profiles/' + encodeURIComponent(profileId));
+    const r = await fetch('/api/profiles/' + encodeURIComponent(profileId));
     if (!r.ok) throw new Error('profile fetch failed: ' + r.status);
     const profile = await r.json();
     document.getElementById('think-toggle').checked = !!profile.thinking;
@@ -204,7 +201,7 @@ async function loadAgentConfig(profileId) {
 async function loadProfiles() {
   const select = document.getElementById('agent-select');
   try {
-    const r = await fetch(CONFIG.agent_url + '/profiles');
+    const r = await fetch('/api/profiles');
     if (!r.ok) throw new Error('profiles fetch failed: ' + r.status);
     const profiles = await r.json();
     select.innerHTML = '';
@@ -433,9 +430,11 @@ async function startSession() {
     document.getElementById('session-id').textContent = currentSessionId;
     document.getElementById('session-info').textContent = 'session: ' + currentSessionId.substring(0, 8);
 
-    let wsUrl = CONFIG.ws_url + (CONFIG.ws_url.includes('?') ? '&' : '?') + 'session_id=' + currentSessionId;
+    const wsUrl = new URL('/ws', window.location.href);
+    wsUrl.protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    wsUrl.searchParams.set('session_id', currentSessionId);
     if (currentProfileId) {
-      wsUrl += '&agent_id=' + encodeURIComponent(currentProfileId);
+      wsUrl.searchParams.set('agent_id', currentProfileId);
     }
     ws = new WebSocket(wsUrl);
     ws.binaryType = 'arraybuffer';
@@ -726,7 +725,7 @@ function cleanup() {
   analyser = null;
 }
 
-window.addEventListener('load', loadConfig);
+window.addEventListener('load', loadInitialProfile);
 </script>
 </body>
 </html>

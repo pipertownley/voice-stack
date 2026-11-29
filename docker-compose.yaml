@@ -143,8 +143,6 @@ services:
       AGENTS_CONFIG_PATH: /app/agents
       NOTES_DIR: /data/notes
       LOG_LEVEL: info
-    ports:
-      - "3003:3003"
     depends_on:
       memory:
         condition: service_healthy
@@ -183,8 +181,6 @@ services:
       TTS_INITIAL_BUFFER_MS: "150"
       DEV_USE_MOCKS: "false"
       LOG_LEVEL: debug
-    ports:
-      - "3002:3002"
     depends_on:
       whisper:
         condition: service_healthy
@@ -203,6 +199,7 @@ services:
       dockerfile: Dockerfile
     environment:
       BUILD_ID: "20260627-16"
+      WEB_UI_ORIGIN: https://agent.brainsqzns.com
     ports:
       - "8080:8080"
     depends_on:
