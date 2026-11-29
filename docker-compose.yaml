@@ -1,4 +1,70 @@
 services:
+  whisper:
+    image: hwdsl2/whisper-server:cuda
+    environment:
+      WHISPER_MODEL: "large-v3-turbo"
+      WHISPER_API_KEY: whisper-local
+      WHISPER_DEVICE: cuda
+      WHISPER_COMPUTE_TYPE: int8
+      HF_TOKEN: ${HF_TOKEN}
+      CUDA_VISIBLE_DEVICES: 0
+    ports:
+      - "9000:9000"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ["0"]
+              capabilities: [gpu]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:9000/health || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  tts:
+    image: vllm/vllm-omni:v0.20.0
+    command:
+      - sh
+      - -c
+      - >-
+        vllm-omni serve Qwen/Qwen3-TTS-12Hz-1.7B-Base --omni --port 8000
+        --stage-overrides '{"0": {"gpu_memory_utilization": 0.35}}'
+    # command:
+    #  - "sh"
+    #  - "-c"
+      #- "vllm-omni serve Qwen/Qwen3-TTS-12Hz-1.7B-Base --omni --port 8000 --stage-overrides '{"0": {"gpu_memory_utilization": 0.25}}'"
+      #- "vllm-omni serve Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice --omni --port 8000"
+      #- "vllm-omni serve mistralai/Voxtral-4B-TTS-2603 --tokenizer-mode mistral --omni"
+    ports:
+      - "8000:8000"
+    environment:
+      CUDA_VISIBLE_DEVICES: 0
+      HF_TOKEN: ${HF_TOKEN}
+      VLLM_LOGGING_LEVEL: DEBUG
+      HF_HOME: /models
+      SPEAKER_SAMPLES_DIR: /speakers
+    volumes:
+      - ./models:/models
+      - ./voices:/speakers
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ["0"]
+              capabilities: [gpu]
+    restart: unless-stopped
+    shm_size: 2g
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:8000/health || exit 1"]
+      start_period: 90s
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
   neo4j:
     image: neo4j:5.26-community
     environment:
@@ -60,7 +126,6 @@ services:
       timeout: 5s
       retries: 10
 
-
   agent:
     build:
       context: ./agent
@@ -98,7 +163,7 @@ services:
     environment:
       SERVER_HOST: 0.0.0.0
       SERVER_PORT: "3002"
-      WHISPER_URL: http://riptide.local:9000/v1
+      WHISPER_URL: http://whisper:9000/v1
       WHISPER_API_KEY: whisper-local
       WHISPER_MODEL: "large-v3-turbo"
       SPEAKER_ID_URL: http://speaker-id:3001
@@ -110,7 +175,7 @@ services:
       UPSTREAM_URL: http://agent:3003
       UPSTREAM_TIMEOUT_MS: "60000"
       UPSTREAM_STREAMING: "${UPSTREAM_STREAMING:-true}"
-      TTS_URL: http://riptide.local:8000
+      TTS_URL: http://tts:8000
       TTS_VOICE: "spanish_female_01"
       TTS_MAX_NEW_TOKENS: "4096"
       TTS_INITIAL_CODEC_CHUNK_FRAMES: "10"
@@ -121,6 +186,10 @@ services:
     ports:
       - "3002:3002"
     depends_on:
+      whisper:
+        condition: service_healthy
+      tts:
+        condition: service_healthy
       memory:
         condition: service_healthy
       speaker-id:
@@ -139,6 +208,25 @@ services:
     depends_on:
       audio-pipeline:
         condition: service_started
+
+  caddy:
+    build:
+      context: ./caddy
+      dockerfile: Dockerfile
+    environment:
+      CF_API_TOKEN: ${CF_API_TOKEN}
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    dns:
+      - 1.1.1.1
+      - 8.8.8.8
+    volumes:
+      - ./caddy/Caddyfile:/etc/caddy/Caddyfile
+      - ./caddy/data:/data
+      - ./caddy/config:/config
 
 volumes:
   neo4j_data:
