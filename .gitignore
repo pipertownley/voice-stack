@@ -34,4 +34,12 @@ speaker-id-py/agent_samples/
 .claude/
 .remember
 .scratch
+voices/
+models/
+
+# caddy certs and runtime stuff
+caddy/data/*
+caddy/config/*
+
+
 

@@ -1,0 +1,6 @@
+agent.brainsqzns.com {
+  tls {
+    dns cloudflare {env.CF_API_TOKEN}
+  }
+  reverse_proxy web-ui:8080
+}
