@@ -1,91 +1,145 @@
 # voice-stack
 
-Monorepo for the real-time voice pipeline.
+A real-time voice assistant. The audio pipeline performs voice activity detection, speech recognition, and speaker identification; the agent generates a response and calls tools; text-to-speech streams the reply to the browser. Neo4j stores long-term memory.
 
 ## Services
 
-| Service | Port | Description |
-|---------|------|-------------|
-| `memory` | 3000 | Long-term memory over Neo4j, keyed by speaker UUID: conversation turns plus a typed knowledge graph of what each speaker likes, does, and is. Talks to Neo4j directly; no wrapper library (memory-service/). |
-| `speaker-id` | 3001 | Voice identity: hand it 16 kHz PCM, get back who is speaking. Owns embeddings (TitaNet), matching, enrollment, and merging (speaker-id-py). |
-| `audio-pipeline` | 3002 | WebSocket entry point: VAD, Whisper ASR, session policy (speaker stickiness, echo drop), upstream sender, TTS egress. |
-| `agent` | 3003 | The LLM and its tools: turns a transcript into a reply, forms memory from the conversation, and recalls it on demand (agent/). |
-| `web-ui` | 8080 | Browser client for talking to the stack (web-ui/). |
+| Service | Port | Purpose |
+| --- | --- | --- |
+| `memory` | 3000 | Conversation history and speaker knowledge in Neo4j |
+| `speaker-id` | 3001 | Voice embeddings, identification, and enrollment |
+| `audio-pipeline` | 3002 | WebSocket audio, transcription, orchestration, and speech output |
+| `agent` | 3003 | LLM profiles, prompts, skills, and tools |
+| `web-ui` | 8080 | Browser client |
 
-## Quick start
+## Run the stack
 
-Start the whole stack with Docker Compose:
+Docker Compose runs the application, Neo4j, Whisper, and TTS. The bundled Whisper and TTS services require an NVIDIA GPU and the NVIDIA Container Toolkit.
+
+Set `LLM_API_KEY` in `.env`. Set `HF_TOKEN` if your Hugging Face model downloads require authentication, then run:
 
 ```bash
 docker compose up --build
 ```
 
-This brings up Neo4j, memory, speaker-id, agent, audio-pipeline, and web-ui. Whisper and TTS are external services reached over the network (see `WHISPER_URL`/`TTS_URL`). The Neo4j browser is available at http://localhost:7474 for inspecting the memory graph.
+Open http://localhost:8080. The Neo4j browser is available at http://localhost:7474.
 
-The external TTS service defaults to `http://host.docker.internal:8000`. Override it in `docker-compose.yml` or via an `.env` file if your TTS is elsewhere:
+## Development
 
-```bash
-TTS_URL=http://riptide.local:8000 docker compose up
-```
-
-## Local development
-
-The repository is a Cargo workspace:
+Build and test the Rust workspace from the repository root:
 
 ```bash
 cargo build --workspace
 cargo test --workspace
 ```
 
-Run individual services locally (the memory service requires Neo4j):
+The Python services have separate test suites in their respective directories. See `agent/README.md` for the agent API and operational details, and `audio-pipeline/README.md` for the WebSocket protocol and integration tests.
+
+## Agent configuration
+
+Agent configuration is mounted from `agent/agents/` into the agent container. Restart the agent after changing profiles, skills, or MCP configuration:
 
 ```bash
-cd memory-service
-uvicorn main:app --port 3000
-
-cd ../audio-pipeline
-cargo run
+docker compose restart agent
 ```
 
-Copy `.env.example` to `.env` and adjust values for local dev outside Compose.
+### Create an agent
 
-## Project layout
+Create `agent/agents/<profile-id>/agent.yaml` and `agent/agents/<profile-id>/AGENT.md`. The directory name is the profile ID.
 
-```
-voice-stack/
-├── Cargo.toml                 # Workspace definition
-├── docker-compose.yml         # Local dev / integration stack
-├── memory-service/            # Memory service (Python, Neo4j direct)
-│   ├── Dockerfile
-│   ├── api.py                 # FastAPI routes
-│   ├── memory.py              # Store operations over the graph
-│   ├── graph.py               # Neo4j schema + Cypher
-│   ├── extraction.py          # Passive fact extraction (DeepSeek)
-│   ├── sweep.py               # Background extraction sweep
-│   └── requirements.txt
-├── speaker-id-py/             # Voice-identity service (Python)
-│   ├── Dockerfile
-│   ├── main.py                # FastAPI routes
-│   ├── identity.py            # Matching, identify-or-create, merging
-│   ├── store.py               # SQLite persistence (volume-mounted /data)
-│   ├── model/                 # TitaNet embedder (NeMo)
-│   └── requirements.txt
-├── agent/                     # LLM + tools (Python)
-├── web-ui/                    # Browser client (Python)
-└── audio-pipeline/            # Real-time voice loop (Rust)
-    └── Dockerfile
+Example `agent.yaml`:
+
+```yaml
+name: Research
+description: A concise web research assistant
+voice: eryn
+allowed_tools:
+  - search_web
+  - fetch_web_page
 ```
 
-## Integration tests
+`name` and `description` are required. Optional settings include `model`, `temperature`, `max_tokens`, `thinking`, `reasoning_effort`, and `stream`. Setting `thinking: true` also requires `reasoning_effort`.
 
-With the Compose stack running:
+Omit `allowed_tools` to enable every built-in tool. Use an empty list to disable all built-in tools. Skills and MCP tools are enabled separately.
+
+`AGENT.md` contains the system prompt:
+
+```markdown
+You are a research assistant. Answer briefly and cite the sources you used.
+```
+
+A prompt line such as `@TOOLS.md` includes a Markdown file from the same profile directory or `agent/agents/_shared/`.
+
+Set the default profile in `agent/agents/agents.yaml`:
+
+```yaml
+default_profile: research
+```
+
+Clients can also select a profile with the `agent_id` WebSocket query parameter or the `X-Agent-Profile` HTTP header.
+
+### Add a skill
+
+Create `agent/agents/_skills/<skill-name>/SKILL.md` with a description and instructions:
+
+```markdown
+---
+name: source-check
+description: Verify claims against primary sources.
+---
+
+Prefer primary sources. Fetch each source before citing it, and distinguish
+verified facts from unresolved claims.
+```
+
+Enable the skill by name in the profile's `agent.yaml`:
+
+```yaml
+allowed_skills:
+  - source-check
+```
+
+The model can load selected skills through `load_capability`. Skills provide instructions; the agent does not execute skill scripts.
+
+### Add an MCP server
+
+Define servers in `agent/agents/mcp.json`. This example configures a streamable HTTP server:
+
+```json
+{
+  "mcpServers": {
+    "calendar": {
+      "url": "https://${MCP_HOST}/mcp",
+      "headers": {
+        "Authorization": "Bearer ${MCP_API_KEY}"
+      }
+    }
+  }
+}
+```
+
+For a stdio server, use `command` instead of `url`, with optional `args`, `env`, and `cwd` fields. Environment references support `${VAR}` and `${VAR:-default}`. Make required variables available to the agent process and keep credentials out of committed files. Server keys must start with a lowercase letter and contain only lowercase letters, digits, and underscores.
+
+Enable the server in each profile that should use it:
+
+```yaml
+allowed_mcps:
+  - calendar
+```
+
+MCP tool names are prefixed with the server key. For example, the calendar server's `list_events` tool becomes `calendar_list_events`.
+
+### Add a built-in tool
+
+Built-in tools require Python changes:
+
+1. Define an async function in `agent/tools.py`. Use `RunContext[RunDeps]` as the first parameter and type the remaining parameters.
+2. Write the tool description and `Args:` entries in its docstring. Pydantic AI sends these to the model as the tool schema.
+3. Access service dependencies through `ctx.deps.tools`. Add new dependencies to `ToolService` when necessary.
+4. Add the function to `TOOLS` in `agent/tools.py`, then add its function name to `allowed_tools` for each profile that should use it.
+
+Rebuild the agent after changing Python code:
 
 ```bash
-cargo test --workspace
-```
-
-The agent and audio pipeline are available on the Compose network. For host-side tests or voice enrollment scripts, start Compose with the loopback-only port override.
-
-```sh
-docker compose -f docker-compose.yaml -f docker-compose.dev.yaml up --build
+docker compose up --build agent
 ```
