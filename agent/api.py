@@ -5,7 +5,7 @@ import dataclasses
 import json
 import logging
 import time
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import datetime
 
 from fastapi import FastAPI, Header, HTTPException, Request
@@ -27,10 +27,10 @@ from config import (
     SESSION_TIMEOUT,
 )
 from llm import (
+    AgentRegistry,
     ModelFactory,
     build_history,
     build_prompt,
-    create_agent,
     model_settings,
     run_turn,
     stream_turn,
@@ -158,40 +158,44 @@ async def lifespan(app: FastAPI):
     )
     profile_repo.load()
 
-    http_client = HttpClient(timeout=30.0)
-    await http_client.start()
+    async with AsyncExitStack() as stack:
+        http_client = HttpClient(timeout=30.0)
+        await http_client.start()
+        stack.push_async_callback(http_client.close)
 
-    memory_service = MemoryService(
-        http_client=http_client,
-        memory_url=MEMORY_URL,
-    )
-    pipeline_service = PipelineService(
-        http_client=http_client,
-        pipeline_url=PIPELINE_URL,
-    )
-    tool_service = ToolService(
-        memory_service=memory_service,
-        pipeline_service=pipeline_service,
-        web_service=WebService(),
-        notes_service=NotesService(NOTES_DIR),
-    )
+        memory_service = MemoryService(
+            http_client=http_client,
+            memory_url=MEMORY_URL,
+        )
+        pipeline_service = PipelineService(
+            http_client=http_client,
+            pipeline_url=PIPELINE_URL,
+        )
+        tool_service = ToolService(
+            memory_service=memory_service,
+            pipeline_service=pipeline_service,
+            web_service=WebService(),
+            notes_service=NotesService(NOTES_DIR),
+        )
 
-    model_factory = ModelFactory(base_url=LLM_URL, api_key=LLM_API_KEY)
-    session_service = SessionService(timeout=SESSION_TIMEOUT)
+        model_factory = ModelFactory(base_url=LLM_URL, api_key=LLM_API_KEY)
+        stack.push_async_callback(model_factory.close)
+        session_service = SessionService(timeout=SESSION_TIMEOUT)
+        registry = AgentRegistry(profile_repo, AGENTS_CONFIG_PATH)
+        await registry.start()
+        stack.push_async_callback(registry.close)
 
-    app.state.profile_repo = profile_repo
-    app.state.http_client = http_client
-    app.state.memory_service = memory_service
-    app.state.pipeline_service = pipeline_service
-    app.state.tool_service = tool_service
-    app.state.model_factory = model_factory
-    app.state.agent = create_agent()
-    app.state.session_service = session_service
+        app.state.profile_repo = profile_repo
+        app.state.http_client = http_client
+        app.state.memory_service = memory_service
+        app.state.pipeline_service = pipeline_service
+        app.state.tool_service = tool_service
+        app.state.model_factory = model_factory
+        app.state.agent_registry = registry
+        app.state.session_service = session_service
 
-    logger.info("Agent service started with %d profiles", len(profile_repo.profiles))
-    yield
-    await model_factory.close()
-    await http_client.close()
+        logger.info("Agent service started with %d profiles", len(profile_repo.profiles))
+        yield
 
 
 def create_app() -> FastAPI:
@@ -316,7 +320,7 @@ def create_app() -> FastAPI:
         session_service: SessionService = request.app.state.session_service
         memory_service: MemoryService = request.app.state.memory_service
         model_factory = request.app.state.model_factory
-        agent = request.app.state.agent
+        agent = request.app.state.agent_registry.get_agent(profile.id)
 
         session_service.schedule_idle_cleanup(payload.session_id)
 
@@ -339,6 +343,8 @@ def create_app() -> FastAPI:
                     profile=profile,
                     speaker_id=speaker_id,
                     speaker_label=payload.speaker_label,
+                    session_id=payload.session_id,
+                    trusted=payload.trusted,
                 ),
                 message_history=build_history(session_service.get_history(payload.session_id)),
                 model=model,

@@ -60,6 +60,8 @@ class RunDeps:
     profile: AgentProfile
     speaker_id: str | None = None
     speaker_label: str | None = None
+    session_id: str = ""
+    trusted: bool = True
 
 
 async def set_speaker_name(ctx: RunContext[RunDeps], name: str) -> ToolReturn | str:

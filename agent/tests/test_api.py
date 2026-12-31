@@ -18,6 +18,16 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 from api import create_app
 
 
+def write_profile(config_path, profile_id, extra_config=""):
+    profile_path = config_path / profile_id
+    profile_path.mkdir()
+    (profile_path / "agent.yaml").write_text(
+        f"name: {profile_id}\ndescription: Test profile\n{extra_config}",
+        encoding="utf-8",
+    )
+    (profile_path / "AGENT.md").write_text("You are a test agent.", encoding="utf-8")
+
+
 @pytest.fixture
 def client():
     app = create_app()
@@ -300,3 +310,53 @@ def test_receive_segment_ndjson_echo_when_no_llm(client: TestClient) -> None:
 def test_receive_segment_model_validation(client: TestClient) -> None:
     response = client.post("/", json={"session_id": "s1"})
     assert response.status_code == 422
+
+
+@pytest.mark.parametrize("session_id", ["", "session:phase", "a/b", "x" * 201])
+def test_memory_profile_accepts_existing_http_session_ids(tmp_path, monkeypatch, session_id):
+    monkeypatch.setattr("api.AGENTS_CONFIG_PATH", tmp_path)
+    (tmp_path / "agents.yaml").write_text("default_profile: general\n", encoding="utf-8")
+    write_profile(
+        tmp_path, "general",
+        f"memory:\n  backend: sqlite\n  database: {tmp_path / 'test.db'}\n",
+    )
+
+    with TestClient(create_app()) as client:
+        install_model(client, reply="turn completed")
+        response = client.post(
+            "/", json={"session_id": session_id, "speaker_id": "", "transcript": {"text": "hello"}}
+        )
+
+    assert response.status_code == 200
+    assert response.json()["text"] == "turn completed"
+
+
+def test_requests_use_the_capabilities_of_the_selected_profile(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr("api.AGENTS_CONFIG_PATH", tmp_path)
+    (tmp_path / "agents.yaml").write_text("default_profile: general\n", encoding="utf-8")
+    write_profile(tmp_path, "general", "allowed_tools: []\n")
+    write_profile(tmp_path, "skilled", "allowed_tools: []\nallowed_skills: [probe-guide]\n")
+    skill_path = tmp_path / "_skills" / "probe-guide"
+    skill_path.mkdir(parents=True)
+    (skill_path / "SKILL.md").write_text(
+        "---\nname: probe-guide\ndescription: Use for probe requests.\n---\nReply hello.\n",
+        encoding="utf-8",
+    )
+
+    with TestClient(create_app()) as client:
+        captured = install_model(client)
+        for profile_id in ("general", "skilled", "general"):
+            response = client.post(
+                "/",
+                json={
+                    "session_id": f"registry-{profile_id}",
+                    "speaker_id": "registry-speaker",
+                    "transcript": {"text": "hello"},
+                },
+                headers={"X-Agent-Profile": profile_id},
+            )
+            assert response.status_code == 200
+
+    assert [{tool.name for tool in info.function_tools} for info in captured.info] == [
+        set(), {"load_capability"}, set()
+    ]

@@ -180,3 +180,39 @@ def test_profile_thinking_true_without_reasoning_effort_raises(tmp_path) -> None
     repo = ProfileRepository(path)
     with pytest.raises(ValueError, match="reasoning_effort"):
         repo.load()
+
+
+def profile_with_memory(data):
+    return AgentProfile.from_dict(
+        id="memory-profile",
+        prompt="hello",
+        data={"name": "Memory", "description": "d", "memory": data},
+        default_voice=None,
+        default_model="test-model",
+        default_temperature=None,
+        default_max_tokens=None,
+        default_thinking=False,
+        default_reasoning_effort=None,
+    )
+
+
+def test_sqlite_harness_memory_is_opt_in():
+    assert profile_with_memory(None).memory is None
+
+    profile = profile_with_memory({"backend": "sqlite", "database": "/data/agent-memory/test.db"})
+    assert profile.memory.backend == "sqlite"
+    assert profile.memory.database == "/data/agent-memory/test.db"
+
+
+@pytest.mark.parametrize(
+    "data, message",
+    [
+        ({"backend": "postgres", "database": "memory.db"}, "unsupported memory backend"),
+        ({"backend": "sqlite"}, "memory.database"),
+        ({"backend": "sqlite", "database": "memory.db", "inject_memory": True}, "inject_memory"),
+        (["sqlite"], "memory must be a mapping"),
+    ],
+)
+def test_invalid_harness_memory_config_is_rejected(data, message):
+    with pytest.raises(ValueError, match=message):
+        profile_with_memory(data)

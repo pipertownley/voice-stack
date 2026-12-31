@@ -52,6 +52,12 @@ DEFAULT_THINKING_ENABLED = os.environ.get("DEFAULT_THINKING_ENABLED", "false").l
 DEFAULT_REASONING_EFFORT = os.environ.get("DEFAULT_REASONING_EFFORT") or None
 
 
+@dataclass(frozen=True)
+class HarnessMemoryConfig:
+    backend: str
+    database: str
+
+
 @dataclass
 class AgentProfile:
     id: str
@@ -69,6 +75,7 @@ class AgentProfile:
     allowed_tools: list[str] | None = None
     allowed_skills: list[str] = field(default_factory=list)
     allowed_mcps: list[str] = field(default_factory=list)
+    memory: HarnessMemoryConfig | None = None
 
     @classmethod
     def from_dict(
@@ -93,6 +100,22 @@ class AgentProfile:
         allowed_mcps = data.get("allowed_mcps") or []
         if not isinstance(allowed_mcps, list):
             raise ValueError(f"allowed_mcps must be a list for profile {id}")
+        memory = None
+        memory_data = data.get("memory")
+        if memory_data is not None:
+            if not isinstance(memory_data, dict):
+                raise ValueError(f"memory must be a mapping for profile {id}")
+            unknown_keys = set(memory_data) - {"backend", "database"}
+            if unknown_keys:
+                names = ", ".join(sorted(str(key) for key in unknown_keys))
+                raise ValueError(f"unsupported memory config keys for profile {id}: {names}")
+            backend = memory_data.get("backend")
+            if backend != "sqlite":
+                raise ValueError(f"unsupported memory backend for profile {id}: {backend}")
+            database = memory_data.get("database")
+            if not isinstance(database, str) or not database.strip():
+                raise ValueError(f"memory.database must be a non-empty path for profile {id}")
+            memory = HarnessMemoryConfig(backend=backend, database=database)
 
         temperature = data.get("temperature")
         if temperature is not None:
@@ -125,6 +148,7 @@ class AgentProfile:
             allowed_tools=allowed_tools,
             allowed_skills=allowed_skills,
             allowed_mcps=allowed_mcps,
+            memory=memory,
         )
 
 
@@ -251,11 +275,6 @@ class ProfileRepository:
 
         for p in profiles.values():
             p.is_default = p.id == default_id
-
-        if any(p.allowed_skills for p in profiles.values()):
-            logger.warning("allowed_skills configured but skills runtime is not implemented")
-        if any(p.allowed_mcps for p in profiles.values()):
-            logger.warning("allowed_mcps configured but MCP runtime is not implemented")
 
         return profiles, default_id
 

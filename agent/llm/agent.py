@@ -1,16 +1,18 @@
 """The agent, its model, and the settings each turn runs with."""
 
+from collections.abc import Sequence
 from datetime import datetime
 
 import httpx2
 from pydantic_ai import Agent, RunContext, ToolDefinition
-from pydantic_ai.capabilities import PrepareTools
+from pydantic_ai.capabilities import AbstractCapability, PrepareTools
 from pydantic_ai.models.openai import OpenAIChatModel, OpenAIChatModelSettings
 from pydantic_ai.providers.openai import OpenAIProvider
+from pydantic_ai.toolsets import AbstractToolset
 
 from config import AGENT_TZ, AgentProfile
 from log_config import session_id_var, turn_id_var
-from tools import TOOLS, RunDeps
+from tools import TOOL_NAMES, TOOLS, RunDeps
 
 from .history import build_instructions
 
@@ -105,19 +107,29 @@ async def _prepare_tools(
     there is no speaker id, so a model that names it anyway cannot do damage.
     """
     allowed = ctx.deps.profile.allowed_tools
-    if allowed is not None:
-        tool_defs = [t for t in tool_defs if t.name in set(allowed)]
-    label = ctx.deps.speaker_label
-    if label and label != "Unknown":
-        tool_defs = [t for t in tool_defs if t.name != "set_speaker_name"]
-    return tool_defs
+    allowed_names = set(allowed) if allowed is not None else None
+    known_speaker = bool(ctx.deps.speaker_label and ctx.deps.speaker_label != "Unknown")
+    filtered = []
+    for tool in tool_defs:
+        if tool.name not in TOOL_NAMES:
+            filtered.append(tool)
+        elif allowed_names is None or tool.name in allowed_names:
+            if not (known_speaker and tool.name == "set_speaker_name"):
+                filtered.append(tool)
+    return filtered
 
 
-def create_agent() -> Agent[RunDeps, str]:
+def create_agent(
+    capabilities: Sequence[AbstractCapability] | None = None,
+    toolsets: Sequence[AbstractToolset] | None = None,
+    name: str = "voice_agent",
+) -> Agent[RunDeps, str]:
     return Agent(
+        name=name,
         deps_type=RunDeps,
         output_type=str,
         tools=TOOLS,
+        toolsets=list(toolsets or []),
         instructions=_instructions,
-        capabilities=[PrepareTools(_prepare_tools)],
+        capabilities=[PrepareTools(_prepare_tools), *(capabilities or [])],
     )

@@ -47,6 +47,9 @@ def _tool_call_entry(name: str, args: Any, result: str, metadata: dict | None) -
 
 
 def _log_tool_call(name: str, arguments: str, result: str) -> None:
+    if name in {"write_memory", "read_memory", "delete_memory", "search_memory"}:
+        logger.info("tool call: %s -> Harness memory content redacted", name)
+        return
     # A tool that failed is not routine traffic. The model may answer as though
     # it worked, so the log is the only place the failure is certain to show up.
     log = logger.warning if is_tool_error(result) else logger.info
