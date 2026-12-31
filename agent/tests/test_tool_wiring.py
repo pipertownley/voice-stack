@@ -15,6 +15,7 @@ parameter shows up as a missing description, not as prose drift.
 
 import re
 from pathlib import Path
+from types import SimpleNamespace
 from typing import get_args
 
 import pytest
@@ -24,7 +25,8 @@ from pydantic_ai.messages import ModelResponse, TextPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from config import AgentProfile
-from tools import TOOL_NAMES, Relation, RunDeps
+from tools import TOOL_NAMES, TOOLS, RunDeps, _unique_tool_names
+from tools.relations import Relation
 
 AGENTS_DIR = Path(__file__).resolve().parent.parent / "agents"
 TOOLS_MD = AGENTS_DIR / "_shared" / "TOOLS.md"
@@ -50,6 +52,18 @@ async def offered_tools(agent, deps: RunDeps) -> list[ToolDefinition]:
 @pytest.fixture
 def deps(tool_service, sample_profile: AgentProfile) -> RunDeps:
     return RunDeps(tools=tool_service, profile=sample_profile, speaker_id="spk-1", speaker_label="Unknown")
+
+
+def test_tool_names_match_the_manifest() -> None:
+    assert TOOL_NAMES == {tool.name for tool in TOOLS}
+    assert len(TOOL_NAMES) == len(TOOLS)
+
+
+def test_duplicate_tool_names_fail() -> None:
+    duplicates = [SimpleNamespace(name="duplicate"), SimpleNamespace(name="duplicate")]
+
+    with pytest.raises(ValueError, match="duplicate built-in tool name"):
+        _unique_tool_names(duplicates)
 
 
 async def test_every_tool_reaches_the_model(agent, deps):

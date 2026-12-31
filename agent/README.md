@@ -61,22 +61,30 @@ stream/thinking defaults. Each profile directory has `agent.yaml` and `AGENT.md`
 A line such as `@TOOLS.md` includes a prompt file from the profile directory or
 `agents/_shared/`.
 
-The eight built-in tools are:
+Built-in tools are native Pydantic AI `Tool` objects in one module per tool under
+`tools/`. `tools/__init__.py` is the explicit manifest; `TOOLS` controls
+registration order and `TOOL_NAMES` is derived from it. Each tool module owns its
+function signature, model-facing docstring, dispatch logic, result handling, and
+optional `prepare` hook for per-turn availability. The function remains directly
+callable from focused tests in `tests/tools/`.
 
-- `set_speaker_name`
-- `recall_about_speaker`
-- `recall_topic`
-- `remember_about_speaker`
-- `get_current_time`
-- `fetch_web_page`
-- `search_web`
-- `manage_notes`
+To add a tool that uses existing services:
 
-`allowed_tools` filters only these built-ins. Null or omitted allows all eight;
-an empty list allows none. `set_speaker_name` is also withdrawn for an already
-known speaker. Skills, MCP tools, and Harness memory tools are controlled by
-their own settings and remain available when `allowed_tools` is restrictive.
-`ToolReturn.metadata` remains application bookkeeping and is not model-visible.
+1. Create `tools/<tool_name>.py` with an async function and export
+   `tool = Tool(<tool_name>, require_parameter_descriptions=True)`.
+2. Add the module and its `tool` to the manifest in `tools/__init__.py`.
+3. Add focused dispatch tests under `tests/tools/` for its observable behavior.
+
+Add usage guidance to `agents/_shared/TOOLS.md` and opt explicit profiles in
+through `allowed_tools`. A tool with a new external dependency also needs that
+service added to `ToolService` and constructed in `api.py`.
+
+`allowed_tools` filters only built-ins. Null or omitted allows every registered
+built-in; an empty list allows none. `set_speaker_name` uses its own `prepare`
+hook to withdraw itself for an already known speaker. Skills, MCP tools, and
+Harness memory tools are controlled by their own settings and remain available
+when `allowed_tools` is restrictive. `ToolReturn.metadata` remains application
+bookkeeping and is not model-visible.
 
 The API owns one cached agent per profile. Model and thinking overrides do not
 create extra agents.

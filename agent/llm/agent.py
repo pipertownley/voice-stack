@@ -100,22 +100,15 @@ async def _instructions(ctx: RunContext[RunDeps]) -> str:
 async def _prepare_tools(
     ctx: RunContext[RunDeps], tool_defs: list[ToolDefinition]
 ) -> list[ToolDefinition]:
-    """Offer only the tools this profile allows, and only ones worth calling.
-
-    set_speaker_name is withdrawn once the speaker has a name — there is nothing
-    to save and renaming them would be wrong. The tool itself still refuses when
-    there is no speaker id, so a model that names it anyway cannot do damage.
-    """
+    """Offer built-ins allowed by this profile and all non-built-in tools."""
     allowed = ctx.deps.profile.allowed_tools
     allowed_names = set(allowed) if allowed is not None else None
-    known_speaker = bool(ctx.deps.speaker_label and ctx.deps.speaker_label != "Unknown")
     filtered = []
     for tool in tool_defs:
         if tool.name not in TOOL_NAMES:
             filtered.append(tool)
         elif allowed_names is None or tool.name in allowed_names:
-            if not (known_speaker and tool.name == "set_speaker_name"):
-                filtered.append(tool)
+            filtered.append(tool)
     return filtered
 
 
