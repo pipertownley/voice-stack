@@ -133,6 +133,7 @@ services:
     volumes:
       - ./agent/agents:/app/agents
       - agent_notes:/data/notes
+      - agent_memory:/data/agent-memory
     environment:
       LLM_URL: https://api.deepseek.com
       LLM_API_KEY: ${LLM_API_KEY}
@@ -229,3 +230,4 @@ volumes:
   neo4j_data:
   speaker_id_data:
   agent_notes:
+  agent_memory:

@@ -1,14 +1,16 @@
 # agent
 
-The LLM turn-taker. `audio-pipeline` sends it a transcript segment over HTTP, it
-decides what to say (calling tools as needed), and returns text to be spoken. It
-holds per-session history in memory and talks to `memory` (long-term memory)
-and `audio-pipeline` (speaker labelling). Port 3003. Everything below was checked
-against the running stack; where a claim is unverified it says so.
+The LLM turn-taker. `audio-pipeline` sends transcript segments over HTTP; the
+agent returns text to speak and can call built-in tools, configured skills, MCP
+servers, and an opt-in Harness notebook. Port 3003.
+
+The matched framework pins are `pydantic-ai-harness[skills]==1.1.0` and
+`pydantic-ai-slim[openai,mcp]==2.85.0`. Harness 1.1.0 requires exactly Pydantic
+AI 2.85.0. `fastmcp-slim[server]==4.2.12` supports the real FastMCP integration
+fixtures and configured stdio servers. Do not upgrade Pydantic AI independently
+of Harness.
 
 ## Driving a turn without audio
-
-The most useful thing in this file. No microphone, no WebSocket:
 
 ```bash
 curl -s localhost:3003/ -H 'Content-Type: application/json' -d '{
@@ -16,161 +18,219 @@ curl -s localhost:3003/ -H 'Content-Type: application/json' -d '{
   "transcript":{"text":"I work as a plumber."}}'
 ```
 
-You get back `{"text": ..., "thinking": ..., "tool_calls": ...}`. `tool_calls`
-shows exactly which tools ran and what each returned — the fastest way to see
-what the model actually did. `docker compose logs agent` shows the same plus LLM
-timings. Use a throwaway, obviously-namespaced `speaker_id`: turns are saved to
-Neo4j asynchronously, so probing leaves real nodes behind. Clean them up.
+The JSON response has `text`, `thinking`, and `tool_calls`. Turns are saved to
+Neo4j asynchronously. Use an obviously artificial speaker id and delete the
+probe speaker after live testing.
 
-Tests run locally, not in the container (`.dockerignore` excludes them):
+Run local checks from `agent/`:
 
 ```bash
-cd agent && .venv/bin/python -m pytest tests/ -q     # 118 passing
+.venv/bin/python -m pip check
+.venv/bin/python -m pytest tests/ -q
+.venv/bin/python -m ruff check .
 ```
 
-## Endpoints
+## HTTP and streaming contract
 
-`POST /` — the turn endpoint. Body requires `session_id`, `speaker_id`, and
-`transcript`; `speaker_label` is optional. A missing required field is a 422.
-`transcript` is a free-form dict — `{}` is accepted and treated as empty text.
+`GET /health` returns `{"text":"ok"}`. `GET /profiles` and `GET /profiles/{id}`
+return the existing summary and detail shapes. Detail includes the assembled
+prompt and model settings; an unknown detail id returns 404.
 
-`GET /health` returns `{"text":"ok"}`. `GET /profiles` and
-`GET /profiles/{id}` list and detail; detail adds the fully-assembled `prompt`,
-model, and thinking settings, and 404s on an unknown id.
+`POST /` requires `session_id`, `speaker_id`, and `transcript`. Request headers:
 
-Request headers that change behavior on `POST /`:
+- `X-Agent-Profile` selects a profile. An unknown id falls back to the default.
+- `X-Thinking-Enabled` and `X-Reasoning-Effort` override model settings for one
+  turn without replacing the cached profile agent. Enabled thinking without an
+  effort defaults to `high`.
+- `Accept: application/x-ndjson` selects streaming when the profile has
+  `stream: true`.
+- `X-Session-ID` and `X-Turn-ID` set trace ids for logs.
 
-- `X-Agent-Profile` — pick a profile by id. An **unknown id silently falls back to
-  the default profile** and returns 200. No error, no warning.
-- `Accept: application/x-ndjson` — opt into streaming (see below).
-- `X-Thinking-Enabled: true` / `X-Reasoning-Effort` — override the profile's
-  reasoning settings; the reply then carries a populated `thinking` field.
-  Thinking enabled without an effort defaults to `high`.
-- `X-Session-ID` / `X-Turn-ID` — trace ids stamped on every log line for the
-  request. These come *only* from the headers; the body's `session_id` does not
-  populate the `session_id` log field, which is why it often reads `""`.
+NDJSON contains zero or more `delta` events, any `tool_call` events, and exactly
+one `final`. Deltas contain speakable text, never reasoning. `final.text` is the
+stripped concatenation of emitted text, and turn finalization happens before
+`final` is yielded. Text emitted before a tool call cannot be withdrawn and is
+concatenated with post-tool text.
 
-## Tools
+Without a configured model, both response modes retain the echo fallback.
 
-Five, all defined in `tools.py`. The model gets nothing automatically — every one
-of these is something it must decide to call.
+## Profiles and built-in tools
 
-- `get_current_time` — local date/time (`Thursday, 2026-07-16 15:22 MDT`). Exists
-  because the system prompt deliberately carries only the date.
-- `remember_about_speaker(key, content, category)` — the **only** way anything
-  durable about a speaker is stored. Refuses `key: user_name`, redirecting to
-  `set_speaker_name`. `category: "fact"` sets a profile attribute and replaces
-  the previous value (so corrections work); `"preference"` appends.
-- `recall_about_speaker()` — the speaker's stored name, profile, and preferences.
-- `recall_topic(query)` — semantic search over that speaker's past turns,
-  **across all past sessions**, not just the current one.
-- `set_speaker_name(name)` — labels the speaker via `audio-pipeline`, which owns
-  voice identity. Only offered when the speaker is unknown (see below).
+Profiles live under `agents/`. `agents.yaml` selects `default_profile` and
+stream/thinking defaults. Each profile directory has `agent.yaml` and `AGENT.md`.
+A line such as `@TOOLS.md` includes a prompt file from the profile directory or
+`agents/_shared/`.
 
-Tools never raise. On failure they hand the error to the model as an ordinary
-string, and the model usually carries on as if nothing happened: naming a speaker
-whose `speaker_id` is not a UUID known to voice-identity returns
-`failed to set name: ... 422 ...`, and the agent still replied "Nice to meet you,
-Probefellow!" The failure is invisible unless you read `tool_calls`.
+The eight built-in tools are:
 
-## Context assembly
+- `set_speaker_name`
+- `recall_about_speaker`
+- `recall_topic`
+- `remember_about_speaker`
+- `get_current_time`
+- `fetch_web_page`
+- `search_web`
+- `manage_notes`
 
-`llm/history.py` builds what the model sees. `build_instructions` makes the system
-message (`Today's date is <date>.` + the profile prompt), `build_history` turns
-session turns into pydantic-ai messages, and `build_prompt` renders the current
-turn. History user turns render as
-`[2026-07-16 15:22] [Probe]: hello`; the current turn is `[Probe]: <text>` with no
-timestamp. Assistant turns are added bare — no timestamp prefix — because a model
-mirrors the format of what it's replying to and will otherwise speak timestamps
-out loud. Only the date rides the prompt, for that reason plus cache stability.
+`allowed_tools` filters only these built-ins. Null or omitted allows all eight;
+an empty list allows none. `set_speaker_name` is also withdrawn for an already
+known speaker. Skills, MCP tools, and Harness memory tools are controlled by
+their own settings and remain available when `allowed_tools` is restrictive.
+`ToolReturn.metadata` remains application bookkeeping and is not model-visible.
 
-**Stored memory is never injected.** `build_history` takes no memory service and
-has no memory parameter — its only argument is `turns`. A speaker with
-`works_as: plumber in Fort Collins` in the graph produces a message list
-containing "plumber" nowhere. The model reaches long-term memory only by calling
-`recall_about_speaker` or `recall_topic`. This is a design decision, not a gap.
+The API owns one cached agent per profile. Model and thinking overrides do not
+create extra agents.
 
-## Profiles
+## Configuration-only skills
 
-Profiles live in `agents/`: `agents.yaml` sets `default_profile` and the
-deployment-wide `stream` / thinking defaults, and each subdirectory is one profile
-(`agent.yaml` for config + `AGENT.md` for the prompt). Today: `general` (default)
-and `spanish_tutor`. A directory starting with `_` is not a profile.
+Put operator-owned Agent Skills in the existing configuration mount:
 
-`AGENT.md` supports includes: a line that is just `@TOOLS.md` is replaced with that
-file's contents, resolved from the profile directory first, then `agents/_shared/`.
-Both profiles pull in `_shared/TOOLS.md` this way — that's where the memory and
-speaker-identity instructions live. `GET /profiles/{id}` returns the prompt
-post-include, the honest way to see what the model was told.
+```text
+agents/
+  _skills/
+    release-guide/
+      SKILL.md
+  example_profile/
+    agent.yaml
+    AGENT.md
+```
 
-`allowed_tools` decides what the model is offered, in `_prepare_tools`
-(`llm/agent.py`), which runs on every step of every turn. Restricting a profile to
-`["get_current_time"]` offers exactly that one. Omit `allowed_tools` (or set it
-null) and the profile gets all eight. Separately, `set_speaker_name` is withdrawn
-whenever the speaker is already named: `speaker_label: "Probe"` is offered seven
-tools, `"Unknown"` or no label all eight. A model that names a tool it was not
-offered gets a retry prompt back from pydantic-ai rather than an execution, and
-`set_speaker_name` refuses on its own when there is no speaker id.
+Select exact names in `agent.yaml`:
 
-The added general-purpose tools are `search_web`, `fetch_web_page`, and
-`manage_notes`. Web search uses DuckDuckGo's keyless HTML endpoint. Page fetches
-accept public HTTP(S) URLs, reject local/private addresses, cap response size,
-and convert HTML to Markdown. Notes are shared Markdown files rooted at
-`NOTES_DIR` (`notes/` locally and `/data/notes` in Compose); the Compose volume
-keeps them across container replacement.
+```yaml
+name: Example
+description: Example profile
+allowed_skills: [release-guide]
+```
 
-`allowed_skills` and `allowed_mcps` parse and are returned by the API, but no
-skills or MCP runtime exists; they have no effect on the tools offered, and the
-service logs a warning at startup if a profile sets them.
+`SKILL.md` requires a description; `name` defaults to its directory name. The
+model sees the selected catalog and calls `load_capability` with the skill id to
+load its instructions. No Python edit is needed to add or select a skill.
 
-## Streaming and sessions
+An empty or omitted `allowed_skills` attaches no Skills capability and adds no
+loader. Startup validates each selected catalog with the real Skills loader and
+fails with the profile and skill name for unknown or invalid selections. Skills
+are re-read on each run. `read_files` is disabled, skill scripts are not
+executed, and the agent receives no shell or general filesystem capability.
 
-Streaming requires *both* `stream: true` (on by default, from `agents.yaml`) and
-`Accept: application/x-ndjson`; a plain POST gets a single JSON object even though
-streaming is enabled. The stream is newline-delimited JSON: zero or more
-`{"type":"delta"}`, any `{"type":"tool_call"}`, then exactly one `{"type":"final"}`.
-Either way the turn is recorded before `final` is emitted, so a client that hangs
-up mid-stream still gets its turn saved. Gotcha: if the model emits text *before*
-calling a tool, that text is already on the wire and gets concatenated with the
-post-tool text — a real response read `Let me check the exact time.It's currently
-3:27 PM...`, missing space and all. The service logs a warning when it happens.
+## Configuration-only MCP servers
 
-History is per `session_id`, in process memory only — nothing survives a restart.
-It ends after `AGENT_SESSION_TIMEOUT_SECS` of idle (1800 in compose). That timer
-is the only thing that ends a session — there is no close endpoint. Posting to a
-closed session id just starts a fresh one, no error. Within a session the model
-answers from history; once the session has timed out the same question comes back
-"I'm not sure."
-Independently of history, every turn is fire-and-forget saved to `memory`.
+`agents/mcp.json` uses the standard `mcpServers` mapping. Server keys must match
+`^[a-z][a-z0-9_]*$`. Stdio example:
 
-## Gotchas worth knowing
+```json
+{
+  "mcpServers": {
+    "example_server": {
+      "command": "${PYTHON_CMD:-python}",
+      "args": ["/app/agents/example_mcp_server.py"],
+      "env": {"MCP_API_KEY": "${MCP_API_KEY}"},
+      "cwd": "/app/agents"
+    }
+  }
+}
+```
 
-**Saved turns extract entities, and nothing else.** Driving conversation through
-the stack created `Entity` nodes (`Fort Collins`, `banana`, a speaker's name) and
-no profile data whatsoever — everything recallable came from
-`remember_about_speaker`. `/context`, what `recall_about_speaker` reads, returns
-only the speaker's attributes and preferences, so those entities are invisible to
-recall. **If the model doesn't call the tool, the conversation is not
-remembered.** That is the single most important thing on this page.
+Streamable HTTP example:
 
-**And it often doesn't call it.** Measured: six identical turns of "Hi! My name is
-Probefellow", fresh session each — three never called `set_speaker_name` at all
-and answered "Nice to meet you, Probefellow!" having saved nothing. This is
-unfixed. `deepseek-v4-flash` is not reliable at deciding to use a tool, and no
-amount of prompt work has made it so.
+```json
+{
+  "mcpServers": {
+    "example_server": {
+      "url": "https://${MCP_HOST}/mcp",
+      "headers": {"Authorization": "Bearer ${MCP_API_KEY}"}
+    }
+  }
+}
+```
 
-**One provider, and the endpoint is a wire protocol, not a vendor.** The turn runs
-on pydantic-ai (`llm/`), against a single OpenAI-compatible endpoint — compose
-points `LLM_URL` at `https://api.deepseek.com` with model `deepseek-v4-flash`.
-There is no `LLM_PROVIDER` switch any more.
+The real Pydantic AI loader supports `${VAR}` and `${VAR:-default}` expansion,
+`command`/`args`/`env`/`cwd`, and `url`/`headers`. Keep credentials in environment
+variables, never in committed JSON. Configuration errors and logs do not include
+expanded header or environment values.
 
-**Thinking does not go through pydantic-ai's portable setting.**
-`ModelSettings(thinking=...)` puts nothing on the wire for an OpenAI-compatible
-endpoint — probed against the live API, `True`, `"high"` and `False` all produced
-an identical request body. `model_settings` in `llm/agent.py` sends
-`reasoning_effort` plus a `thinking` object in `extra_body` instead, which is what
-DeepSeek reads. If that is ever "simplified" to the portable setting, reasoning
-silently stops happening. See `.scratch/pydantic-ai-migration/probe.md`.
+Select servers by key:
 
-**Timezone** defaults to `America/Denver` (`AGENT_TIMEZONE`) — what the date line
-and `get_current_time` report.
+```yaml
+allowed_mcps: [example_server]
+```
+
+Every tool is prefixed with its server key, so `get_time` becomes
+`example_server_get_time`. Empty or omitted `allowed_mcps` attaches no MCP
+servers. Repeated keys select the server once. A shared server has one toolset
+and one lifecycle owner even when several profiles select it. Server
+instructions are disabled.
+
+Startup enters each selected server once, measures cold and warm discovery, and
+logs both timings. No application schema cache is added. Restart the service to
+load changed MCP JSON or profile selections. Unknown servers, malformed
+configuration, discovery failures, and tool-prefix collisions fail startup with
+the relevant profile or server name. Startup and shutdown close MCP resources in
+reverse order before closing the model factory and shared HTTP client.
+
+## Opt-in Harness SQLite memory
+
+Harness memory is absent by default. Enable it only on an experimental profile:
+
+```yaml
+memory:
+  backend: sqlite
+  database: /data/agent-memory/harness.db
+```
+
+Only `sqlite` is supported. Unknown backends, unknown keys, and injection-related
+keys fail profile loading; there is no setting that enables automatic injection.
+The Compose `agent_memory` named volume persists `/data/agent-memory` across
+container replacement.
+
+Harness gives the model `write_memory`, `read_memory`, `search_memory`, and
+`delete_memory`. Writes happen only when the model invokes the tool. Application
+code derives the namespace from trusted turn data, never model arguments:
+
+- identified speaker: `speaker/<speaker-id-path>`
+- no speaker id: `session/<session-id-path>`
+
+The profile ID supplies the final part of the scope. IDs that fit a single
+Harness path segment retain their existing paths. Other IDs use a reversible
+encoding that preserves whitespace and Unicode distinctions. Existing notes
+previously written under a normalized ID stay at their original paths. Stores
+are shared per resolved database path and own their SQLite operation lifecycles.
+
+Writes carry application-only `profile_id`, `session_id`, optional `speaker_id`,
+and `trusted` metadata. These fields are absent from tool schemas and prompts.
+Harness memory tool arguments and results are redacted from tool-call logs.
+
+`inject_memory=False` is fixed in code: no snapshot is automatically inserted
+into a turn. This notebook is separate from Neo4j, with no implicit
+synchronization in either direction. Existing Neo4j on-demand recall, explicit
+remember, speaker attribution, trusted flags, asynchronous turn saves, and
+background extraction remain the default memory path.
+
+## DeepSeek and prompt behavior
+
+`ModelFactory` still uses one OpenAI-compatible endpoint. Compose points it at
+DeepSeek. Reasoning requests deliberately send both:
+
+```python
+OpenAIChatModelSettings(
+    openai_reasoning_effort="high",
+    extra_body={"thinking": {"type": "enabled"}},
+)
+```
+
+Disabled reasoning sends `extra_body={"thinking": {"type": "disabled"}}`. The
+portable Pydantic AI `thinking` setting previously put nothing on this wire and
+must not replace these fields without a new live probe. Reasoning replay through
+tool loops, streamed text/tool events, and tool metadata exclusion are covered by
+the live probe procedure in `.scratch/pydantic-ai-migration/probe.md`.
+
+Stored Neo4j or Harness memory is never assembled into the prompt automatically.
+The model reaches Neo4j facts only through recall tools and Harness notes only
+through its memory tools.
+
+## Session history
+
+Conversation history remains per `session_id`, in process memory only, and does
+not survive restart. It expires after `AGENT_SESSION_TIMEOUT_SECS` of idle time
+(1800 in Compose). Posting an expired id starts a fresh session. Harness SQLite
+memory and Neo4j turns are independent of this short-term history expiration.

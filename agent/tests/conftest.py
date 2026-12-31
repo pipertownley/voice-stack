@@ -6,7 +6,7 @@ import pytest
 
 from clients import HttpClient
 from config import AgentProfile, ProfileRepository
-from llm import create_agent
+from llm import AgentRegistry, create_agent
 from memory import MemoryService
 from notes import NotesService
 from pipeline import PipelineService
@@ -92,6 +92,14 @@ def session_service() -> SessionService:
 @pytest.fixture
 def agent():
     return create_agent()
+
+
+@pytest.fixture
+async def agent_registry(profile_repo: ProfileRepository):
+    registry = AgentRegistry(profile_repo, "agents")
+    await registry.start()
+    yield registry
+    await registry.close()
 
 
 @pytest.fixture

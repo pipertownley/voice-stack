@@ -246,3 +246,13 @@ async def test_stream_turn_always_ends_in_a_final_even_when_the_model_raises(age
 
     assert [e["type"] for e in events] == ["delta", "final"]
     assert events[-1]["text"] == ERROR_TEXT
+
+
+def test_harness_memory_tool_logs_redact_content(capsys):
+    from llm.runner import _log_tool_call
+
+    _log_tool_call("write_memory", '{"content":"quorvex-private-661"}', "quorvex-private-661")
+    output = capsys.readouterr().out
+
+    assert "write_memory" in output
+    assert "quorvex-private-661" not in output
