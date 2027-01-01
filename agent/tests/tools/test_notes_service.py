@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from notes import NotesService
+from tools.manage_notes import NotesService
 
 
 @pytest.fixture

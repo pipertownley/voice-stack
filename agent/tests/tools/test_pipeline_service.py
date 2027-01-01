@@ -4,8 +4,8 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from pipeline import PipelineService
 from tool_results import is_tool_error
+from tools.set_speaker_name import PipelineService
 
 
 @pytest.fixture

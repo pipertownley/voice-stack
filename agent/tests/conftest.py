@@ -7,12 +7,13 @@ import pytest
 from clients import HttpClient
 from config import AgentProfile, ProfileRepository
 from llm import AgentRegistry, create_agent
-from memory import MemoryService
-from notes import NotesService
-from pipeline import PipelineService
 from sessions import SessionService
 from tools import RunDeps, ToolService
-from web_tools import WebService
+from tools.get_weather import WeatherService
+from tools.manage_notes import NotesService
+from tools.memory import MemoryToolService
+from tools.set_speaker_name import PipelineService
+from tools.web import WebService
 
 
 @pytest.fixture
@@ -52,8 +53,8 @@ def mock_http_client() -> HttpClient:
 
 
 @pytest.fixture
-def memory_service(mock_http_client: HttpClient) -> MemoryService:
-    return MemoryService(
+def memory_service(mock_http_client: HttpClient) -> MemoryToolService:
+    return MemoryToolService(
         http_client=mock_http_client,
         memory_url="http://memory",
     )
@@ -68,12 +69,13 @@ def pipeline_service(mock_http_client: HttpClient) -> PipelineService:
 
 
 @pytest.fixture
-def tool_service(memory_service: MemoryService, pipeline_service: PipelineService, tmp_path) -> ToolService:
+def tool_service(memory_service: MemoryToolService, pipeline_service: PipelineService, tmp_path) -> ToolService:
     return ToolService(
         memory_service=memory_service,
         pipeline_service=pipeline_service,
         web_service=WebService(),
         notes_service=NotesService(tmp_path / "notes"),
+        weather_service=WeatherService(mock_http_client),
     )
 
 

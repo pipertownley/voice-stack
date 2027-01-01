@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from web_tools import WebService
+from tools.web import WebService
 
 
 @pytest.mark.asyncio

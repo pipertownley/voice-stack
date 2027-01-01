@@ -1,0 +1,93 @@
+"""Speaker memory operations exposed as tools."""
+
+import logging
+import urllib.parse
+from typing import Any
+
+from clients import HttpClient
+from tool_results import tool_error
+
+logger = logging.getLogger(__name__)
+
+
+class MemoryToolService:
+    def __init__(self, http_client: HttpClient, memory_url: str) -> None:
+        self.http_client = http_client
+        self.memory_url = memory_url.rstrip("/")
+
+    def _speaker_url(self, speaker_id: str, path: str) -> str:
+        return f"{self.memory_url}/speakers/{urllib.parse.quote(speaker_id, safe='')}{path}"
+
+    async def recall_topic(self, query: str, speaker_id: str | None = None) -> str:
+        if not speaker_id:
+            return "no speaker to search turns for"
+
+        try:
+            response = await self.http_client.post(
+                self._speaker_url(speaker_id, "/turns/search"),
+                json={"query": query, "limit": 10},
+            )
+            response.raise_for_status()
+            items = response.json()
+            if not items:
+                return "no matching conversation turns found"
+
+            lines = []
+            for t in items:
+                who = t.get("speaker_label") or "Unknown"
+                role = "Agent" if t.get("role") == "agent" else who
+                lines.append(f"[{role}]: {t['text']}")
+            return "\n".join(lines)
+        except Exception as e:
+            logger.warning("recall_topic failed: %s", e)
+            return tool_error("searching past conversations")
+
+    async def remember(
+        self,
+        speaker_id: str | None,
+        relation: str,
+        obj: str,
+    ) -> str:
+        """Assert one durable fact about a speaker, immediately.
+
+        The memory-service forms most facts on its own, from a background
+        extraction sweep over saved turns — so this is the explicit path for
+        when the agent wants something recorded right away rather than waiting
+        for the sweep. It maps to one typed edge: (speaker)-[relation]->(obj).
+        Naming still goes through set_speaker_name, which also labels the voice.
+        """
+        if not speaker_id:
+            return "no speaker to remember about"
+        if not relation or not obj:
+            return "need both a relation and an object to remember"
+
+        try:
+            response = await self.http_client.post(
+                self._speaker_url(speaker_id, "/assert"),
+                json={"relation": relation, "object": obj},
+            )
+            response.raise_for_status()
+            logger.info("asserted %s for speaker %s", relation, speaker_id)
+            return f"remembered: {relation} {obj}"
+        except Exception as e:
+            logger.warning("remember failed: %s", e)
+            return tool_error("saving what the speaker told you")
+
+    async def get_context(self, speaker_id: str, relation: str = "", entity: str = "") -> str:
+        if not speaker_id:
+            return ""
+        try:
+            params: dict[str, Any] = {}
+            if relation:
+                params["relation"] = relation
+            if entity:
+                params["entity"] = entity
+            response = await self.http_client.get(
+                self._speaker_url(speaker_id, "/context"),
+                params=params,
+            )
+            response.raise_for_status()
+            return response.json().get("context", "")
+        except Exception:
+            logger.warning("get_context failed", exc_info=True)
+            return ""

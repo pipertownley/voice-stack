@@ -23,9 +23,9 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from memory import MemoryService
-from pipeline import PipelineService
 from tool_results import is_tool_error, tool_error
+from tools.memory import MemoryToolService
+from tools.set_speaker_name import PipelineService
 
 pytestmark = pytest.mark.asyncio
 
@@ -48,7 +48,7 @@ def failing_http() -> MagicMock:
 @pytest.fixture
 def failing_tools(failing_http: MagicMock) -> dict:
     """Every tool call that can fail, already bound to a failing backend."""
-    memory = MemoryService(http_client=failing_http, memory_url="http://memory")
+    memory = MemoryToolService(http_client=failing_http, memory_url="http://memory")
     pipeline = PipelineService(http_client=failing_http, pipeline_url="http://pipeline")
     return {
         "set_speaker_name": lambda: pipeline.set_speaker_name("Probefellow", "spk-1"),
