@@ -1,12 +1,18 @@
 """Dependencies available to built-in tools for one turn."""
 
-from dataclasses import dataclass
+from __future__ import annotations
 
-from config import AgentProfile
-from memory import MemoryService
-from notes import NotesService
-from pipeline import PipelineService
-from web_tools import WebService
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from config import AgentProfile
+
+    from .get_weather import WeatherService
+    from .manage_notes import NotesService
+    from .memory import MemoryToolService
+    from .set_speaker_name import PipelineService
+    from .web import WebService
 
 
 class ToolService:
@@ -14,15 +20,17 @@ class ToolService:
 
     def __init__(
         self,
-        memory_service: MemoryService,
+        memory_service: MemoryToolService,
         pipeline_service: PipelineService,
         web_service: WebService,
         notes_service: NotesService,
+        weather_service: WeatherService,
     ) -> None:
         self.memory = memory_service
         self.pipeline = pipeline_service
         self.web = web_service
         self.notes = notes_service
+        self.weather = weather_service
 
 
 @dataclass

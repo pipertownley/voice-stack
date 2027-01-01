@@ -3,6 +3,7 @@
 from . import (
     fetch_web_page,
     get_current_time,
+    get_weather,
     manage_notes,
     recall_about_speaker,
     recall_topic,
@@ -19,6 +20,7 @@ TOOLS = (
     recall_about_speaker.tool,
     remember_about_speaker.tool,
     get_current_time.tool,
+    get_weather.tool,
     fetch_web_page.tool,
     search_web.tool,
     manage_notes.tool,

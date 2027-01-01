@@ -119,12 +119,15 @@ profile filter in `llm/agent.py` no longer needs to know about speaker naming.
 agent/tools/
   __init__.py                 # Public manifest and dependency re-exports
   dependencies.py             # RunDeps and ToolService
+  memory.py                   # Client shared by the three speaker-memory tools
+  web.py                      # Client shared by the two web tools
   relations.py                # Relation vocabulary shared by two memory tools
   set_speaker_name.py
   recall_topic.py
   recall_about_speaker.py
   remember_about_speaker.py
   get_current_time.py
+  get_weather.py
   fetch_web_page.py
   search_web.py
   manage_notes.py
@@ -141,6 +144,7 @@ The manifest is deliberately explicit:
 from . import (
     fetch_web_page,
     get_current_time,
+    get_weather,
     manage_notes,
     recall_about_speaker,
     recall_topic,
@@ -156,6 +160,7 @@ TOOLS = (
     recall_about_speaker.tool,
     remember_about_speaker.tool,
     get_current_time.tool,
+    get_weather.tool,
     fetch_web_page.tool,
     search_web.tool,
     manage_notes.tool,
@@ -190,9 +195,11 @@ Two intentional product decisions remain separate from code registration:
   function docstring. The existing documentation wiring test currently makes
   this mandatory for every built-in and should continue to do so.
 
-A tool requiring a new external service also needs that service added to
-`ToolService` and constructed in the `api.py` composition root. This is dependency
-wiring, not tool registration.
+A tool-specific external or filesystem client lives in that tool's module. Its
+instance is injected through `ToolService` and constructed in the `api.py`
+composition root. When multiple tools share one implementation, that
+implementation lives in an internal module under `tools/`, as `memory.py` and
+`web.py` do.
 
 ## Ownership after the refactor
 
@@ -211,14 +218,14 @@ Each tool module owns:
 
 The package owns registration order, the built-in name set, duplicate-name
 validation, and the stable imports used by the rest of the agent. Filesystem
-scanning and import-time self-registration are unnecessary for eight tools and
-would make the active set harder to review.
+scanning and import-time self-registration are unnecessary for this small
+built-in set and would make the active set harder to review.
 
 ### `tools/dependencies.py`
 
-This module owns the existing `RunDeps` and `ToolService` definitions without
-importing the package manifest or any tool module. Tool modules import from
-`.dependencies`, avoiding a circular import through `tools/__init__.py`.
+This module owns `RunDeps` and `ToolService`. Tool-implementation imports used
+only for type annotations are guarded by `TYPE_CHECKING`, so tool modules can
+import `RunDeps` without creating runtime import cycles.
 
 ### `llm/agent.py`
 
@@ -234,12 +241,17 @@ only generic profile authorization:
 The existing MCP, skills, and Harness memory collision checks continue to consume
 `TOOL_NAMES`. They need no knowledge of individual built-in modules.
 
-### Service modules and `tool_results.py`
+### Implementation ownership and `tool_results.py`
 
-`MemoryService`, `PipelineService`, `WebService`, and `NotesService` continue to
-own remote or filesystem behavior. `ToolResult`, `tool_error`, and
-`is_tool_error` keep their current responsibilities. This refactor moves tool
-adapters, not service implementations.
+A tool module contains every implementation used only by that tool, including
+its external client and response formatting. Implementations shared by several
+tools live inside `tools/`; sharing does not justify moving them into the agent
+root. Root `memory.py` retains conversation attribution and persistence because
+the API uses them outside tool calls. Its model-invoked recall, context, and
+remember operations live in `tools/memory.py` as `MemoryToolService`.
+
+`ToolResult`, `tool_error`, and `is_tool_error` keep their current shared result
+responsibilities.
 
 ## Test design
 
@@ -301,6 +313,9 @@ organization as the only change.
 5. **Update developer documentation.** Replace the fixed built-in inventory in
    `agent/README.md` with the manifest location, module contract, and three-step
    registration procedure. Keep the profile semantics documented there.
+6. **Co-locate implementations.** Move tool-specific clients beside their tools,
+   place implementations shared by tools inside `tools/`, and split
+   model-invoked memory operations from API-owned conversation persistence.
 
 Each step should run:
 
@@ -317,7 +332,8 @@ cd agent
   listing it in `tools/__init__.py`.
 - Adding an ordinary built-in requires no edit to `llm/agent.py`,
   `llm/registry.py`, `llm/runner.py`, or `api.py`.
-- Tool-specific availability lives in the tool's module.
+- Tool-specific availability and external or filesystem implementations live in
+  the tool's module; shared tool implementations live inside `tools/`.
 - Existing imports of `TOOLS`, `TOOL_NAMES`, `RunDeps`, and `ToolService` keep
   working.
 - Tool names, descriptions, parameter schemas, ordering, results, metadata, and

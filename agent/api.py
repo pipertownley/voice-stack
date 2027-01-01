@@ -44,9 +44,9 @@ from models import (
     ProfileSummary,
     SegmentPayload,
 )
-from pipeline import PipelineService
 from sessions import SessionService
 from tools import RunDeps, ToolService
+from tools.set_speaker_name import PipelineService
 
 logger = get_logger(__name__)
 stdlib_logger = logging.getLogger(__name__)
@@ -146,8 +146,10 @@ def _finalize_turn(
 async def lifespan(app: FastAPI):
     """Initialize and tear down service dependencies."""
     from config import NOTES_DIR, ProfileRepository
-    from notes import NotesService
-    from web_tools import WebService
+    from tools.get_weather import WeatherService
+    from tools.manage_notes import NotesService
+    from tools.memory import MemoryToolService
+    from tools.web import WebService
 
     profile_repo = ProfileRepository(
         config_path=AGENTS_CONFIG_PATH,
@@ -172,10 +174,11 @@ async def lifespan(app: FastAPI):
             pipeline_url=PIPELINE_URL,
         )
         tool_service = ToolService(
-            memory_service=memory_service,
+            memory_service=MemoryToolService(http_client=http_client, memory_url=MEMORY_URL),
             pipeline_service=pipeline_service,
             web_service=WebService(),
             notes_service=NotesService(NOTES_DIR),
+            weather_service=WeatherService(http_client),
         )
 
         model_factory = ModelFactory(base_url=LLM_URL, api_key=LLM_API_KEY)

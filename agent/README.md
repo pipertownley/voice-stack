@@ -64,8 +64,12 @@ A line such as `@TOOLS.md` includes a prompt file from the profile directory or
 Built-in tools are native Pydantic AI `Tool` objects in one module per tool under
 `tools/`. `tools/__init__.py` is the explicit manifest; `TOOLS` controls
 registration order and `TOOL_NAMES` is derived from it. Each tool module owns its
-function signature, model-facing docstring, dispatch logic, result handling, and
-optional `prepare` hook for per-turn availability. The function remains directly
+function signature, model-facing docstring, dispatch logic, result handling,
+optional `prepare` hook, and any HTTP or filesystem implementation used only by
+that tool. Implementations shared by multiple tools live inside the same package:
+`tools/memory.py` serves the three speaker-memory tools and `tools/web.py` serves
+the two web tools. Root modules retain non-tool concerns such as conversation
+attribution and persistence in `memory.py`. Tool functions remain directly
 callable from focused tests in `tests/tools/`.
 
 To add a tool that uses existing services:
@@ -76,8 +80,14 @@ To add a tool that uses existing services:
 3. Add focused dispatch tests under `tests/tools/` for its observable behavior.
 
 Add usage guidance to `agents/_shared/TOOLS.md` and opt explicit profiles in
-through `allowed_tools`. A tool with a new external dependency also needs that
-service added to `ToolService` and constructed in `api.py`.
+through `allowed_tools`. Define a tool-specific external client in that tool's
+module, then inject its instance through `ToolService` and construct it in
+`api.py`.
+
+`get_weather` uses the keyless [Open-Meteo](https://open-meteo.com/en/docs)
+geocoding and forecast APIs. It returns current conditions and daily forecasts
+in Fahrenheit and miles per hour. An omitted location defaults to Fort Collins,
+CO; forecasts default to three days and are capped at Open-Meteo's 16-day limit.
 
 `allowed_tools` filters only built-ins. Null or omitted allows every registered
 built-in; an empty list allows none. `set_speaker_name` uses its own `prepare`
